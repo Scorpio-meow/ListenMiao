@@ -13,6 +13,7 @@
 | 訊息 | 原因 | 怎麼處理 |
 | --- | --- | --- |
 | `找不到 .env，請先執行 scripts\install.ps1`（Linux、macOS 是 `找不到 .env，請先執行 bash scripts/install.sh`） | 還沒執行安裝腳本 | 在專案資料夾執行安裝腳本，見[部署](deployment.md) |
+| `找不到 uv，請先執行 bash scripts/install.sh`（0.7.15 與更早的版本是 `uv: command not found`） | 這台電腦沒有 uv；0.7.15 與更早的版本在剛裝好 uv 的同一個終端機視窗裡也會這樣 | 執行 `bash scripts/install.sh`。0.7.15 與更早的版本開一個新的終端機視窗再啟動即可 |
 | `設定錯誤：必須設定環境變數 …（請參考 .env.example）` | `.env` 少了這個變數。啟動腳本會自動補上新版加的變數，所以多半發生在 Docker 或手動啟動時 | 在專案資料夾執行 `uv run --no-sync python -m app.envfile .env.example .env`，只補缺少的變數，已經設定的值不會被改 |
 | `設定錯誤：ASR_SUBTITLE_FONTS_DIR 指向的資料夾不存在：…` | `.env.example` 填的是 Windows 的字型資料夾，macOS 與 Linux 上沒有 | 改成這台電腦有的中文字型，見[字幕字型](deployment.md#字幕字型) |
 | `設定錯誤：ASR_HOST 是 …，其他電腦連得到這個服務，ASR_ACCESS_TOKEN 不可以是 off；…` | 開放其他電腦連線，卻沒有設存取權杖 | 照訊息產生一組權杖填進 `ASR_ACCESS_TOKEN`，見[存取權杖](configuration.md#存取權杖) |

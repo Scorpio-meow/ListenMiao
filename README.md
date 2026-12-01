@@ -70,6 +70,8 @@ bash scripts/install.sh
 bash scripts/start.sh
 ```
 
+macOS 的安裝腳本還會在桌面建立「ListenMiao」捷徑，改好字型後點兩下也能啟動。
+
 **Docker**：容器內一律監聽 `0.0.0.0`，所以複製 `.env` 後要先把 `ASR_ACCESS_TOKEN` 設成一組權杖（見[存取權杖](docs/configuration.md#存取權杖)），否則服務會拒絕啟動。
 
 ```bash
@@ -84,7 +86,7 @@ NVIDIA、AMD 顯示卡與 GitHub 發布的映像檔，見[部署](docs/deploymen
 
 ### 3. 開始辨識
 
-開啟 <http://127.0.0.1:7860>（Windows 的捷徑會在服務就緒後自動開啟），把音訊或影片拖進視窗（或按「開啟…」），再按「辨識」。完成後在網頁上校對，從「匯出」下載字幕或逐字稿。
+開啟 <http://127.0.0.1:7860>（Windows 與 macOS 會在服務就緒後自動開啟），把音訊或影片拖進視窗（或按「開啟…」），再按「辨識」。完成後在網頁上校對，從「匯出」下載字幕或逐字稿。
 
 ### 4. 讓 AI 工具使用（選用）
 

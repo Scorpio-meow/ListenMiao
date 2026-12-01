@@ -53,6 +53,13 @@ else
   uv run --no-sync python -m app.envfile .env.example .env
 fi
 
+if [ "$(uname -s)" = Darwin ]; then
+  shortcut="$HOME/Desktop/ListenMiao.command"
+  printf '#!/bin/bash\nexec /bin/bash %q\n' "$PWD/scripts/start.sh" > "$shortcut"
+  chmod +x "$shortcut"
+  echo "已在桌面建立捷徑「ListenMiao」：點兩下會開終端機視窗啟動服務，就緒後自動開啟網頁"
+fi
+
 uv run --no-sync python -m app.update --root . skills
 
 echo "安裝完成。執行 bash scripts/start.sh 啟動；第一次啟動會下載並轉換約 9 GB 的模型。"

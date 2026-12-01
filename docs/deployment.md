@@ -69,6 +69,8 @@ bash scripts/install.sh
 bash scripts/start.sh
 ```
 
+安裝腳本會在桌面建立「ListenMiao」捷徑（`ListenMiao.command`）。之後點兩下捷徑，或在終端機執行 `bash scripts/start.sh` 啟動，服務就緒後自動開啟瀏覽器；關閉那個終端機視窗即停止服務。專案資料夾搬到別處後，捷徑會找不到它，重新執行一次 `bash scripts/install.sh` 即可。
+
 - 推論只用 CPU（OpenVINO）；Apple 的 GPU 與神經網路引擎都用不到。
 - 第一次啟動前，把 `.env` 的字幕字型改成這台 Mac 有的中文字型，見[字幕字型](#字幕字型)；`.env.example` 的微軟正黑體在 Mac 上找不到，服務會拒絕啟動。
 - Intel Mac 無法原生安裝：OpenVINO 2026 與 PyTorch 2.3 起都沒有 Intel Mac 版，安裝腳本會直接停下。改用 [Docker](#docker) 的 CPU 版。

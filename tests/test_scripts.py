@@ -1,5 +1,11 @@
+import os
 import re
+import shutil
+import subprocess
+import sys
 from pathlib import Path
+
+import pytest
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -13,3 +19,53 @@ def test_shell_variables_right_before_non_ascii_text_are_braced():
         if unbraced.search(line)
     ]
     assert found == []
+
+
+def write_stub(path: Path, body: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(f"#!/bin/sh\n{body}\n", encoding="utf-8")
+    path.chmod(0o755)
+
+
+def run_bash(script: Path, home: Path, path: str) -> subprocess.CompletedProcess:
+    env = {"HOME": str(home), "PATH": path, "LANG": "en_US.UTF-8"}
+    return subprocess.run(
+        ["/bin/bash", str(script)], env=env, capture_output=True, encoding="utf-8", timeout=60, check=False
+    )
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="需要 /bin/bash")
+def test_mac_install_puts_a_shortcut_on_the_desktop_that_starts_the_service_and_opens_the_page(tmp_path):
+    root = tmp_path / "聽喵 ListenMiao"
+    for name in ("install.sh", "start.sh"):
+        (root / "scripts").mkdir(parents=True, exist_ok=True)
+        shutil.copy(ROOT / "scripts" / name, root / "scripts" / name)
+    (root / ".env.example").write_text("", encoding="utf-8")
+    home = tmp_path / "home"
+    (home / "Desktop").mkdir(parents=True)
+    calls = tmp_path / "calls.log"
+    tools = tmp_path / "tools"
+    write_stub(tools / "uname", 'case "$1" in -s) echo Darwin ;; -m) echo arm64 ;; esac')
+    write_stub(tools / "sw_vers", "echo 15.1")
+    write_stub(tools / "curl", "exit 0")
+    write_stub(tools / "open", f'echo "open $*" >> "{calls}"')
+    uv = (
+        f'echo "uv $*" >> "{calls}"\n'
+        'case "$*" in\n'
+        "  *service_url*) echo http://127.0.0.1:7999 ;;\n"
+        '  *"-m app --updatable"*) sleep 2 ;;\n'
+        "esac"
+    )
+    write_stub(tmp_path / "installed" / "uv", uv)
+
+    installed = run_bash(root / "scripts" / "install.sh", home, f"{tmp_path / 'installed'}:{tools}:/usr/bin:/bin")
+    assert installed.returncode == 0, installed.stderr
+    shortcut = home / "Desktop" / "ListenMiao.command"
+    assert os.access(shortcut, os.X_OK)
+
+    write_stub(home / ".local" / "bin" / "uv", uv)
+    started = run_bash(shortcut, home, f"{tools}:/usr/bin:/bin")
+    assert started.returncode == 0, started.stderr
+    log = calls.read_text(encoding="utf-8")
+    assert "python -m app --updatable" in log
+    assert "open http://127.0.0.1:7999" in log

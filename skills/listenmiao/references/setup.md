@@ -24,7 +24,7 @@ Download `listenmiao-<version>.zip` from <https://github.com/Scorpio-meow/Listen
 | --- | --- | --- |
 | Windows | `powershell -ExecutionPolicy Bypass -File scripts\install.ps1` | Installs uv, the Python environment and `.env`, and a desktop shortcut "ListenMiao". Picks CUDA when `nvidia-smi` exists. Options: `-Device cpu`/`cuda`, `-NoShortcut`, `-Tray` (the shortcut starts the service hidden, with a tray icon instead of a terminal window). |
 | Linux | `bash scripts/install.sh` | Picks CUDA or ROCm automatically; force with `cpu`, `cuda` or `rocm` as the argument. |
-| macOS (Apple Silicon) | `bash scripts/install.sh` | CPU only (OpenVINO). Before the first start, set `ASR_SUBTITLE_FONT` and `ASR_SUBTITLE_FONTS_DIR` in `.env` to a Chinese font the Mac has, or the service refuses to start; see `docs/deployment.md#字幕字型`. |
+| macOS (Apple Silicon) | `bash scripts/install.sh` | CPU only (OpenVINO). Also puts a desktop shortcut `ListenMiao.command`. Before the first start, set `ASR_SUBTITLE_FONT` and `ASR_SUBTITLE_FONTS_DIR` in `.env` to a Chinese font the Mac has, or the service refuses to start; see `docs/deployment.md#字幕字型`. |
 | Docker | `cp .env.example .env`, set `ASR_ACCESS_TOKEN`, then `docker compose up -d --build` | The container always listens on `0.0.0.0`, so Docker needs an access token. NVIDIA: also layer `compose.cuda.yaml`; AMD: `compose.rocm.yaml`. See `docs/deployment.md#docker`. |
 
 At the end, the native install scripts ask whether to copy this skill into `~/.claude/skills/` and `~/.agents/skills/` (Enter means yes; an existing `listenmiao` folder is skipped). Updates through the web app or update script refresh a skill installed that way; one installed with `bunx skills` updates with `bunx skills update listenmiao -g`.
@@ -37,7 +37,8 @@ Generate a token with `uv run --no-sync python -c "import secrets; print(secrets
 | --- | --- | --- |
 | Desktop shortcut / `scripts\start.ps1` (Windows) | Double-click, or run the script. Opens the browser when ready (`-NoBrowser` to skip). Fills in `.env` variables added by newer versions. | Ctrl+C in its window. Closing the window kills the service abruptly. |
 | Shortcut installed with `-Tray` / `scripts\start.ps1 -Tray` (Windows) | Double-click. No terminal window; the service shows a tray icon. Starting it again while it runs, or while it is still starting, only opens the page. Startup failures appear in a message box with the last lines of output. | Right-click the tray icon, 結束 ListenMiao (a normal shutdown). |
-| `bash scripts/start.sh` (Linux, macOS) | Same as above. | Ctrl+C |
+| Desktop shortcut `ListenMiao.command` / `bash scripts/start.sh` (macOS) | Double-click (opens a Terminal window), or run the script. Opens the browser when ready. Fills in `.env` variables added by newer versions. | Ctrl+C in its window. Closing the window kills the service abruptly. |
+| `bash scripts/start.sh` (Linux) | Run the script. Fills in `.env` variables added by newer versions; does not open a browser. | Ctrl+C |
 | From an agent | Run in the background: `uv run --directory <install-dir> --no-sync --env-file .env python -m app`. A service started this way can't update itself from the web app; that needs the shortcut or start script. | Stop that background task. |
 | Docker | `docker compose up -d` | `docker compose stop` (or `docker stop -t 15 listenmiao`) |
 

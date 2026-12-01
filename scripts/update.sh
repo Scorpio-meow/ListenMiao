@@ -6,6 +6,13 @@ if ! grep -Eq '^name = "(listenmiao|breeze-asr-webapp)"$' pyproject.toml 2>/dev/
   echo "找不到 ListenMiao：這支腳本要放在 ListenMiao 資料夾的 scripts 裡執行" >&2
   exit 1
 fi
+if ! command -v uv >/dev/null 2>&1; then
+  export PATH="$HOME/.local/bin:$PATH"
+  if ! command -v uv >/dev/null 2>&1; then
+    echo "找不到 uv，請先執行 bash scripts/install.sh" >&2
+    exit 1
+  fi
+fi
 homepage="$(sed -n 's/^Homepage = "\(.*\)"$/\1/p' pyproject.toml)"
 if [ -z "$homepage" ]; then
   echo "這個版本的 pyproject.toml 沒有記錄下載位置（0.3.0 以前的版本），請到 GitHub 的 Releases 頁面手動下載新版" >&2

@@ -7,7 +7,31 @@ if [ ! -f .env ]; then
   exit 1
 fi
 
+if ! command -v uv >/dev/null 2>&1; then
+  export PATH="$HOME/.local/bin:$PATH"
+  if ! command -v uv >/dev/null 2>&1; then
+    echo "找不到 uv，請先執行 bash scripts/install.sh" >&2
+    exit 1
+  fi
+fi
+
 uv run --no-sync python -m app.envfile .env.example .env || echo "無法檢查 .env 是否缺少設定，照原本的 .env 繼續啟動" >&2
+
+if [ "$(uname -s)" = Darwin ]; then
+  if ! url="$(uv run --no-sync --env-file .env python -c "from app.cli import load; print(load().service_url(None))")"; then
+    echo "無法從 .env 的 ASR_HOST、ASR_PORT 組出服務網址" >&2
+    exit 1
+  fi
+  echo "ListenMiao：${url}（服務就緒後會自動開啟網頁；關閉這個視窗即停止服務）"
+  (
+    until curl -fs --noproxy '*' --max-time 2 -o /dev/null "$url/api/health"; do
+      sleep 1
+    done
+    open "$url"
+  ) &
+  opener=$!
+  trap 'kill "$opener" 2>/dev/null || true' EXIT
+fi
 
 while true; do
   status=0

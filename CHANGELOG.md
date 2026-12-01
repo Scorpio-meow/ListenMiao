@@ -4,6 +4,16 @@
 
 ## [Unreleased]
 
+## [0.7.16] - 2026-12-01
+
+### Added
+
+- macOS 的安裝腳本會在桌面建立「ListenMiao」捷徑（`ListenMiao.command`），點兩下會開終端機視窗啟動服務。在 macOS 上用捷徑或 `bash scripts/start.sh` 啟動時，服務就緒後會自動開啟網頁。已經安裝過的 Mac 再執行一次 `bash scripts/install.sh` 就會建立捷徑。
+
+### Fixed
+
+- 剛用 `install.sh` 裝好 uv 後，在同一個終端機視窗執行 `start.sh` 會出現「uv: command not found」。啟動與更新腳本在 PATH 找不到 uv 時，改到 uv 安裝程式放的 `~/.local/bin` 找，兩邊都沒有才請你先執行安裝腳本。
+
 ## [0.7.15] - 2026-12-01
 
 ### Changed
@@ -469,7 +479,8 @@
 - 在不能錄音的網址按「錄音」，狀態列說明原因與瀏覽器的設定方式。
 - 所有回應加上 `Cache-Control: no-cache`，更新版本後瀏覽器不會繼續使用舊的前端程式。
 
-[Unreleased]: https://github.com/Scorpio-meow/ListenMiao/compare/v0.7.15...HEAD
+[Unreleased]: https://github.com/Scorpio-meow/ListenMiao/compare/v0.7.16...HEAD
+[0.7.16]: https://github.com/Scorpio-meow/ListenMiao/compare/v0.7.15...v0.7.16
 [0.7.15]: https://github.com/Scorpio-meow/ListenMiao/compare/v0.7.14...v0.7.15
 [0.7.14]: https://github.com/Scorpio-meow/ListenMiao/compare/v0.7.13...v0.7.14
 [0.7.13]: https://github.com/Scorpio-meow/ListenMiao/compare/v0.7.12...v0.7.13
