@@ -4,6 +4,16 @@
 
 ## [Unreleased]
 
+## [0.7.15] - 2026-12-01
+
+### Changed
+
+- 套件說明（`pyproject.toml` 的 description）改成描述 ListenMiao 本身：在自己的電腦上，把會議錄音、課程與影片轉成可以校對的字幕與逐字稿。
+
+### Fixed
+
+- macOS 執行 `bash scripts/install.sh` 時，一開始就停在「device?: unbound variable」。macOS 內建的 bash 3.2 會把緊接在變數後面的全形括號算進變數名稱；安裝腳本裡這兩處改用 `${變數}` 的寫法，並加上測試檢查 `scripts/*.sh` 不再出現同樣的寫法。
+
 ## [0.7.14] - 2026-11-28
 
 ### Added
@@ -459,7 +469,8 @@
 - 在不能錄音的網址按「錄音」，狀態列說明原因與瀏覽器的設定方式。
 - 所有回應加上 `Cache-Control: no-cache`，更新版本後瀏覽器不會繼續使用舊的前端程式。
 
-[Unreleased]: https://github.com/Scorpio-meow/ListenMiao/compare/v0.7.14...HEAD
+[Unreleased]: https://github.com/Scorpio-meow/ListenMiao/compare/v0.7.15...HEAD
+[0.7.15]: https://github.com/Scorpio-meow/ListenMiao/compare/v0.7.14...v0.7.15
 [0.7.14]: https://github.com/Scorpio-meow/ListenMiao/compare/v0.7.13...v0.7.14
 [0.7.13]: https://github.com/Scorpio-meow/ListenMiao/compare/v0.7.12...v0.7.13
 [0.7.12]: https://github.com/Scorpio-meow/ListenMiao/compare/v0.7.11...v0.7.12

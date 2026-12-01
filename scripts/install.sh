@@ -23,7 +23,7 @@ if [ -z "$device" ]; then
   else
     device=cpu
   fi
-  echo "偵測到的裝置：$device（可用 bash scripts/install.sh cpu|cuda|rocm 指定）"
+  echo "偵測到的裝置：${device}（可用 bash scripts/install.sh cpu|cuda|rocm 指定）"
 fi
 
 case "$device" in
@@ -43,7 +43,7 @@ if ! command -v uv >/dev/null 2>&1; then
   fi
 fi
 
-echo "安裝套件（PyTorch $group）…"
+echo "安裝套件（PyTorch ${group}）…"
 uv sync --frozen --no-default-groups --group "$group"
 
 if [ ! -f .env ]; then
