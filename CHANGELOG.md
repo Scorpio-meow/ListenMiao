@@ -4,6 +4,12 @@
 
 ## [Unreleased]
 
+## [0.7.18] - 2026-12-04
+
+### Changed
+
+- 相依套件 uvicorn 升到 0.55.0、httpx 升到 0.29.0、imageio-ffmpeg 升到 0.8.2、openvino-telemetry 升到 2026.5.1、numpy 升到 2.5.5。轉換模型用的 nncf 跟著升到 3.5.0，實測 Breeze ASR 25 壓縮出來的 int8、int4 模型與之前逐位元組相同，已經轉好的模型不用重新轉換。
+
 ## [0.7.17] - 2026-12-03
 
 ### Changed
@@ -486,7 +492,8 @@
 - 在不能錄音的網址按「錄音」，狀態列說明原因與瀏覽器的設定方式。
 - 所有回應加上 `Cache-Control: no-cache`，更新版本後瀏覽器不會繼續使用舊的前端程式。
 
-[Unreleased]: https://github.com/Scorpio-meow/ListenMiao/compare/v0.7.17...HEAD
+[Unreleased]: https://github.com/Scorpio-meow/ListenMiao/compare/v0.7.18...HEAD
+[0.7.18]: https://github.com/Scorpio-meow/ListenMiao/compare/v0.7.17...v0.7.18
 [0.7.17]: https://github.com/Scorpio-meow/ListenMiao/compare/v0.7.16...v0.7.17
 [0.7.16]: https://github.com/Scorpio-meow/ListenMiao/compare/v0.7.15...v0.7.16
 [0.7.15]: https://github.com/Scorpio-meow/ListenMiao/compare/v0.7.14...v0.7.15

@@ -67,7 +67,7 @@
 
 | 變數 | 說明 | `.env.example` |
 | --- | --- | --- |
-| `HF_HUB_DISABLE_TELEMETRY` | 關閉 Hugging Face 用量回報；OpenVINO 與 NNCF 沒有對應的環境變數，由服務自動關閉，見[隱私權政策](../PRIVACY.md#用量回報) | `1` |
+| `HF_HUB_DISABLE_TELEMETRY` | 關閉 Hugging Face 用量回報；OpenVINO 與 NNCF 的用量回報由服務自動關閉，見[隱私權政策](../PRIVACY.md#用量回報) | `1` |
 | `HF_HUB_DISABLE_SYMLINKS_WARNING` | 關閉 Windows 無法建立符號連結時的快取警告（快取改用複製檔案，每個模型只固定一個版本，不會多佔空間） | `1` |
 
 **只有 Docker 版會用到**
