@@ -45,7 +45,7 @@ dependencies = [
     "fastapi==0.165.0",
     "uvicorn==0.54.0",
     "python-multipart==0.0.34",
-    "httpx==0.28.1",
+    "httpx==0.29.0",
     "imageio-ffmpeg==0.8.1",
     "numpy==2.4.6",
     "sherpa-onnx==2.0.1",
