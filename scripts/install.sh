@@ -46,7 +46,10 @@ fi
 echo "安裝套件（PyTorch ${group}）…"
 uv sync --frozen --no-default-groups --group "$group"
 
-if [ ! -f .env ]; then
+if [ ! -f .env ] && [ "$(uname -s)" = Darwin ]; then
+  sed 's|^ASR_SUBTITLE_FONT=.*|ASR_SUBTITLE_FONT="PingFang TC"|' .env.example > .env
+  echo "已建立 .env，字幕字型設為 macOS 內建的蘋方（PingFang TC）"
+elif [ ! -f .env ]; then
   cp .env.example .env
   echo "已建立 .env。字幕字型預設是 Windows 的微軟正黑體，啟動前請改成這台電腦的中文字型（見 docs/deployment.md 的字幕字型）"
 else

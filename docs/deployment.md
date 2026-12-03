@@ -72,7 +72,7 @@ bash scripts/start.sh
 安裝腳本會在桌面建立「ListenMiao」捷徑（`ListenMiao.command`）。之後點兩下捷徑，或在終端機執行 `bash scripts/start.sh` 啟動，服務就緒後自動開啟瀏覽器；關閉那個終端機視窗即停止服務。專案資料夾搬到別處後，捷徑會找不到它，重新執行一次 `bash scripts/install.sh` 即可。
 
 - 推論只用 CPU（OpenVINO）；Apple 的 GPU 與神經網路引擎都用不到。
-- 第一次啟動前，把 `.env` 的字幕字型改成這台 Mac 有的中文字型，見[字幕字型](#字幕字型)；`.env.example` 的微軟正黑體在 Mac 上找不到，服務會拒絕啟動。
+- 安裝腳本建立 `.env` 時，會把字幕字型設成 macOS 內建的蘋方，不用另外安裝字型，見[字幕字型](#字幕字型)。0.7.16 與更早的版本建立的 `.env` 不會被改動，要照字幕字型一節自己改。
 - Intel Mac 無法原生安裝：OpenVINO 2026 與 PyTorch 2.3 起都沒有 Intel Mac 版，安裝腳本會直接停下。改用 [Docker](#docker) 的 CPU 版。
 - Apple Silicon 上用 Docker 時要在本機建置（`docker compose up -d --build`）：發布的映像檔只有 x86（`linux/amd64`），在 Apple Silicon 上要靠模擬執行，會明顯變慢。
 
@@ -316,14 +316,14 @@ ASR_WATCH_SOURCE=/srv/recordings
 
 ## 字幕字型
 
-匯出 ASS 與燒錄字幕用的字型由 `ASR_SUBTITLE_FONT` 與 `ASR_SUBTITLE_FONTS_DIR` 決定（見[設定](configuration.md#env)），`.env.example` 是 Windows 的微軟正黑體。Docker 映像檔內建 Noto Sans CJK，`compose.yaml` 會自動改用它；Linux 原生執行時請改成系統裡有的中文字型，例如 `Noto Sans CJK TC` 與 `/usr/share/fonts/opentype/noto`。
+匯出 ASS 與燒錄字幕用的字型由 `ASR_SUBTITLE_FONT` 與 `ASR_SUBTITLE_FONTS_DIR` 決定（見[設定](configuration.md#env)）。
 
-macOS 內建中文字型的檔案位置會隨系統版本改變，建議自己安裝一套：從 [Noto CJK 的發布頁](https://github.com/notofonts/noto-cjk/releases)下載 Noto Sans CJK TC，用「字體簿」安裝（會放進自己帳號的 `Library/Fonts`），再把 `.env` 改成：
+- `ASR_SUBTITLE_FONT` 是字型名稱，系統已安裝的字型依名稱就找得到。`.env.example` 是 Windows 的微軟正黑體；macOS 的安裝腳本會改成內建的蘋方（`"PingFang TC"`）；Linux 原生執行時請改成系統裡有的中文字型，例如 `"Noto Sans CJK TC"`。
+- `ASR_SUBTITLE_FONTS_DIR` 預設是專案裡的 `fonts` 資料夾，只放沒安裝進系統的字型檔。想用某個字型又不想安裝，把字型檔放進來，再把 `ASR_SUBTITLE_FONT` 改成它的名稱。Linux 上燒錄出來的字型不對時，也可以這樣做。
+- 字型資料夾裡的檔案每次燒錄都會整個讀進記憶體，不要指向系統的字型資料夾。在一台 Windows 電腦上實測，指向 `C:/Windows/Fonts`（約 470 MB）時，每次燒錄要多等 3–8 秒才開始，記憶體多用約 475 MB，畫出來的字幕完全一樣。
+- Docker 映像檔內建 Noto Sans CJK，`compose.yaml` 會自動改用它。
 
-```dotenv
-ASR_SUBTITLE_FONT="Noto Sans CJK TC"
-ASR_SUBTITLE_FONTS_DIR=/Users/<帳號>/Library/Fonts
-```
+0.7.16 與更早的版本建立的 `.env` 不會被改動，請把 `ASR_SUBTITLE_FONTS_DIR` 改成 `fonts`：Windows 上原本是 `C:/Windows/Fonts`，改了之後燒錄會快一些；macOS 與 Linux 上原本的資料夾不存在，不改的話服務會拒絕啟動。macOS 再把 `ASR_SUBTITLE_FONT` 改成 `"PingFang TC"`。
 
 ## 資源限制與轉呼叫
 

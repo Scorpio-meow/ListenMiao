@@ -35,12 +35,12 @@ def run_bash(script: Path, home: Path, path: str) -> subprocess.CompletedProcess
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="需要 /bin/bash")
-def test_mac_install_puts_a_shortcut_on_the_desktop_that_starts_the_service_and_opens_the_page(tmp_path):
+def test_mac_install_sets_the_built_in_font_and_a_desktop_shortcut_that_starts_the_service(tmp_path):
     root = tmp_path / "聽喵 ListenMiao"
     for name in ("install.sh", "start.sh"):
         (root / "scripts").mkdir(parents=True, exist_ok=True)
         shutil.copy(ROOT / "scripts" / name, root / "scripts" / name)
-    (root / ".env.example").write_text("", encoding="utf-8")
+    shutil.copy(ROOT / ".env.example", root / ".env.example")
     home = tmp_path / "home"
     (home / "Desktop").mkdir(parents=True)
     calls = tmp_path / "calls.log"
@@ -60,6 +60,10 @@ def test_mac_install_puts_a_shortcut_on_the_desktop_that_starts_the_service_and_
 
     installed = run_bash(root / "scripts" / "install.sh", home, f"{tmp_path / 'installed'}:{tools}:/usr/bin:/bin")
     assert installed.returncode == 0, installed.stderr
+    example = (ROOT / ".env.example").read_text(encoding="utf-8").splitlines()
+    font = 'ASR_SUBTITLE_FONT="PingFang TC"'
+    expected = [font if line.startswith("ASR_SUBTITLE_FONT=") else line for line in example]
+    assert (root / ".env").read_text(encoding="utf-8").splitlines() == expected
     shortcut = home / "Desktop" / "ListenMiao.command"
     assert os.access(shortcut, os.X_OK)
 

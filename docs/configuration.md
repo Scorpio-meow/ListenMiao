@@ -42,8 +42,8 @@
 
 | 變數 | 說明 | `.env.example` |
 | --- | --- | --- |
-| `ASR_SUBTITLE_FONT` | ASS 匯出與燒錄字幕的字型名稱；含空白時加引號 | `"Microsoft JhengHei"` |
-| `ASR_SUBTITLE_FONTS_DIR` | 燒錄字幕時尋找字型檔的資料夾，必須存在 | `C:/Windows/Fonts` |
+| `ASR_SUBTITLE_FONT` | ASS 匯出與燒錄字幕的字型名稱；含空白時加引號。系統已安裝的字型依名稱就找得到 | `"Microsoft JhengHei"` |
+| `ASR_SUBTITLE_FONTS_DIR` | 燒錄字幕時額外載入字型檔的資料夾，必須存在，相對路徑以專案資料夾為準。只放沒安裝進系統的字型；裡面的檔案每次燒錄都會整個讀進記憶體，不要指向系統的字型資料夾，見[字幕字型](deployment.md#字幕字型) | `fonts` |
 
 **日誌**（見[部署](deployment.md#日誌)）
 

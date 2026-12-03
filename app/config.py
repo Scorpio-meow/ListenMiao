@@ -60,7 +60,7 @@ def _require_dir(name: str) -> Path:
     path = Path(_require(name))
     if not path.is_dir():
         raise ConfigError(f"{name} 指向的資料夾不存在：{path}")
-    return path
+    return path.resolve()
 
 
 def is_loopback(host: str) -> bool:

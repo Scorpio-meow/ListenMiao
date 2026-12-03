@@ -10,3 +10,5 @@ Breeze-ASR-25/
 kernel.errors.txt
 .update/
 /listenmiao-manifest.json
+/fonts/*
+!/fonts/.gitkeep

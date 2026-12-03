@@ -64,13 +64,13 @@ powershell -ExecutionPolicy Bypass -File scripts\install.ps1
 bash scripts/install.sh
 ```
 
-`.env.example` 的字幕字型是 Windows 的設定，沒改的話服務會拒絕啟動。先把 `.env` 的 `ASR_SUBTITLE_FONT`、`ASR_SUBTITLE_FONTS_DIR` 改成系統裡有的中文字型（見[字幕字型](docs/deployment.md#字幕字型)），再啟動：
+macOS 的安裝腳本會把字幕字型設成內建的蘋方，裝好就能啟動。Linux 的 `.env` 沿用 `.env.example` 的微軟正黑體，Linux 上通常沒有，燒錄字幕會改用其他字型：先把 `.env` 的 `ASR_SUBTITLE_FONT` 改成系統裡有的中文字型（見[字幕字型](docs/deployment.md#字幕字型)），再啟動：
 
 ```bash
 bash scripts/start.sh
 ```
 
-macOS 的安裝腳本還會在桌面建立「ListenMiao」捷徑，改好字型後點兩下也能啟動。
+macOS 的安裝腳本還會在桌面建立「ListenMiao」捷徑，點兩下也能啟動。
 
 **Docker**：容器內一律監聽 `0.0.0.0`，所以複製 `.env` 後要先把 `ASR_ACCESS_TOKEN` 設成一組權杖（見[存取權杖](docs/configuration.md#存取權杖)），否則服務會拒絕啟動。
 
@@ -156,7 +156,7 @@ bunx skills add Scorpio-meow/ListenMiao --skill listenmiao -g
 | `ASR_HOST`、`ASR_PORT` | 監聽位址與埠 | `127.0.0.1`、`7860` |
 | `ASR_ACCESS_TOKEN` | [存取權杖](docs/configuration.md#存取權杖)；`ASR_HOST` 不是本機位址或用 Docker 時必須設定 | `off` |
 | `ASR_ALLOWED_HOSTS` | [接受的主機名稱](docs/configuration.md#接受的主機名稱)，讓其他裝置連線時要加上它們網址裡的名稱 | `127.0.0.1,localhost` |
-| `ASR_SUBTITLE_FONT`、`ASR_SUBTITLE_FONTS_DIR` | ASS 匯出與燒錄字幕的[字型](docs/deployment.md#字幕字型) | `"Microsoft JhengHei"`、`C:/Windows/Fonts` |
+| `ASR_SUBTITLE_FONT`、`ASR_SUBTITLE_FONTS_DIR` | ASS 匯出與燒錄字幕的[字型](docs/deployment.md#字幕字型) | `"Microsoft JhengHei"`、`fonts` |
 | `ASR_MAX_UPLOAD_MB`、`ASR_MAX_AUDIO_SECONDS` | 單檔大小與音訊長度上限 | `2048`、`10800`（2 GB、3 小時） |
 | `ASR_JOB_TTL_SECONDS` | 辨識結果保留多久，從最後一次修改起算 | `86400`（1 天） |
 | `ASR_WATCH_DIR` | [監看資料夾](docs/deployment.md#監看資料夾)；不監看填 `off` | `off` |

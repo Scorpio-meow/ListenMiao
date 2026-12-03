@@ -62,6 +62,14 @@ def test_settings_load_from_environment(env):
     assert settings.watch is None
 
 
+def test_relative_fonts_dir_becomes_absolute_so_ffmpeg_finds_it_from_its_work_folder(env, tmp_path):
+    (tmp_path / "fonts").mkdir()
+    env.chdir(tmp_path)
+    env.setenv("ASR_SUBTITLE_FONTS_DIR", "fonts")
+
+    assert load_settings().subtitle_fonts_dir == (tmp_path / "fonts").resolve()
+
+
 def test_watch_settings_are_parsed(env, tmp_path):
     env.setenv("ASR_WATCH_DIR", str(tmp_path))
     watch = load_settings().watch

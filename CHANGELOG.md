@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+## [0.7.17] - 2026-12-03
+
+### Changed
+
+- `.env.example` 的 `ASR_SUBTITLE_FONTS_DIR` 從 `C:/Windows/Fonts` 改成專案裡的空資料夾 `fonts`，相對路徑以專案資料夾為準。系統已安裝的字型依名稱就找得到，這個資料夾只放沒安裝的字型檔。燒錄時資料夾裡的檔案每次都會整個讀進記憶體：在一台 Windows 電腦上實測，指向 `C:/Windows/Fonts` 時每次燒錄要多等 3–8 秒才開始、多用約 475 MB 記憶體，畫出來的字幕完全一樣。已經裝好的電腦 `.env` 不會被改動，把這一行改成 `ASR_SUBTITLE_FONTS_DIR=fonts` 就能省下這些時間與記憶體。
+- macOS 新安裝時，安裝腳本會把字幕字型設成內建的蘋方（`PingFang TC`），不用另外安裝字型或修改 `.env` 就能啟動。Linux 原生安裝不會再因為字型資料夾不存在而拒絕啟動，但要把 `ASR_SUBTITLE_FONT` 改成系統裡有的中文字型。
+
 ## [0.7.16] - 2026-12-01
 
 ### Added
@@ -479,7 +486,8 @@
 - 在不能錄音的網址按「錄音」，狀態列說明原因與瀏覽器的設定方式。
 - 所有回應加上 `Cache-Control: no-cache`，更新版本後瀏覽器不會繼續使用舊的前端程式。
 
-[Unreleased]: https://github.com/Scorpio-meow/ListenMiao/compare/v0.7.16...HEAD
+[Unreleased]: https://github.com/Scorpio-meow/ListenMiao/compare/v0.7.17...HEAD
+[0.7.17]: https://github.com/Scorpio-meow/ListenMiao/compare/v0.7.16...v0.7.17
 [0.7.16]: https://github.com/Scorpio-meow/ListenMiao/compare/v0.7.15...v0.7.16
 [0.7.15]: https://github.com/Scorpio-meow/ListenMiao/compare/v0.7.14...v0.7.15
 [0.7.14]: https://github.com/Scorpio-meow/ListenMiao/compare/v0.7.13...v0.7.14

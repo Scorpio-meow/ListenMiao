@@ -9,6 +9,15 @@ from app import update
 ROOT = Path(__file__).resolve().parent.parent
 
 
+def test_the_example_fonts_dir_exists_and_ships_with_releases():
+    example = (ROOT / ".env.example").read_text(encoding="utf-8").splitlines()
+    fonts = next(line.split("=", 1)[1] for line in example if line.startswith("ASR_SUBTITLE_FONTS_DIR="))
+    shipped = (ROOT / "release-files.txt").read_text(encoding="utf-8").split()
+
+    assert (ROOT / fonts).is_dir()
+    assert fonts in shipped
+
+
 def _release_tool():
     spec = importlib.util.spec_from_file_location("release_tool", ROOT / "tools" / "release.py")
     module = importlib.util.module_from_spec(spec)
