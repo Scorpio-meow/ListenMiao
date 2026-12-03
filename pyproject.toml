@@ -56,7 +56,7 @@ dependencies = [
     "openvino==2026.4.1",
     "openvino-tokenizers==2026.4.1.0",
     "openvino-genai==2026.4.1.0",
-    "openvino-telemetry==2025.2.0",
+    "openvino-telemetry==2026.5.0",
     "optimum-intel==2.2.0",
     "optimum==2.3.0",
     "transformers==5.5.4",
