@@ -4,6 +4,15 @@
 
 ## [Unreleased]
 
+## [0.7.19] - 2026-12-04
+
+### Changed
+
+- OpenVINO 升到 2026.5.0，openvino-tokenizers、openvino-genai 跟著升到 2026.5.0.0。已經轉好的模型可以直接使用，不用重新轉換：用舊版轉好的 Breeze ASR 25、26 模型，在新版 CPU 上的辨識結果與之前完全相同。
+- 轉換模型用的 optimum-intel 升到 2.3.0、optimum 升到 2.3.1、transformers 升到 5.15.1。實測 Breeze ASR 25 的 fp32、int8、int4 與 Breeze ASR 26 的 int8，轉出來的權重內容與之前相同，辨識結果也一樣；PyTorch 後端的辨識結果與之前完全相同。
+- 相依套件 fastapi 升到 0.165.1、huggingface-hub 升到 1.33.0、sherpa-onnx 升到 2.0.3。
+- 分辨說話者改用 sherpa-onnx 2.0.3：分群時只採用乾淨語音夠多的片段，很短的發言分群結果可能和之前略有不同。實測的兩段錄音判出的人數與每段的說話者都和之前一樣。
+
 ## [0.7.18] - 2026-12-04
 
 ### Changed
@@ -492,7 +501,8 @@
 - 在不能錄音的網址按「錄音」，狀態列說明原因與瀏覽器的設定方式。
 - 所有回應加上 `Cache-Control: no-cache`，更新版本後瀏覽器不會繼續使用舊的前端程式。
 
-[Unreleased]: https://github.com/Scorpio-meow/ListenMiao/compare/v0.7.18...HEAD
+[Unreleased]: https://github.com/Scorpio-meow/ListenMiao/compare/v0.7.19...HEAD
+[0.7.19]: https://github.com/Scorpio-meow/ListenMiao/compare/v0.7.18...v0.7.19
 [0.7.18]: https://github.com/Scorpio-meow/ListenMiao/compare/v0.7.17...v0.7.18
 [0.7.17]: https://github.com/Scorpio-meow/ListenMiao/compare/v0.7.16...v0.7.17
 [0.7.16]: https://github.com/Scorpio-meow/ListenMiao/compare/v0.7.15...v0.7.16
