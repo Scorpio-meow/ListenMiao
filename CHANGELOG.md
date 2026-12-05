@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+## [0.7.22] - 2026-12-05
+
+### Removed
+
+- 不再支援從 0.7.0 以前的版本（專案還叫 Breeze ASR 的時候）直接更新。發布時不再附上舊名的 `breeze-asr-<版本>.zip` 與 `breeze-asr-manifest.json`，0.7.0 到 0.7.21 已經發布的這些附件也已移除；更新程式不再讀 `breeze-asr-manifest.json`，也不再把舊名的 `breeze-asr` Skill 換成 `listenmiao`；更新腳本只接受名稱是 `listenmiao` 的專案。0.7.0 以前的版本要到 Releases 手動下載新版，再把 `.env` 與資料目錄搬過去。從 0.6.x 更新上來的安裝照常可以更新，資料夾裡還留著的 `breeze-asr-manifest.json` 與 `skills/breeze-asr/` 不會再自動清掉，可以自己刪除。
+- 移除 `scripts/breeze-asr.ico`。0.7.0 以前建立的桌面捷徑還能用，只是圖示會消失；重新執行 `scripts\install.ps1` 會建立新的捷徑。
+
 ## [0.7.21] - 2026-12-05
 
 ### Changed
@@ -551,7 +558,8 @@
 - 在不能錄音的網址按「錄音」，狀態列說明原因與瀏覽器的設定方式。
 - 所有回應加上 `Cache-Control: no-cache`，更新版本後瀏覽器不會繼續使用舊的前端程式。
 
-[Unreleased]: https://github.com/Scorpio-meow/ListenMiao/compare/v0.7.21...HEAD
+[Unreleased]: https://github.com/Scorpio-meow/ListenMiao/compare/v0.7.22...HEAD
+[0.7.22]: https://github.com/Scorpio-meow/ListenMiao/compare/v0.7.21...v0.7.22
 [0.7.21]: https://github.com/Scorpio-meow/ListenMiao/compare/v0.7.20...v0.7.21
 [0.7.20]: https://github.com/Scorpio-meow/ListenMiao/compare/v0.7.19...v0.7.20
 [0.7.19]: https://github.com/Scorpio-meow/ListenMiao/compare/v0.7.18...v0.7.19

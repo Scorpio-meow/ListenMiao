@@ -177,17 +177,7 @@ powershell -ExecutionPolicy Bypass -File scripts\update.ps1
 bash scripts/update.sh
 ```
 
-**0.6.0 以前的版本**沒有更新腳本，先在專案資料夾下載一次，再照上面執行（之後就能在網頁上更新）：
-
-```powershell
-Invoke-WebRequest https://github.com/Scorpio-meow/ListenMiao/releases/latest/download/update.ps1 -OutFile scripts\update.ps1
-```
-
-```bash
-curl -fsSL -o scripts/update.sh https://github.com/Scorpio-meow/ListenMiao/releases/latest/download/update.sh
-```
-
-更新程式會比對檔案指紋，認出你裝的是哪一版、哪些檔案改過。0.3.0 以前的版本沒有記錄下載位置，要到 Releases 手動下載新版，再把 `.env` 與資料目錄搬過去。
+更新程式會比對檔案指紋，認出你裝的是哪一版、哪些檔案改過。**0.7.0 以前的版本**不能用上面的方式更新，要到 Releases 手動下載新版，再把 `.env` 與資料目錄搬過去。
 
 要退回更新前的檔案：關閉服務後執行 `uv run --no-sync python -m app.update --root . rollback`，再執行 `uv run --no-sync python -m app.update --root . group` 印出套件組別，用 `uv sync --frozen --no-default-groups --group <組別>` 重裝套件。有檔案放不回去時（例如被其他程式開著），其他檔案照樣還原，最後列出沒能還原的檔案；關閉使用它們的程式後再執行一次，或直接用啟動腳本啟動，它會先把還原做完。
 
@@ -201,8 +191,6 @@ uv sync --frozen
 NVIDIA 顯示卡改用 `uv sync --frozen --no-default-groups --group cu130`（AMD 換成 `rocm72`），或重跑安裝腳本。
 
 **Docker**：`git pull` 後 `docker compose up -d --build`；用發布的映像檔則是 `docker compose pull`、`docker compose up -d --no-build`。
-
-從 0.6.x 以前的 Docker 版更新上來時，先在 `.env` 加上 `COMPOSE_PROJECT_NAME=breeze-asr`，繼續用原本的 `breeze-asr_asr-data` volume，第一次啟動時再加上 `--remove-orphans` 換掉舊容器。用發布的映像檔的，`ASR_IMAGE` 也要改成 `ghcr.io/scorpio-meow/listenmiao:<標籤>`。
 
 > [!IMPORTANT]
 > 新版本可能新增 `.env` 變數，見 [CHANGELOG](../CHANGELOG.md)。安裝腳本只在 `.env` 不存在時才建立它；已有 `.env` 時，安裝與啟動腳本會把還沒有的變數依 `.env.example` 補在檔尾並列出來，已經設定的值不會被改。Docker 不經過啟動腳本，缺少新的變數時服務會拒絕啟動並說出缺少哪一個；照 `.env.example` 手動補上，或在主機上執行 `uv run --no-sync python -m app.envfile .env.example .env`。

@@ -2,7 +2,7 @@
 $root = Split-Path -Parent $PSScriptRoot
 Set-Location $root
 
-if (-not (Select-String -Path pyproject.toml -Pattern '^name = "(listenmiao|breeze-asr-webapp)"$' -Quiet)) {
+if (-not (Select-String -Path pyproject.toml -Pattern '^name = "listenmiao"$' -Quiet)) {
     throw "找不到 ListenMiao：這支腳本要放在 ListenMiao 資料夾的 scripts 裡執行"
 }
 $homepage = Select-String -Path pyproject.toml -Pattern '^Homepage = "(.+)"$'

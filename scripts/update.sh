@@ -2,7 +2,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-if ! grep -Eq '^name = "(listenmiao|breeze-asr-webapp)"$' pyproject.toml 2>/dev/null; then
+if ! grep -Eq '^name = "listenmiao"$' pyproject.toml 2>/dev/null; then
   echo "找不到 ListenMiao：這支腳本要放在 ListenMiao 資料夾的 scripts 裡執行" >&2
   exit 1
 fi

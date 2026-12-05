@@ -344,7 +344,8 @@ def test_an_install_without_a_manifest_is_matched_to_the_closest_release(tmp_pat
     first = _publish(tmp_path, "v0.1.0", {"app/a.py": "a0", "app/b.py": "b"}, version="0.1.0")
     second = _publish(tmp_path, "v0.1.1", {"app/a.py": "a1", "app/b.py": "b"}, version="0.1.0")
     later = _publish(tmp_path, "v0.2.0", {"app/a.py": "a2", "app/b.py": "b"})
-    _offer(monkeypatch, later, [later, second, first])
+    without_a_list = {**first, "tag": "v0.0.9", "assets": {}}
+    _offer(monkeypatch, later, [later, second, first, without_a_list])
     root = _install(tmp_path, "v0.1.1")
     (root / update.MANIFEST).unlink()
     assert update.installed_manifest(root, REPO)["tag"] == "v0.1.1"
@@ -392,74 +393,6 @@ def test_linked_skill_folders_are_left_to_the_copy_they_point_to(tmp_path, monke
     assert result["updated"]
     assert (home / ".claude/skills/listenmiao/SKILL.md").read_bytes() == b"skill 2"
     assert result["skills"] == [f"已更新 Skill：{canonical}"]
-
-
-def test_an_install_from_before_the_rename_moves_to_the_new_names(tmp_path, monkeypatch):
-    legacy = {k.replace("skills/listenmiao/", "skills/breeze-asr/"): v for k, v in OLD.items()}
-    old = _publish(tmp_path, "v0.6.1", legacy)
-    new = _publish(tmp_path, "v0.7.0", NEW)
-    _offer(monkeypatch, new, [new, old])
-    root = _install(tmp_path, "v0.6.1")
-    (root / update.MANIFEST).rename(root / update.LEGACY_MANIFEST)
-    home = tmp_path / "home"
-    shutil.copytree(root / "skills/breeze-asr", home / ".claude/skills/breeze-asr")
-
-    result = update.apply(root, home, _yes)
-
-    assert result["updated"]
-    assert not (root / "skills/breeze-asr").exists()
-    assert (root / update.MANIFEST).is_file() and not (root / update.LEGACY_MANIFEST).exists()
-    assert not (home / ".claude/skills/breeze-asr").exists()
-    assert (home / ".claude/skills/listenmiao/SKILL.md").read_bytes() == b"skill 2"
-
-
-@pytest.mark.parametrize("applied_by_old_updater", [True, False])
-def test_rolling_back_across_the_rename_leaves_a_list_both_versions_read(tmp_path, monkeypatch, applied_by_old_updater):
-    old = _publish(tmp_path, "v0.6.1", OLD)
-    new = _publish(tmp_path, "v0.7.0", NEW)
-    _offer(monkeypatch, new, [new, old])
-    root = _install(tmp_path, "v0.6.1")
-    (root / update.MANIFEST).rename(root / update.LEGACY_MANIFEST)
-    update.apply(root, tmp_path / "home", _yes)
-    if applied_by_old_updater:
-        (root / update.MANIFEST).rename(root / update.LEGACY_MANIFEST)
-
-    update.rollback(root)
-
-    for name in (update.MANIFEST, update.LEGACY_MANIFEST):
-        assert json.loads((root / name).read_text(encoding="utf-8"))["tag"] == "v0.6.1"
-    shutil.copyfile(tmp_path / "src/v0.7.0/pyproject.toml", root / "pyproject.toml")
-    shutil.copyfile(tmp_path / "src/v0.7.0" / update.MANIFEST, root / update.LEGACY_MANIFEST)
-    assert update.installed_manifest(root, REPO)["tag"] == "v0.7.0"
-
-
-def test_releases_that_only_carry_the_old_list_name_are_still_matched(tmp_path, monkeypatch):
-    old = _publish(tmp_path, "v0.6.1", OLD)
-    old["assets"][update.LEGACY_MANIFEST] = old["assets"].pop(update.MANIFEST)
-    new = _publish(tmp_path, "v0.7.0", NEW)
-    _offer(monkeypatch, new, [new, old])
-    root = _install(tmp_path, "v0.6.1")
-    (root / update.MANIFEST).unlink()
-    assert update.installed_manifest(root, REPO)["tag"] == "v0.6.1"
-
-
-def test_an_old_skill_that_other_folders_link_to_is_not_moved(tmp_path, monkeypatch):
-    legacy = {k.replace("skills/listenmiao/", "skills/breeze-asr/"): v for k, v in OLD.items()}
-    old = _publish(tmp_path, "v0.6.1", legacy)
-    new = _publish(tmp_path, "v0.7.0", NEW)
-    _offer(monkeypatch, new, [new, old])
-    root = _install(tmp_path, "v0.6.1")
-    home = tmp_path / "home"
-    canonical = home / ".agents/skills/breeze-asr"
-    shutil.copytree(root / "skills/breeze-asr", canonical)
-    _link(canonical, home / ".claude/skills/breeze-asr")
-
-    result = update.apply(root, home, _yes)
-
-    assert result["updated"]
-    assert (home / ".claude/skills/breeze-asr/SKILL.md").read_bytes() == b"skill 1"
-    assert not (home / ".agents/skills/listenmiao").exists()
-    assert len(result["skills"]) == 1 and "bunx skills remove breeze-asr -g" in result["skills"][0]
 
 
 def test_new_skill_installs_go_to_the_folders_that_do_not_have_it_yet(tmp_path):

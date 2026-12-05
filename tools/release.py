@@ -14,8 +14,6 @@ REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO))
 
 from app.update import (  # noqa: E402
-    LEGACY_MANIFEST,
-    LEGACY_SKILL,
     MANIFEST,
     SKILL,
     build_manifest,
@@ -53,24 +51,9 @@ def _zip(tree: Path, manifest_name: str, name: str, tag: str, out: Path) -> None
     (out / f"{target.name}.sha256").write_text(f"{digest(target)}  {target.name}\n", encoding="utf-8")
 
 
-def _legacy_tree(tree: Path, legacy: Path) -> None:
-    shutil.copytree(tree, legacy)
-    skill = legacy / "skills" / SKILL
-    if skill.is_dir():
-        shutil.copytree(skill, legacy / "skills" / LEGACY_SKILL)
-        guide = legacy / "skills" / LEGACY_SKILL / "SKILL.md"
-        name = re.compile(rf"^name: {SKILL}(\r?)$".encode(), re.MULTILINE)
-        guide.write_bytes(name.sub(rf"name: {LEGACY_SKILL}\1".encode(), guide.read_bytes(), count=1))
-
-
 def package(tree: Path, tag: str, out: Path) -> None:
-    version = tag.removeprefix("v")
     out.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory() as temp:
-        legacy = Path(temp) / "legacy"
-        _legacy_tree(tree, legacy)
-        _zip(legacy, LEGACY_MANIFEST, f"{LEGACY_SKILL}-{version}", tag, out)
-    _zip(tree, MANIFEST, f"{SKILL}-{version}", tag, out)
+    _zip(tree, MANIFEST, f"{SKILL}-{tag.removeprefix('v')}", tag, out)
 
 
 def build(tag: str, out: Path) -> None:

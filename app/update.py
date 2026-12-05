@@ -19,13 +19,11 @@ from pathlib import Path, PurePosixPath
 
 ROOT = Path(__file__).resolve().parent.parent
 MANIFEST = "listenmiao-manifest.json"
-LEGACY_MANIFEST = "breeze-asr-manifest.json"
 WORK = ".update"
 REQUEST = "request.json"
 PENDING = "packages-pending"
 UNDONE = "rollback-pending"
 SKILL = "listenmiao"
-LEGACY_SKILL = "breeze-asr"
 _API = "https://api.github.com"
 _USER_AGENT = "listenmiao-updater"
 _TIMEOUT_SECONDS = 30
@@ -92,7 +90,7 @@ def _files(directory: Path) -> dict[str, str]:
     return {
         path.relative_to(directory).as_posix(): digest(path)
         for path in sorted(directory.rglob("*"))
-        if path.is_file() and path.name not in (MANIFEST, LEGACY_MANIFEST)
+        if path.is_file() and path.name != MANIFEST
     }
 
 
@@ -211,10 +209,9 @@ def _identify(root: Path, repo: str) -> dict:
     local = _Digests(root)
     best, best_score = None, -1
     for release in all_releases(repo):
-        asset = next((name for name in (MANIFEST, LEGACY_MANIFEST) if name in release["assets"]), None)
-        if asset is None:
+        if MANIFEST not in release["assets"]:
             continue
-        manifest = _fetch_json(release["assets"][asset])
+        manifest = _fetch_json(release["assets"][MANIFEST])
         if manifest["version"] != version:
             continue
         score = sum(local(relative) == expected for relative, expected in manifest["files"].items())
@@ -228,13 +225,11 @@ def _identify(root: Path, repo: str) -> dict:
 
 
 def installed_manifest(root: Path, repo: str) -> dict:
-    version = current_version(root)
-    for name in (MANIFEST, LEGACY_MANIFEST):
-        local = root / name
-        if local.is_file():
-            manifest = json.loads(local.read_text(encoding="utf-8"))
-            if manifest["version"] == version:
-                return manifest
+    local = root / MANIFEST
+    if local.is_file():
+        manifest = json.loads(local.read_text(encoding="utf-8"))
+        if manifest["version"] == current_version(root):
+            return manifest
     return _identify(root, repo)
 
 
@@ -316,8 +311,8 @@ def service_running(root: Path) -> bool:
         return False
 
 
-def _shipped_skill(manifest: dict, name: str) -> dict[str, str]:
-    prefix = f"skills/{name}/"
+def _shipped_skill(manifest: dict) -> dict[str, str]:
+    prefix = f"skills/{SKILL}/"
     return {
         relative.removeprefix(prefix): value
         for relative, value in manifest["files"].items()
@@ -331,32 +326,20 @@ def _linked(path: Path) -> bool:
 
 def _refresh_skills(old: dict, staging: Path, home: Path) -> list[str]:
     notes = []
-    shared = any(_linked(home / folder / LEGACY_SKILL) for folder in _SKILL_FOLDERS)
     for folder in _SKILL_FOLDERS:
-        destination = home / folder / SKILL
-        for name in (SKILL, LEGACY_SKILL):
-            target = home / folder / name
-            if _linked(target) or not (target / "SKILL.md").is_file():
-                continue
-            if name == LEGACY_SKILL and shared:
-                notes.append(
-                    f"沒有更新 Skill：{target} 是 bunx skills 用連結共用的，"
-                    f"請執行 bunx skills remove {LEGACY_SKILL} -g 後重新安裝"
-                )
-                continue
-            if _files(target) != _shipped_skill(old, name):
-                notes.append(f"沒有更新 Skill：{target} 和 {old['version']} 附的版本不同")
-                continue
-            try:
-                shutil.rmtree(target)
-                if not destination.exists():
-                    shutil.copytree(staging / "skills" / SKILL, destination)
-            except OSError as exc:
-                notes.append(f"沒有更新 Skill：{target}（{exc}）")
-                continue
-            notes.append(
-                f"已更新 Skill：{destination}" if target == destination else f"Skill 已從 {target} 換成 {destination}"
-            )
+        target = home / folder / SKILL
+        if _linked(target) or not (target / "SKILL.md").is_file():
+            continue
+        if _files(target) != _shipped_skill(old):
+            notes.append(f"沒有更新 Skill：{target} 和 {old['version']} 附的版本不同")
+            continue
+        try:
+            shutil.rmtree(target)
+            shutil.copytree(staging / "skills" / SKILL, target)
+        except OSError as exc:
+            notes.append(f"沒有更新 Skill：{target}（{exc}）")
+            continue
+        notes.append(f"已更新 Skill：{target}")
     return notes
 
 
@@ -403,8 +386,6 @@ def apply(root: Path, home: Path, ask) -> dict:
     backup.mkdir(parents=True, exist_ok=True)
     for relative in steps["replace"] + steps["supersede"] + steps["delete"]:
         _place(_inside(root, relative), _inside(backup / "files", relative))
-    if (root / LEGACY_MANIFEST).is_file():
-        _place(root / LEGACY_MANIFEST, backup / LEGACY_MANIFEST)
     record = {
         "add": steps["add"] + [f"{relative}.old" for relative in steps["supersede"]],
         "replace": steps["replace"] + steps["supersede"],
@@ -425,7 +406,6 @@ def apply(root: Path, home: Path, ask) -> dict:
         for relative in steps["delete"]:
             _remove(root, relative)
         _place(staging / MANIFEST, root / MANIFEST)
-        (root / LEGACY_MANIFEST).unlink(missing_ok=True)
     except OSError as exc:
         rollback(root)
         raise UpdateError(f"換上新版的檔案時出錯，已還原成更新前的檔案：{exc}") from exc
@@ -454,12 +434,8 @@ def rollback(root: Path) -> None:
     undo = [(relative, functools.partial(_remove, root, relative)) for relative in extra]
     for relative in steps["replace"] + steps["delete"]:
         undo.append((relative, functools.partial(_place, _inside(backup / "files", relative), _inside(root, relative))))
-    names = [MANIFEST]
-    if (root / LEGACY_MANIFEST).exists() or (backup / LEGACY_MANIFEST).exists():
-        names.append(LEGACY_MANIFEST)
     manifest = json.dumps(steps["manifest"], ensure_ascii=False)
-    for name in names:
-        undo.append((name, functools.partial((root / name).write_text, manifest, encoding="utf-8")))
+    undo.append((MANIFEST, functools.partial((root / MANIFEST).write_text, manifest, encoding="utf-8")))
     failed = []
     for relative, restore in undo:
         try:
@@ -495,11 +471,7 @@ def _occupied(path: Path) -> bool:
 
 
 def skill_targets(home: Path) -> list[Path]:
-    return [
-        home / folder / SKILL
-        for folder in _SKILL_FOLDERS
-        if not (_occupied(home / folder / SKILL) or _occupied(home / folder / LEGACY_SKILL))
-    ]
+    return [home / folder / SKILL for folder in _SKILL_FOLDERS if not _occupied(home / folder / SKILL)]
 
 
 def install_skills(root: Path, targets: list[Path]) -> None:
