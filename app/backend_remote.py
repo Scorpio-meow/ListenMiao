@@ -54,6 +54,13 @@ def _check(response: httpx.Response, action: str) -> dict:
         ) from exc
 
 
+def _reply(response: httpx.Response, action: str) -> dict:
+    data = _check(response, action)
+    if not isinstance(data, dict):
+        raise RemoteError(f"遠端服務{action}的回應不是 JSON 物件：{response.text[:300]}")
+    return data
+
+
 def check_health(remote: RemoteBackend) -> None:
     try:
         with _client(remote) as client:
@@ -73,7 +80,7 @@ def transcribe(
     }
     try:
         with _client(remote) as client:
-            created = _check(
+            created = _reply(
                 client.post(
                     "/v1/transcribe/jobs",
                     data=fields,
@@ -81,14 +88,34 @@ def transcribe(
                 ),
                 "建立工作",
             )
-            job_id = created["job_id"]
+            job_id = created.get("job_id")
+            if job_id in (None, ""):
+                raise RemoteError(f"遠端服務建立工作的回應沒有 job_id：{str(created)[:300]}")
             log.info("遠端服務 %s 建立工作 %s", remote.url, job_id)
             deadline = time.monotonic() + remote.job_timeout_seconds
+            failing_since = None
             while True:
-                job = _check(
-                    client.get(f"/v1/transcribe/jobs/{job_id}", params={"include_segments": "true"}),
-                    "查詢工作",
-                )
+                try:
+                    job = _reply(
+                        client.get(f"/v1/transcribe/jobs/{job_id}", params={"include_segments": "true"}),
+                        "查詢工作",
+                    )
+                except httpx.TransportError as exc:
+                    now = time.monotonic()
+                    if failing_since is None:
+                        failing_since = now
+                        log.warning(
+                            "遠端服務 %s 查不到工作 %s 的進度，持續 %g 秒連不上就放棄：%s",
+                            remote.url,
+                            job_id,
+                            remote.timeout_seconds,
+                            exc,
+                        )
+                    if now - failing_since > remote.timeout_seconds or now > deadline:
+                        raise
+                    time.sleep(remote.poll_seconds)
+                    continue
+                failing_since = None
                 status = str(job.get("status", ""))
                 if job.get("error") or status in _FAILED:
                     raise RemoteError(f"遠端服務辨識失敗：{job.get('error') or status}")
@@ -101,13 +128,16 @@ def transcribe(
                 time.sleep(remote.poll_seconds)
     except httpx.HTTPError as exc:
         raise RemoteError(f"與遠端服務 {remote.url} 連線失敗：{exc}") from exc
-    chunks = [
-        (
-            float(item["start_time"]),
-            float(item["end_time"]) if item.get("end_time") is not None else None,
-            str(item.get("text", "")),
-        )
-        for item in job.get("segments") or []
-    ]
+    try:
+        chunks = [
+            (
+                float(item["start_time"]),
+                float(item["end_time"]) if item.get("end_time") is not None else None,
+                str(item.get("text", "")),
+            )
+            for item in job.get("segments") or []
+        ]
+    except (KeyError, TypeError, ValueError) as exc:
+        raise RemoteError(f"遠端服務回傳的段落格式不符：{exc!r}") from exc
     segments = chunk_segments(chunks, audio_seconds)
     return segments, "\n".join(s.text for s in segments)

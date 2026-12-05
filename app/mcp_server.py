@@ -298,10 +298,18 @@ async def transcribe(
     )
     markdown = None
     if wait:
-        job = await _wait(client, job["id"], ctx)
-        log.info("transcribe：工作 %s %s", job["id"], describe_progress(job))
-        if job["status"] == "succeeded":
-            markdown = (await anyio.to_thread.run_sync(client.export, job["id"], "md")).decode("utf-8")
+        try:
+            job = await _wait(client, job["id"], ctx)
+            log.info("transcribe：工作 %s %s", job["id"], describe_progress(job))
+            if job["status"] == "succeeded":
+                markdown = (await anyio.to_thread.run_sync(client.export, job["id"], "md")).decode("utf-8")
+        except NotFoundError as exc:
+            raise NotFoundError(f"工作 {job['id']} 已經不在服務上（服務可能重新啟動過），請重新送出") from exc
+        except ServiceError as exc:
+            raise ServiceError(
+                f"工作 {job['id']} 已送出，但等待結果時出錯：{exc}。"
+                "工作可能還在服務上，請先用 job_status 查詢，查不到再重新送出"
+            ) from exc
     return Transcription(**_job(job), markdown=markdown)
 
 

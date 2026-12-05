@@ -3,7 +3,7 @@ $self: https://raw.githubusercontent.com/Scorpio-meow/ListenMiao/main/docs/opena
 info:
   title: ListenMiao
   summary: 本機語音辨識服務的 HTTP API：上傳錄音、取得逐字稿、編輯字幕、匯出檔案與燒錄字幕。
-  version: 0.7.19
+  version: 0.7.20
   license:
     name: MIT
     identifier: MIT
@@ -19,6 +19,8 @@ info:
 
     - 程式：`Authorization: Bearer <權杖>`。
     - 瀏覽器：先用 `POST /api/session` 登入，之後靠 `breeze_asr_session` cookie。
+
+    一分鐘內權杖錯了 10 次之後（`POST /api/session` 與 `Authorization: Bearer` 合計），這一分鐘內的登入與帶 `Authorization: Bearer` 的請求一律回 429 與 `{"detail": "嘗試太多次，請一分鐘後再試"}`，連正確的權杖也一樣；已經用 cookie 登入的瀏覽器不受影響。
 
     `ASR_ACCESS_TOKEN` 是 `off` 時不檢查，兩種都不用帶。
 
@@ -161,7 +163,7 @@ paths:
       description: |
         只在 `.env` 設定了 `ASR_ACCESS_TOKEN` 時使用。權杖正確就設定 `breeze_asr_session` cookie，之後同一個瀏覽器的請求不必再帶權杖。cookie 是 `HttpOnly`、`SameSite=Strict`、保留 400 天，網頁以 HTTPS 開啟時再加上 `Secure`；值由權杖導出，不是權杖本身，改掉權杖後所有瀏覽器都要重新登入。
 
-        權杖前後的空白與換行會先去掉。一分鐘內錯了 10 次之後，這一分鐘內的登入一律回 429，連正確的權杖也一樣。
+        權杖前後的空白與換行會先去掉。一分鐘內權杖錯了 10 次之後（和 `Authorization: Bearer` 的錯誤合計），這一分鐘內的登入一律回 429，連正確的權杖也一樣。
 
         這個端點不需要權杖，所以請求必須帶 `Content-Length`（缺少回 411），超過 4 KB 時還沒讀內容就回 413，不會把整個請求讀進記憶體。
       security: []
@@ -513,6 +515,16 @@ paths:
                     replacements: []
         "401":
           $ref: "#/components/responses/Unauthorized"
+        "422":
+          summary: glossary.json 被手動改壞，或服務讀不到
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+              examples:
+                broken:
+                  dataValue:
+                    detail: 詞彙表 glossary.json 不是有效的 JSON：Expecting property name enclosed in double quotes
     put:
       operationId: saveGlossary
       tags: [glossary]

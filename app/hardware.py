@@ -10,6 +10,7 @@ from pathlib import Path
 import psutil
 
 from .config import ConfigError
+from .files import write_atomic
 
 MEMORY_SHARE = {"openvino": 0.5, "torch": 0.8}
 ENGINES = ("openvino", "torch")
@@ -216,7 +217,5 @@ def tuned_speed(profile: HardwareProfile) -> dict[str, tuple[float, float]]:
 
 def save_profile(path: Path, profile: HardwareProfile) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    partial = path.with_suffix(path.suffix + ".partial")
     payload = {"settings": asdict(profile.settings), "tuning": profile.tuning}
-    partial.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    os.replace(partial, path)
+    write_atomic(path, json.dumps(payload, ensure_ascii=False, indent=2) + "\n")

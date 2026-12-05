@@ -46,3 +46,27 @@ def test_store_round_trips(tmp_path):
     saved = store.save(parse({"hotwords": "熱詞", "replacements": [{"find": "a", "replace": "b"}]}))
     assert store.get() == saved
     assert json.loads((tmp_path / "glossary.json").read_text(encoding="utf-8"))["hotwords"] == "熱詞"
+
+
+def test_a_file_saved_with_a_byte_order_mark_is_read(tmp_path):
+    path = tmp_path / "glossary.json"
+    path.write_text('{"hotwords": "王小明", "replacements": []}', encoding="utf-8-sig")
+    assert GlossaryStore(path).get().hotwords == "王小明"
+
+
+def test_errors_from_a_broken_file_name_the_file_without_its_folder(tmp_path):
+    path = tmp_path / "glossary.json"
+    path.write_text("{", encoding="utf-8")
+    with pytest.raises(GlossaryError) as raised:
+        GlossaryStore(path).get()
+    assert "glossary.json" in str(raised.value)
+    assert str(tmp_path) not in str(raised.value)
+
+
+def test_a_file_that_cannot_be_read_is_reported_without_its_folder(tmp_path):
+    path = tmp_path / "glossary.json"
+    path.mkdir()
+    with pytest.raises(GlossaryError) as raised:
+        GlossaryStore(path).get()
+    assert "glossary.json" in str(raised.value)
+    assert str(tmp_path) not in str(raised.value)

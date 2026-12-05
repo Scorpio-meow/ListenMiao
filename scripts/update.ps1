@@ -25,9 +25,21 @@ if ($LASTEXITCODE -eq 0) {
 if ($LASTEXITCODE -ne 0) {
     Write-Warning "安裝新版的套件失敗，還原成更新前的檔案"
     uv run --no-sync python $updater --root . rollback
+    if ($LASTEXITCODE -ne 0) {
+        throw "安裝新版的套件失敗，也無法還原成更新前的檔案"
+    }
     $group = uv run --no-sync python $updater --root . group
-    uv sync --frozen --no-default-groups --group $group
+    if ($LASTEXITCODE -eq 0) {
+        uv sync --frozen --no-default-groups --group $group
+    }
+    if ($LASTEXITCODE -ne 0) {
+        throw "已還原成更新前的檔案，但裝回原本的套件失敗"
+    }
     exit 1
 }
 uv run --no-sync python -m app.envfile .env.example .env
+if ($LASTEXITCODE -ne 0) {
+    Write-Warning "已更新，但無法檢查 .env 是否缺少設定"
+    exit $LASTEXITCODE
+}
 Write-Host "完成。點桌面捷徑或執行 scripts\start.ps1 啟動。"

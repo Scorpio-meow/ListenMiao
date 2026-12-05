@@ -29,6 +29,7 @@ curl -H "Authorization: Bearer $ASR_ACCESS_TOKEN" http://127.0.0.1:7860/api/jobs
 | 401 | 需要權杖卻沒有帶正確的權杖：`{"detail": "需要存取權杖"}` 與 `WWW-Authenticate: Bearer` |
 | 403 | 瀏覽器從其他網站送來的 `POST`、`PUT`、`PATCH`、`DELETE`（`Sec-Fetch-Site` 是 `cross-site` 或 `same-site`）；curl 等不帶這個標頭的程式不受影響 |
 | 422 | 欄位缺少或型別錯誤，`detail` 是陣列 |
+| 429 | 一分鐘內權杖錯了 10 次（網頁登入與 `Authorization: Bearer` 合計），這一分鐘內帶 `Authorization: Bearer` 的請求一律拒絕，連正確的權杖也一樣；已經登入的瀏覽器不受影響 |
 
 ## 一次完整的辨識
 
@@ -88,7 +89,7 @@ curl -o meeting.srt http://127.0.0.1:7860/api/jobs/<id>/export/srt
 - 404：服務沒有設定存取權杖（`ASR_ACCESS_TOKEN=off`）
 - 411：請求缺少 `Content-Length`
 - 413：請求超過 4 KB；這個端點不需要權杖，所以還沒讀內容就拒絕
-- 429：一分鐘內錯了 10 次，這一分鐘內的登入一律拒絕，連正確的權杖也一樣
+- 429：一分鐘內權杖錯了 10 次（網頁登入與 `Authorization: Bearer` 合計），這一分鐘內的登入一律拒絕，連正確的權杖也一樣
 
 ### POST /api/client-errors
 
@@ -167,7 +168,7 @@ curl -o meeting.srt http://127.0.0.1:7860/api/jobs/<id>/export/srt
 
 ### GET /api/glossary
 
-**回應：** 200 `{"hotwords": "…", "replacements": [{"find": "嗯，", "replace": ""}]}`，還沒存過時兩者都是空的。
+**回應：** 200 `{"hotwords": "…", "replacements": [{"find": "嗯，", "replace": ""}]}`，還沒存過時兩者都是空的。`glossary.json` 被手動改壞或服務讀不到時回 422，`detail` 說明原因。
 
 ### PUT /api/glossary
 

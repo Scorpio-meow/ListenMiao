@@ -14,6 +14,7 @@ from dataclasses import asdict, dataclass, field, replace
 from enum import StrEnum
 from pathlib import Path
 
+from .files import write_atomic
 from .glossary import GlossaryStore
 from .inference import InferenceClient, InferenceError
 from .logsetup import remove_tree
@@ -155,10 +156,7 @@ class JobQueue:
             "transcript": job.transcript.to_dict(),
             "speaker_voiceprints": {sid: v.to_json() for sid, v in job.speaker_voiceprints.items()},
         }
-        path = self._result_path(job.id)
-        partial = path.with_suffix(".partial")
-        partial.write_text(json.dumps(record, ensure_ascii=False), encoding="utf-8")
-        os.replace(partial, path)
+        write_atomic(self._result_path(job.id), json.dumps(record, ensure_ascii=False))
 
     def _restore_results(self) -> None:
         cutoff = time.time() - self._ttl_seconds
@@ -206,6 +204,12 @@ class JobQueue:
         if restored:
             log.info("已載入 %d 筆保存的辨識結果", restored)
 
+    def require_room(self) -> None:
+        with self._cond:
+            self._purge_expired()
+            if len(self._pending) >= self._max_queue:
+                raise QueueFull(f"目前排隊中的工作已達上限 {self._max_queue} 筆，請稍後再試")
+
     def submit(
         self,
         model_id: str,
@@ -221,10 +225,11 @@ class JobQueue:
         audio_path = self._work_dir / f"{job_id}.f32"
         os.replace(decoded, audio_path)
         with self._cond:
-            self._purge_expired()
-            if len(self._pending) >= self._max_queue:
+            try:
+                self.require_room()
+            except QueueFull:
                 audio_path.unlink(missing_ok=True)
-                raise QueueFull(f"目前排隊中的工作已達上限 {self._max_queue} 筆，請稍後再試")
+                raise
             job = Job(
                 id=job_id,
                 model_id=model_id,
@@ -584,7 +589,7 @@ class JobQueue:
 
     def _apply_glossary(self, job: Job, transcript: Transcript) -> Transcript:
         glossary = self._glossary.get()
-        if not glossary.replacements:
+        if not glossary.replacements or not transcript.segments:
             return transcript
         segments = [replace(s, text=glossary.apply(s.text)) for s in transcript.segments]
         changed = sum(1 for old, new in zip(transcript.segments, segments, strict=True) if old.text != new.text)
@@ -593,7 +598,7 @@ class JobQueue:
         kept = [s for s in segments if s.text.strip()]
         if len(kept) < len(segments):
             log.info("工作 %s 套用取代規則後有 %d 段變成空白，已刪除", job.id, len(segments) - len(kept))
-        return replace(transcript, segments=kept, text="\n".join(s.text for s in kept) or transcript.text)
+        return replace(transcript, segments=kept, text="\n".join(s.text for s in kept))
 
     def _punctuate(self, job: Job, transcript: Transcript) -> Transcript:
         if self._punctuation is None:
@@ -662,6 +667,7 @@ class JobQueue:
         try:
             if job.cancel_requested:
                 raise InferenceError("工作已取消")
+            self._glossary.get()
             transcript = self._inference.transcribe(
                 job.id,
                 job.model_id,

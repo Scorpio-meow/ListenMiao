@@ -53,7 +53,7 @@ class Render:
 
 
 def _filter_path(path: Path) -> str:
-    return str(path).replace("\\", "/").replace(":", "\\:").replace("'", "\\'")
+    return str(path).replace("\\", "/").replace(":", "\\:").replace("'", "'\\\\\\''")
 
 
 class RenderQueue:

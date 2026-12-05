@@ -59,3 +59,8 @@ def test_releases_also_ship_a_legacy_zip_that_older_updaters_can_apply(tmp_path)
     assert manifest["files"].keys() == legacy.keys()
     assert legacy["skills/breeze-asr/SKILL.md"] == b"---\nname: breeze-asr\n---\n"
     assert legacy["skills/listenmiao/SKILL.md"] == b"---\nname: listenmiao\n---\n"
+
+
+def test_every_path_in_the_release_list_exists():
+    listed = (ROOT / "release-files.txt").read_text(encoding="utf-8").split()
+    assert [path for path in listed if not (ROOT / path).exists()] == []

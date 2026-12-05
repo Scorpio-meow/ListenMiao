@@ -2,13 +2,13 @@ from __future__ import annotations
 
 import json
 import logging
-import os
 import threading
 import time
 from pathlib import Path
 
 import psutil
 
+from .files import write_atomic
 from .hardware import on_battery
 from .transcript import Transcript
 
@@ -75,9 +75,7 @@ class PerformanceLog:
         with self._lock:
             self._records = [*self._records, entry][-MAX_RECORDS:]
             self._path.parent.mkdir(parents=True, exist_ok=True)
-            partial = self._path.with_suffix(".partial")
-            partial.write_text(json.dumps(self._records, ensure_ascii=False), encoding="utf-8")
-            os.replace(partial, self._path)
+            write_atomic(self._path, json.dumps(self._records, ensure_ascii=False))
 
     def recent(self) -> list[dict]:
         with self._lock:

@@ -1,6 +1,6 @@
 [project]
 name = "listenmiao"
-version = "0.7.19"
+version = "0.7.20"
 description = "在自己的電腦上，把會議錄音、課程與影片轉成可以校對的字幕與逐字稿，支援台灣華語、中英夾雜與台語，錄音不上傳"
 requires-python = ">=3.12,<3.13"
 readme = "README.md"

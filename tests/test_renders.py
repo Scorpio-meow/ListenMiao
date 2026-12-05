@@ -79,6 +79,39 @@ def test_bundled_ffmpeg_has_the_filter_and_encoders_burning_uses(tmp_path):
     assert command[command.index("-c:a") + 1] in encoders
 
 
+def test_a_fonts_folder_with_an_apostrophe_reaches_ffmpeg_intact(tmp_path):
+    fonts = tmp_path / "O'Brien fonts"
+    fonts.mkdir()
+    transcript = Transcript("字幕", [Segment(0.0, 0.1, "字幕", None)], 0.2, 0.1, None, None)
+    subtitles = render(transcript, "ass", ExportContext("影片.mp4", "Microsoft JhengHei", (320, 240)))
+    (tmp_path / _SUBTITLES_NAME).write_text(subtitles, encoding="utf-8")
+    command = RenderQueue(tmp_path / "renders", fonts, 1, 60)._command()
+    burned = subprocess.run(
+        [
+            command[0],
+            "-nostdin",
+            "-hide_banner",
+            "-loglevel",
+            "debug",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=black:size=320x240:duration=0.2",
+            "-vf",
+            command[command.index("-vf") + 1],
+            "-f",
+            "null",
+            "-",
+        ],
+        cwd=tmp_path,
+        capture_output=True,
+        encoding="utf-8",
+        errors="replace",
+        check=True,
+    )
+    assert f"Setting 'fontsdir' to value '{fonts.as_posix()}'" in burned.stderr
+
+
 def test_cancel_right_after_the_worker_takes_the_render(tmp_path, monkeypatch):
     queue = RenderQueue(tmp_path / "renders", tmp_path, 1, 60)
     taken, release = threading.Event(), threading.Event()

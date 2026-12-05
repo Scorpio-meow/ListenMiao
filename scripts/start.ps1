@@ -44,16 +44,15 @@ if ($LASTEXITCODE -ne 0) {
     Show-Warning "無法檢查 .env 是否缺少設定，照原本的 .env 繼續啟動"
 }
 
-$settings = @{}
-foreach ($line in Get-Content .env -Encoding UTF8) {
-    if ($line -match '^\s*([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*?)\s*$') {
-        $settings[$Matches[1]] = $Matches[2]
-    }
-}
 $url = uv run --no-sync --env-file .env python -c "from app.cli import load; print(load().service_url(None))"
 if ($LASTEXITCODE -ne 0) {
     throw "無法從 .env 的 ASR_HOST、ASR_PORT 組出服務網址"
 }
+$dataDir = uv run --no-sync --env-file .env python -c "import json, os; print(json.dumps(os.environ['ASR_DATA_DIR']))"
+if ($LASTEXITCODE -ne 0) {
+    throw "無法從 .env 讀出 ASR_DATA_DIR"
+}
+$logs = Join-Path ($dataDir | ConvertFrom-Json) "logs"
 
 function Test-Service {
     try {
@@ -96,7 +95,6 @@ if (-not $NoBrowser) {
 }
 
 $request = Join-Path $root ".update\request.json"
-$logs = Join-Path $settings["ASR_DATA_DIR"] "logs"
 $console = Join-Path $logs "console.log"
 while ($true) {
     Write-Host "ListenMiao：$url（關閉這個視窗即停止服務）"
@@ -122,13 +120,24 @@ while ($true) {
         if ($LASTEXITCODE -ne 0) {
             Show-Warning "安裝新版的套件失敗，還原成更新前的檔案"
             uv run --no-sync python -m app.update --root . rollback
+            if ($LASTEXITCODE -ne 0) {
+                throw "安裝新版的套件失敗，也無法還原成更新前的檔案"
+            }
             $group = uv run --no-sync python -m app.update --root . group
-            uv sync --frozen --no-default-groups --group $group
+            if ($LASTEXITCODE -eq 0) {
+                uv sync --frozen --no-default-groups --group $group
+            }
+            if ($LASTEXITCODE -ne 0) {
+                throw "已還原成更新前的檔案，但裝回原本的套件失敗"
+            }
         }
     } else {
         Show-Warning "更新沒有完成，繼續用原本的版本"
     }
     uv run --no-sync python -m app.envfile .env.example .env
+    if ($LASTEXITCODE -ne 0) {
+        Show-Warning "無法檢查 .env 是否缺少設定"
+    }
     Write-Host ""
 }
 if ($code -ne 0 -and $Tray) {

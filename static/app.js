@@ -40,6 +40,7 @@ const RECORD_SLICE_MS = 1000;
 const HOTWORDS_COUNT_DELAY_MS = 400;
 const HISTORY_LIMIT = 100;
 const DURATION_TOLERANCE_SECONDS = 2;
+const FILE_REJECTED_STATUSES = new Set([413, 422]);
 const SPLIT_MARGIN_SECONDS = 0.05;
 const WAVEFORM_MAX_SECONDS = 1800;
 const STALE_RELEASE_DAYS = 90;
@@ -1412,8 +1413,10 @@ function upload(url, fields, file, name, onProgress) {
     xhr.addEventListener("load", () => {
       const data = xhr.response || {};
       if (xhr.status === 401) requireLogin();
-      if (xhr.status >= 200 && xhr.status < 300) resolve(data);
-      else reject(new Error(typeof data.detail === "string" ? data.detail : `上傳失敗（HTTP ${xhr.status}）`));
+      if (xhr.status >= 200 && xhr.status < 300) return resolve(data);
+      const error = new Error(typeof data.detail === "string" ? data.detail : `上傳失敗（HTTP ${xhr.status}）`);
+      error.status = xhr.status;
+      reject(error);
     });
     xhr.addEventListener("error", () => {
       reportClientError("upload", "網路連線中斷", url);
@@ -1440,13 +1443,32 @@ function bindForm() {
     const batch = items.length > 1;
     state.uploading = true;
     updateSubmit();
+    if (fields.hotwords) {
+      let problem = null;
+      try {
+        const count = await api("/api/hotwords/count", { method: "POST", body: { model, text: fields.hotwords } });
+        if (count.tokens > count.limit) {
+          const name = modelById(model)?.name ?? model;
+          problem = [`熱詞太長：${count.tokens} 個 token，${name} 最多 ${count.limit} 個`, "請到「詞彙」刪減，或取消勾選熱詞"];
+        }
+      } catch (err) {
+        problem = [err.message, ""];
+      }
+      if (problem) {
+        state.uploading = false;
+        updateSubmit();
+        return setStatus(problem[0], problem[1], "error");
+      }
+    }
     setEta(0);
     let first = null;
-    let failure = null;
-    try {
-      for (const [i, item] of items.entries()) {
-        const label = batch ? `上傳 ${i + 1}／${items.length}：${item.name}` : "上傳中";
-        setStatus(label, "");
+    let skipped = 0;
+    const failures = [];
+    const remaining = [];
+    for (const [i, item] of items.entries()) {
+      const label = batch ? `上傳 ${i + 1}／${items.length}：${item.name}` : "上傳中";
+      setStatus(label, "");
+      try {
         const job = await upload("/api/jobs", fields, item.blob, item.name, (ratio) => {
           if (ratio < 1) {
             setStatus(label, `${Math.round(ratio * 100)}%`);
@@ -1458,24 +1480,34 @@ function bindForm() {
         });
         state.blobs.set(job.id, item);
         if (!first) first = { job, item };
+      } catch (err) {
+        failures.push(batch ? `${item.name}：${err.message}` : err.message);
+        remaining.push(item);
+        if (!FILE_REJECTED_STATUSES.has(err.status)) {
+          skipped = items.length - i - 1;
+          remaining.push(...items.slice(i + 1));
+          break;
+        }
       }
-    } catch (err) {
-      failure = err.message;
-      setStatus(failure, "", "error");
-      setEta(null);
-    } finally {
-      state.uploading = false;
-      updateSubmit();
     }
-    if (!first) return;
+    state.uploading = false;
+    updateSubmit();
+    if (failures.length) {
+      const sent = items.length - remaining.length;
+      if (sent) setFiles(remaining.map((item) => item.blob));
+      const failure = [...failures, ...(skipped ? [`後面 ${skipped} 個檔案沒有送出`] : [])].join("；");
+      setStatus(failure, sent ? `已送出 ${sent} 個，沒送出的仍選著，可在「工作」查看已送出的` : "", "error");
+      setEta(null);
+      refreshJobs();
+      return;
+    }
     if (batch) {
       setAudio(first.item.blob, first.item.name);
-      if (!failure) announce(`已送出 ${items.length} 個檔案`);
+      announce(`已送出 ${items.length} 個檔案`);
     }
     startJob(first.job, first.item.blob, false);
     applyServerPeaks(first.job, first.item.blob);
     refreshJobs();
-    if (failure) setStatus(failure, "前面的檔案已送出，可在「工作」查看", "error");
   });
 }
 function startJob(job, blob, opened) {
@@ -2117,7 +2149,7 @@ function bindCueEditor() {
       openFind();
       return;
     }
-    if (event.target.closest("input, textarea, [contenteditable]")) return;
+    if (event.target.closest("input, textarea, [contenteditable], dialog")) return;
     if (key === "z" && !event.shiftKey) {
       event.preventDefault();
       undo();
@@ -2380,7 +2412,7 @@ function stepMatch(delta) {
 async function replaceIn(indices, message) {
   await settle();
   const pattern = findPattern();
-  if (!pattern || !indices.length) return;
+  if (!pattern || !indices.length) return false;
   const replacement = $("replace-input").value;
   const draft = currentDraft();
   let changed = 0;
@@ -2390,8 +2422,10 @@ async function replaceIn(indices, message) {
     draft.segments[index].text = text;
   }
   draft.segments = draft.segments.filter((s) => s.text);
-  if (!changed) return;
-  if (await commit(draft, message(changed))) updateMatches();
+  if (!changed) return true;
+  if (!(await commit(draft, message(changed)))) return false;
+  updateMatches();
+  return true;
 }
 async function applyGlossary() {
   await settle();
@@ -2446,9 +2480,12 @@ function bindFind() {
   }
   $("find-prev").addEventListener("click", () => stepMatch(-1));
   $("find-next").addEventListener("click", () => stepMatch(1));
-  $("replace-one").addEventListener("click", () => {
+  $("replace-one").addEventListener("click", async () => {
     const index = state.find.matches[state.find.current];
-    if (index !== undefined) replaceIn([index], () => `已取代第 ${index + 1} 段`);
+    if (index === undefined) return;
+    const count = state.segments.length;
+    if (!(await replaceIn([index], () => `已取代第 ${index + 1} 段`))) return;
+    if (state.segments.length === count && state.find.matches[state.find.current] === index) stepMatch(1);
   });
   $("replace-all").addEventListener("click", () => replaceIn(state.find.matches, (n) => `已取代 ${n} 段`));
   $("apply-glossary").addEventListener("click", applyGlossary);
@@ -2456,11 +2493,12 @@ function bindFind() {
 async function loadGlossary() {
   try {
     state.glossary = await api("/api/glossary");
-  } catch {
-    return;
+  } catch (err) {
+    return err.message;
   }
   renderGlossarySummary();
   updateHotwordsOption();
+  return null;
 }
 function renderGlossarySummary() {
   const rules = state.glossary.replacements.length;
@@ -2521,11 +2559,16 @@ function countHotwords() {
   }, HOTWORDS_COUNT_DELAY_MS);
 }
 async function openGlossary() {
-  await loadGlossary();
+  const problem = await loadGlossary();
+  if (loginOpen()) return;
+  const status = $("glossary-status");
   $("hotwords-input").value = state.glossary.hotwords;
   if (state.config) $("hotwords-input").maxLength = state.config.max_hotwords_length;
   $("rule-rows").replaceChildren(...state.glossary.replacements.map(ruleRow));
-  $("glossary-status").textContent = "";
+  status.textContent = problem ? `無法讀取詞彙表：${problem}` : "";
+  if (problem) status.dataset.tone = "error";
+  else delete status.dataset.tone;
+  $("glossary-save").disabled = !!problem;
   $("glossary-dialog").showModal();
   countHotwords();
 }

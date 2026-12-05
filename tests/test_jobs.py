@@ -7,7 +7,7 @@ import pytest
 
 from app.glossary import GlossaryStore
 from app.inference import InferenceError
-from app.jobs import JobQueue, JobStatus, SegmentNotFound
+from app.jobs import JobQueue, JobStatus, QueueFull, SegmentNotFound
 from app.transcript import Segment, Transcript
 
 
@@ -194,3 +194,52 @@ def test_progress_is_logged_every_ten_percent(tmp_path, caplog):
         _wait(lambda: job.status is JobStatus.SUCCEEDED)
     progress = [r.getMessage() for r in caplog.records if "進度" in r.getMessage()]
     assert [m.split("進度 ")[1].split("%")[0] for m in progress] == [str(p) for p in range(10, 100, 10)]
+
+
+@pytest.mark.parametrize("content", ["{", '{"hotwords": "", "replacements": [{"find": "", "replace": "x"}]}'])
+def test_a_broken_glossary_fails_the_job_before_transcribing(tmp_path, content):
+    (tmp_path / "glossary.json").write_text(content, encoding="utf-8")
+    inference = FakeInference(finish=True)
+    calls = []
+    transcribe = inference.transcribe
+
+    def record(*args):
+        calls.append(args)
+        return transcribe(*args)
+
+    inference.transcribe = record
+    job = _submit(_queue(tmp_path, inference), tmp_path)
+    _wait(lambda: job.done)
+    assert job.status is JobStatus.FAILED
+    assert "詞彙表" in job.error
+    assert calls == []
+
+
+def test_rules_that_delete_every_segment_leave_no_text_behind(tmp_path):
+    rules = {"hotwords": "", "replacements": [{"find": "你好", "replace": ""}]}
+    (tmp_path / "glossary.json").write_text(json.dumps(rules), encoding="utf-8")
+    job = _submit(_queue(tmp_path, FakeInference(finish=True)), tmp_path)
+    _wait(lambda: job.done)
+    assert job.status is JobStatus.SUCCEEDED
+    assert job.transcript.segments == []
+    assert job.transcript.text == ""
+
+
+def test_a_full_queue_discards_the_audio_it_was_handed(tmp_path):
+    work_dir = tmp_path / "jobs"
+    work_dir.mkdir()
+    queue = JobQueue(
+        FakeInference(finish=False),
+        None,
+        None,
+        GlossaryStore(tmp_path / "glossary.json"),
+        work_dir,
+        tmp_path / "results",
+        1,
+        3600,
+    )
+    _submit(queue, tmp_path)
+    with pytest.raises(QueueFull):
+        _submit(queue, tmp_path)
+    assert len(list(work_dir.iterdir())) == 1
+    assert not (tmp_path / "decoded.f32").exists()

@@ -73,3 +73,47 @@ def test_mac_install_sets_the_built_in_font_and_a_desktop_shortcut_that_starts_t
     log = calls.read_text(encoding="utf-8")
     assert "python -m app --updatable" in log
     assert "open http://127.0.0.1:7999" in log
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="需要 Windows PowerShell")
+def test_start_ps1_asks_uv_for_the_data_folder_instead_of_parsing_env_itself(tmp_path):
+    project = tmp_path / "project"
+    (project / "scripts").mkdir(parents=True)
+    shutil.copy(ROOT / "scripts" / "start.ps1", project / "scripts" / "start.ps1")
+    (project / ".env").write_text('ASR_DATA_DIR="X:/my data"\n', encoding="utf-8")
+    data = tmp_path / "my data"
+    stub = tmp_path / "bin" / "uv.py"
+    stub.parent.mkdir()
+    stub.write_text(
+        "import json\n"
+        "import sys\n"
+        "command = ' '.join(sys.argv[1:])\n"
+        "if 'ASR_DATA_DIR' in command:\n"
+        f"    print(json.dumps({str(data)!r}))\n"
+        "elif 'service_url' in command:\n"
+        "    print('http://127.0.0.1:9')\n"
+        "elif '--updatable' in command:\n"
+        "    sys.exit(3)\n",
+        encoding="utf-8",
+    )
+    (stub.parent / "uv.cmd").write_text(f'@"{sys.executable}" "{stub}" %*\n', encoding="oem")
+    started = subprocess.run(
+        [
+            "powershell",
+            "-NoProfile",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-File",
+            str(project / "scripts" / "start.ps1"),
+            "-NoBrowser",
+        ],
+        env={**os.environ, "PATH": f"{stub.parent}{os.pathsep}{os.environ['PATH']}"},
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        encoding="oem",
+        errors="replace",
+        timeout=120,
+        check=False,
+    )
+    assert started.returncode == 3, started.stdout + started.stderr
+    assert str(data / "logs") in started.stdout.replace("\n", "")

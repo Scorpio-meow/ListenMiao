@@ -75,6 +75,7 @@ _SESSION_COOKIE = "breeze_asr_session"
 _SESSION_PURPOSE = b"breeze-asr-session"
 _SESSION_MAX_AGE_SECONDS = 400 * 24 * 60 * 60
 _LOGIN_FAILURES_PER_MINUTE = 10
+_TOO_MANY_ATTEMPTS = "嘗試太多次，請一分鐘後再試"
 _PUBLIC_API_PATHS = frozenset({"/api/health", "/api/session"})
 _CSP = (
     "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; "
@@ -182,29 +183,48 @@ def public_paths(static_dir: Path) -> frozenset[str]:
 
 
 class AccessTokenMiddleware:
-    def __init__(self, app: ASGIApp, token: str, public: frozenset[str]) -> None:
+    def __init__(self, app: ASGIApp, token: str, public: frozenset[str], failures: _RateLimit) -> None:
         self.app = app
         self.token = token.encode()
         self.session = session_value(token).encode()
         self.public = public
+        self.failures = failures
 
-    def _authorized(self, scope: Scope) -> bool:
-        cookies = []
-        for name, value in scope["headers"]:
-            if name == b"authorization":
-                scheme, _, credentials = value.partition(b" ")
-                if scheme.lower() == b"bearer" and hmac.compare_digest(credentials.strip(), self.token):
-                    return True
-            elif name == b"cookie":
-                cookies.append(value.decode("latin-1"))
+    def _has_session(self, scope: Scope) -> bool:
+        cookies = [value.decode("latin-1") for name, value in scope["headers"] if name == b"cookie"]
         session = cookie_parser("; ".join(cookies)).get(_SESSION_COOKIE, "")
         return hmac.compare_digest(session.encode("utf-8", "replace"), self.session)
 
+    def _bearer_tokens(self, scope: Scope) -> list[bytes]:
+        found = []
+        for name, value in scope["headers"]:
+            scheme, _, credentials = value.partition(b" ")
+            if name == b"authorization" and scheme.lower() == b"bearer":
+                found.append(credentials.strip())
+        return found
+
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        if scope["type"] != "http" or scope["path"] in self.public or self._authorized(scope):
+        if scope["type"] != "http" or scope["path"] in self.public or self._has_session(scope):
             await self.app(scope, receive, send)
             return
-        if scope["method"] not in ("GET", "HEAD"):
+        tokens = self._bearer_tokens(scope)
+        now = time.monotonic()
+        if tokens and self.failures.full(now):
+            await JSONResponse({"detail": _TOO_MANY_ATTEMPTS}, status_code=429)(scope, receive, send)
+            return
+        if any(hmac.compare_digest(token, self.token) for token in tokens):
+            await self.app(scope, receive, send)
+            return
+        if tokens:
+            self.failures.acquire(now)
+            client = scope.get("client")
+            log.warning(
+                "%s %s 被拒絕（401）：Authorization 標頭的存取權杖不正確（%s）",
+                scope["method"],
+                _one_line(scope["path"]),
+                client[0] if client else "未知來源",
+            )
+        elif scope["method"] not in ("GET", "HEAD"):
             log.warning("%s %s 被拒絕（401）：沒有帶正確的存取權杖", scope["method"], _one_line(scope["path"]))
         response = JSONResponse({"detail": "需要存取權杖"}, status_code=401, headers={"WWW-Authenticate": "Bearer"})
         await response(scope, receive, send)
@@ -407,6 +427,7 @@ def create_app(settings: Settings) -> FastAPI:
         with_peaks: bool,
     ) -> tuple[Job, list[float] | None]:
         model, mode, punctuation, hotwords = options
+        queue.require_room()
         decoded = _scratch(".decoding")
         try:
             seconds, problems = decode_to_file(source, settings.max_audio_seconds, decoded)
@@ -513,7 +534,12 @@ def create_app(settings: Settings) -> FastAPI:
         UploadLimitMiddleware, paths=_SESSION_PATH, max_bytes=_MAX_SESSION_BODY_BYTES, detail="登入資料太大"
     )
     if settings.access_token is not None:
-        app.add_middleware(AccessTokenMiddleware, token=settings.access_token, public=public_paths(STATIC_DIR))
+        app.add_middleware(
+            AccessTokenMiddleware,
+            token=settings.access_token,
+            public=public_paths(STATIC_DIR),
+            failures=login_failures,
+        )
     app.add_middleware(AllowedHostsMiddleware, allowed=settings.allowed_hosts)
     app.add_middleware(SecurityHeadersMiddleware)
 
@@ -548,7 +574,7 @@ def create_app(settings: Settings) -> FastAPI:
             raise HTTPException(status_code=404, detail="這個服務沒有設定存取權杖")
         now = time.monotonic()
         if login_failures.full(now):
-            raise HTTPException(status_code=429, detail="嘗試太多次，請一分鐘後再試")
+            raise HTTPException(status_code=429, detail=_TOO_MANY_ATTEMPTS)
         if not hmac.compare_digest(body.token.strip().encode(), settings.access_token.encode()):
             login_failures.acquire(now)
             raise HTTPException(status_code=401, detail="存取權杖不正確")
@@ -679,7 +705,10 @@ def create_app(settings: Settings) -> FastAPI:
 
     @app.get("/api/glossary")
     def get_glossary() -> dict:
-        return glossary.get().to_dict()
+        try:
+            return glossary.get().to_dict()
+        except GlossaryError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
 
     @app.put("/api/glossary")
     def save_glossary(body: Annotated[dict, Body()]) -> dict:
@@ -704,6 +733,7 @@ def create_app(settings: Settings) -> FastAPI:
         filename = _clean_filename(file.filename)
         upload = _scratch(".upload")
         try:
+            queue.require_room()
             _save_upload(file, upload, settings.max_upload_bytes, settings.max_upload_mb)
             job, peaks = _submit_file(upload, filename, (model, mode, punctuate, text), with_peaks=True)
         except AudioDecodeError as exc:

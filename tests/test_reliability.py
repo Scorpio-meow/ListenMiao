@@ -171,6 +171,6 @@ def test_watch_write_error_survives_until_the_next_scan(tmp_path, monkeypatch):
     def refuse(path, text):
         raise OSError("磁碟已滿")
 
-    monkeypatch.setattr(watch_module, "_write", refuse)
+    monkeypatch.setattr(watch_module, "write_atomic", refuse)
     watcher.scan()
     assert "磁碟已滿" in watcher.status()["error"]

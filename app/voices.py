@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import json
 import logging
-import os
 import secrets
 import threading
 import time
@@ -11,6 +10,8 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
+
+from .files import write_atomic
 
 log = logging.getLogger(__name__)
 
@@ -80,9 +81,7 @@ class VoiceLibrary:
 
     def _save(self) -> None:
         self._path.parent.mkdir(parents=True, exist_ok=True)
-        partial = self._path.with_suffix(".partial")
-        partial.write_text(json.dumps({"voices": self._voices}, ensure_ascii=False), encoding="utf-8")
-        os.replace(partial, self._path)
+        write_atomic(self._path, json.dumps({"voices": self._voices}, ensure_ascii=False))
 
     def entries(self) -> list[dict]:
         with self._lock:

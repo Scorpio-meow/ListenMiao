@@ -122,6 +122,34 @@ def test_repeated_wrong_tokens_lock_login_for_a_minute(guarded):
     assert _login(guarded, TOKEN).status_code == 429
 
 
+def test_wrong_bearer_tokens_lock_bearer_clients_and_login_for_a_minute(guarded, caplog):
+    wrong = {"Authorization": "Bearer wrong-token"}
+    with caplog.at_level("WARNING", logger="app.main"):
+        for _ in range(10):
+            assert guarded.get("/api/jobs", headers=wrong).status_code == 401
+        assert guarded.get("/api/jobs", headers=wrong).status_code == 429
+    assert guarded.get("/api/jobs", headers={"Authorization": f"Bearer {TOKEN}"}).status_code == 429
+    assert _login(guarded, TOKEN).status_code == 429
+    messages = [r.getMessage() for r in caplog.records]
+    assert sum(m.startswith("GET /api/jobs 被拒絕（401）") for m in messages) == 10
+    assert not any("wrong-token" in m for m in messages)
+
+
+def test_a_logged_in_browser_keeps_working_during_the_lockout(tmp_path):
+    app = _app(tmp_path, TOKEN)
+    browser, intruder = TestClient(app), TestClient(app)
+    assert _login(browser, TOKEN).status_code == 204
+    for _ in range(10):
+        assert intruder.get("/api/jobs", headers={"Authorization": "Bearer wrong-token"}).status_code == 401
+    assert browser.get("/api/jobs").status_code == 200
+
+
+def test_requests_without_any_token_do_not_count_towards_the_lockout(guarded):
+    for _ in range(20):
+        assert guarded.get("/api/jobs").status_code == 401
+    assert _login(guarded, TOKEN).status_code == 204
+
+
 def test_oversized_login_is_rejected_before_the_body_is_read(guarded):
     response = guarded.post(
         "/api/session", content=b'{"token": "' + b"x" * 5000 + b'"}', headers={"Content-Type": "application/json"}
@@ -148,9 +176,11 @@ def test_cross_site_login_is_still_rejected(guarded):
 def test_rejected_writes_are_logged_without_the_token(guarded, caplog):
     with caplog.at_level("INFO", logger="app.main"):
         guarded.post("/api/jobs", headers={"Authorization": "Bearer guess"})
+        guarded.post("/api/jobs")
         _login(guarded, "wrong-token")
         _login(guarded, TOKEN)
     messages = [r.getMessage() for r in caplog.records]
+    assert "POST /api/jobs 被拒絕（401）：Authorization 標頭的存取權杖不正確（testclient）" in messages
     assert "POST /api/jobs 被拒絕（401）：沒有帶正確的存取權杖" in messages
     assert "POST /api/session 被拒絕（401）：存取權杖不正確" in messages
     assert any(m.startswith("以存取權杖登入") for m in messages)

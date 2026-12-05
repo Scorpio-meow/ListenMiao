@@ -6,6 +6,7 @@ import subprocess
 import sys
 import wave
 from collections.abc import Iterator
+from dataclasses import replace
 from pathlib import Path
 
 import imageio_ffmpeg
@@ -13,9 +14,10 @@ import numpy as np
 import pytest
 from fastapi.testclient import TestClient
 
+from app import main as main_module
 from app.catalog import load_catalog
-from app.config import Settings
-from app.jobs import JobQueue
+from app.config import Settings, WatchSettings
+from app.jobs import JobQueue, QueueFull
 from app.main import create_app
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -235,3 +237,64 @@ def test_upload_records_the_video_size_for_subtitle_exports(service, tmp_path, m
 
     assert _post(service, data).status_code == 202
     assert recorded == [expected]
+
+
+def test_a_broken_glossary_file_is_reported_with_the_reason(service, tmp_path):
+    (tmp_path / "glossary.json").write_text("{", encoding="utf-8")
+    response = service.get("/api/glossary")
+    assert response.status_code == 422
+    assert "glossary.json" in response.json()["detail"]
+
+
+def test_an_unreadable_glossary_file_is_reported_with_the_reason(service, tmp_path):
+    (tmp_path / "glossary.json").mkdir()
+    response = service.get("/api/glossary")
+    assert response.status_code == 422
+    assert "glossary.json" in response.json()["detail"]
+    assert str(tmp_path) not in response.json()["detail"]
+
+
+def test_a_full_queue_rejects_the_upload_before_saving_or_decoding_it(service, jobs_dir, monkeypatch):
+    calls = []
+
+    def count(name: str) -> None:
+        original = getattr(main_module, name)
+
+        def counting(*args):
+            calls.append(name)
+            return original(*args)
+
+        monkeypatch.setattr(main_module, name, counting)
+
+    count("_save_upload")
+    count("decode_to_file")
+    accepted = _post(service, _tone())
+    assert accepted.status_code == 202
+    assert _post(service, _tone()).status_code == 503
+    assert calls == ["_save_upload", "decode_to_file"]
+    assert [p.name for p in jobs_dir.iterdir()] == [f"{accepted.json()['id']}.f32"]
+
+
+def test_a_full_queue_rejects_a_watched_file_before_decoding_it(tmp_path, jobs_dir, monkeypatch):
+    enqueues = []
+    decoded = []
+    decode = main_module.decode_to_file
+
+    class Watcher:
+        def __init__(self, settings, queue, enqueue, font) -> None:
+            enqueues.append(enqueue)
+
+    def counting(*args):
+        decoded.append(args)
+        return decode(*args)
+
+    monkeypatch.setattr(main_module, "FolderWatcher", Watcher)
+    monkeypatch.setattr(main_module, "decode_to_file", counting)
+    watch = WatchSettings(tmp_path, MODEL, "off", False, ("srt",), 1)
+    service = TestClient(create_app(replace(_settings(tmp_path), watch=watch)))
+    assert _post(service, _tone()).status_code == 202
+    recording = tmp_path / "meeting.wav"
+    recording.write_bytes(_tone())
+    with pytest.raises(QueueFull):
+        enqueues[0](recording)
+    assert len(decoded) == 1

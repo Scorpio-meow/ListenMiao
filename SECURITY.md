@@ -27,7 +27,7 @@
 
 - 設定 `ASR_ACCESS_TOKEN` 後，除了健康檢查、登入端點與網頁本身的靜態檔案，所有請求（包括 API 規格與匯出、下載）都要帶權杖：程式用 `Authorization: Bearer`，瀏覽器用登入後的 cookie。權杖以固定時間比對。
 - 登入用的 cookie 是 `HttpOnly`、`SameSite=Strict`，以 HTTPS 開啟時加上 `Secure`；值是由權杖導出的雜湊，不是權杖本身。
-- 一分鐘內登入錯 10 次，這一分鐘內的登入一律拒絕，連正確的權杖也一樣。
+- 一分鐘內權杖錯 10 次（網頁登入與 `Authorization: Bearer` 合計），這一分鐘內的登入與帶 `Authorization: Bearer` 的請求一律拒絕，連正確的權杖也一樣；已經登入的瀏覽器不受影響。帶錯權杖的 `Authorization: Bearer` 請求會連同來源位址記在日誌裡，不記權杖本身。
 - 上傳檔只允許常見音訊／影片容器格式與本機檔案協定，避免偽裝成音檔的播放清單讀取其他檔案或網址。
 - 瀏覽器從其他網站送來的寫入請求（`POST`、`PUT`、`PATCH`、`DELETE`）一律拒絕，開著的其他網頁無法替你送出這些操作。
 - `Host` 標頭不在 `ASR_ALLOWED_HOSTS` 裡的請求一律回 400（包括網頁本身與健康檢查），用來擋 DNS rebinding：惡意網站把自己的網域改指向 `127.0.0.1` 後，瀏覽器把請求當成同一個網站（`Sec-Fetch-Site` 是 `same-origin`），上一條擋不住，`ASR_ACCESS_TOKEN=off` 時對方的網頁就能讀取、修改資料；這種請求的 `Host` 是對方的網域，所以會被拒絕。設了權杖時，權杖與 cookie 也不會帶給對方的網域。

@@ -2,10 +2,11 @@ from __future__ import annotations
 
 import json
 import logging
-import os
 import threading
 from dataclasses import dataclass
 from pathlib import Path
+
+from .files import write_atomic
 
 log = logging.getLogger(__name__)
 
@@ -79,13 +80,18 @@ class GlossaryStore:
         with self._lock:
             if not self._path.exists():
                 return Glossary(hotwords="", replacements=())
-            return parse(json.loads(self._path.read_text(encoding="utf-8")))
+            try:
+                return parse(json.loads(self._path.read_text(encoding="utf-8-sig")))
+            except GlossaryError as exc:
+                raise GlossaryError(f"詞彙表 {self._path.name}：{exc}") from exc
+            except ValueError as exc:
+                raise GlossaryError(f"詞彙表 {self._path.name} 不是有效的 JSON：{exc}") from exc
+            except OSError as exc:
+                raise GlossaryError(f"詞彙表 {self._path.name} 讀不到：{exc.strerror}") from exc
 
     def save(self, glossary: Glossary) -> Glossary:
         with self._lock:
             self._path.parent.mkdir(parents=True, exist_ok=True)
-            partial = self._path.with_suffix(".partial")
-            partial.write_text(json.dumps(glossary.to_dict(), ensure_ascii=False, indent=2), encoding="utf-8")
-            os.replace(partial, self._path)
+            write_atomic(self._path, json.dumps(glossary.to_dict(), ensure_ascii=False, indent=2))
         log.info("詞彙表已儲存：熱詞 %d 字，取代規則 %d 條", len(glossary.hotwords), len(glossary.replacements))
         return glossary

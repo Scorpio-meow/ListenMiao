@@ -92,6 +92,20 @@ class _Batch:
         return f"{job_id}.{fmt}".encode()
 
 
+def test_export_creates_the_folder_of_the_output_file(tmp_path, capsys):
+    class Finished:
+        def job(self, job_id) -> dict:
+            return {"id": job_id, "status": "succeeded", "result": {"segments": []}}
+
+        def export(self, job_id, fmt) -> bytes:
+            return f"{job_id}.{fmt}".encode()
+
+    target = tmp_path / "missing" / "nested" / "a.srt"
+    assert cli._export(Finished(), Namespace(job_id="job1", format="srt", output=target)) == 0
+    assert target.read_bytes() == b"job1.srt"
+    assert capsys.readouterr().out.strip() == str(target)
+
+
 def _transcribe_args(files: list[Path], out: Path | None = None) -> Namespace:
     return Namespace(
         files=[str(f) for f in files],

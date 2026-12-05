@@ -31,5 +31,8 @@ if ! group="$(uv run --no-sync python .update/update.py --root . group)" \
   uv sync --frozen --no-default-groups --group "$group"
   exit 1
 fi
-uv run --no-sync python -m app.envfile .env.example .env
+if ! uv run --no-sync python -m app.envfile .env.example .env; then
+  echo "已更新，但無法檢查 .env 是否缺少設定" >&2
+  exit 1
+fi
 echo "完成。執行 bash scripts/start.sh 啟動。"

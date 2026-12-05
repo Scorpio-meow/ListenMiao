@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import logging
-import os
 import threading
 import time
 from collections.abc import Callable
@@ -10,6 +9,8 @@ from pathlib import Path
 from .audio import AudioDecodeError
 from .config import WatchSettings
 from .exports import ExportContext, render
+from .files import write_atomic
+from .glossary import GlossaryError
 from .hotwords import HotwordsError
 from .jobs import Job, JobQueue, JobStatus, QueueFull
 
@@ -29,15 +30,6 @@ def error_path(source: Path) -> Path:
     return source.with_name(source.name + ERROR_SUFFIX)
 
 
-def _write(path: Path, content: str | bytes) -> None:
-    partial = path.with_name(path.name + ".partial")
-    if isinstance(content, bytes):
-        partial.write_bytes(content)
-    else:
-        partial.write_text(content, encoding="utf-8")
-    os.replace(partial, path)
-
-
 class FolderWatcher:
     def __init__(
         self,
@@ -54,6 +46,7 @@ class FolderWatcher:
         self._seen: dict[Path, tuple[int, float]] = {}
         self._active: dict[Path, str] = {}
         self._deferred: set[Path] = set()
+        self._rejected: set[Path] = set()
         self._error: str | None = None
         self._processed = 0
 
@@ -100,16 +93,17 @@ class FolderWatcher:
             for fmt in self._settings.formats:
                 target = output_path(source, fmt)
                 if not target.exists():
-                    _write(target, render(job.transcript, fmt, context))
+                    write_atomic(target, render(job.transcript, fmt, context))
             log.info("監看資料夾：%s 完成，已寫出 %s", source.name, "、".join(self._settings.formats))
         else:
             message = job.error or ("已取消" if job.status is JobStatus.CANCELLED else "辨識失敗")
-            _write(error_path(source), f"{message}\n刪除這個檔案即可重新辨識。\n")
+            write_atomic(error_path(source), f"{message}\n刪除這個檔案即可重新辨識。\n")
             log.warning("監看資料夾：%s 沒有完成（%s）", source.name, message)
         with self._lock:
             self._processed += 1
 
-    def _check_active(self) -> None:
+    def _check_active(self) -> list[str]:
+        unwritten = []
         for source, job_id in list(self._active.items()):
             job = self._queue.get(job_id)
             if job is None:
@@ -122,10 +116,11 @@ class FolderWatcher:
             try:
                 self._finish(source, job)
             except OSError as exc:
-                log.exception("監看資料夾：無法寫出 %s 的結果", source.name)
-                self._set_error(f"無法寫出 {source.name} 的結果：{exc}")
+                unwritten.append(f"{source.name}（{exc}）")
+                continue
             with self._lock:
                 del self._active[source]
+        return unwritten
 
     def _set_error(self, message: str | None) -> None:
         with self._lock:
@@ -135,22 +130,36 @@ class FolderWatcher:
         elif message is None and previous is not None:
             log.info("監看資料夾恢復正常")
 
-    def _submit(self, source: Path) -> None:
+    def _submit(self, source: Path) -> str | None:
+        if source in self._rejected:
+            probe = source.with_name(source.name + ".probe.txt")
+            try:
+                write_atomic(probe, source.name)
+                probe.unlink()
+            except OSError as failed:
+                return f"{source.name}（無法辨識；{failed}）"
+            self._rejected.discard(source)
         try:
             job = self._enqueue(source)
         except QueueFull:
             if source not in self._deferred:
                 self._deferred.add(source)
                 log.info("監看資料夾：排隊已滿，%s 稍後再送", source.name)
-            return
+            return None
         except (AudioDecodeError, HotwordsError) as exc:
-            _write(error_path(source), f"{exc}\n刪除這個檔案即可重新辨識。\n")
+            try:
+                write_atomic(error_path(source), f"{exc}\n刪除這個檔案即可重新辨識。\n")
+            except OSError as failed:
+                if isinstance(exc, AudioDecodeError):
+                    self._rejected.add(source)
+                return f"{source.name}（{exc}；{failed}）"
             log.warning("監看資料夾：%s 無法辨識（%s）", source.name, exc)
-            return
+            return None
         self._deferred.discard(source)
         with self._lock:
             self._active[source] = job.id
         log.info("監看資料夾：%s 送出辨識，工作 %s", source.name, job.id)
+        return None
 
     def scan(self) -> None:
         try:
@@ -159,8 +168,7 @@ class FolderWatcher:
             self._check_active()
             self._set_error(f"無法讀取監看資料夾：{exc}")
             return
-        self._set_error(None)
-        self._check_active()
+        unwritten = self._check_active()
         current = {}
         for source in candidates:
             if source in self._active or self._done(source):
@@ -171,9 +179,18 @@ class FolderWatcher:
                 continue
             signature = (stat.st_size, stat.st_mtime)
             current[source] = signature
-            if stat.st_size > 0 and self._seen.get(source) == signature:
-                self._submit(source)
+            if self._seen.get(source) != signature:
+                self._rejected.discard(source)
+            elif stat.st_size > 0:
+                try:
+                    problem = self._submit(source)
+                except GlossaryError as exc:
+                    self._set_error(str(exc))
+                    return
+                if problem is not None:
+                    unwritten.append(problem)
         self._seen = current
+        self._set_error(f"無法寫出結果，下次檢查會再試：{'、'.join(unwritten)}" if unwritten else None)
 
     def _run(self) -> None:
         while True:

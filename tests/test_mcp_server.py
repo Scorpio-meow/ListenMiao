@@ -401,6 +401,30 @@ def test_service_errors_reach_the_client(service, recording):
         assert str(service.error) in _error(_call(name, arguments)), name
 
 
+def test_a_failed_progress_check_while_waiting_reports_the_job_id(service, recording):
+    def fail(job_id: str) -> dict:
+        raise ServiceError("連不上 ListenMiao 服務 http://127.0.0.1:7860")
+
+    service.job = fail
+    arguments = {"path": str(recording), "speakers": "off", "punctuation": False, "wait": True}
+    message = _error(_call("transcribe", arguments))
+    assert "job1" in message
+    assert "連不上 ListenMiao 服務" in message
+    assert "查不到再重新送出" in message
+
+
+def test_a_job_that_disappears_while_waiting_is_reported_as_gone(service, recording):
+    def gone(job_id: str) -> dict:
+        raise NotFoundError("找不到這個工作，可能已過期")
+
+    service.job = gone
+    arguments = {"path": str(recording), "speakers": "off", "punctuation": False, "wait": True}
+    message = _error(_call("transcribe", arguments))
+    assert "job1" in message
+    assert "請重新送出" in message
+    assert "job_status" not in message
+
+
 def test_resources_offer_the_glossary_and_every_text_format():
     async def listing(client):
         return (await client.list_resources()).resources, (await client.list_resource_templates()).resource_templates
