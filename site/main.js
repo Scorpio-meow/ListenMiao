@@ -489,7 +489,6 @@ const sound = (() => {
     onBlip(fn) {
       blipListeners.add(fn);
     },
-    musicLive: () => live(music),
     zhengOn: () => zheng.on,
     armZheng() {
       if (zheng.on && !zheng.armed && navigator.userActivation?.isActive !== false) arm(zheng);

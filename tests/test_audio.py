@@ -1,10 +1,11 @@
 import subprocess
+import wave
 
 import imageio_ffmpeg
 import numpy as np
 import pytest
 
-from app.audio import probe_media, video_size, waveform
+from app.audio import SAMPLE_RATE, AudioDecodeError, decode_to_file, probe_media, video_size, waveform
 
 PORTRAIT = """Input #0, mov,mp4,m4a,3gp,3g2,mj2, from 'phone.mp4':
   Duration: 00:00:58.00, start: 0.000000, bitrate: 1499 kb/s
@@ -85,3 +86,20 @@ def test_probe_reports_the_size_the_subtitle_filter_sees(tmp_path):
     width, height = probe_media(rotated).video_size
     assert (width, height) == (360, 640)
     assert len(shown) == width * height
+
+
+def test_audio_longer_than_the_limit_is_refused_and_leaves_no_file(tmp_path):
+    source, target = tmp_path / "three-seconds.wav", tmp_path / "decoded.f32"
+    with wave.open(str(source), "wb") as out:
+        out.setnchannels(1)
+        out.setsampwidth(2)
+        out.setframerate(SAMPLE_RATE)
+        out.writeframes(bytes(2 * 3 * SAMPLE_RATE))
+
+    with pytest.raises(AudioDecodeError, match="音訊長度超過上限 2 秒"):
+        decode_to_file(source, 2, target)
+    assert not target.exists()
+
+    seconds, _problems = decode_to_file(source, 3, target)
+    assert seconds == 3.0
+    assert target.stat().st_size == 4 * 3 * SAMPLE_RATE

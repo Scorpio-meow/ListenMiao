@@ -123,6 +123,7 @@ class JobQueue:
         self._jobs: dict[str, Job] = {}
         self._pending: deque[str] = deque()
         self._active_run: DiarizationRun | None = None
+        self._stopping = False
         self._cond = threading.Condition()
 
     def start(self) -> None:
@@ -134,6 +135,16 @@ class JobQueue:
         self._results_dir.mkdir(parents=True, exist_ok=True)
         self._restore_results()
         threading.Thread(target=self._run, name="transcription-worker", daemon=True).start()
+
+    def stop(self) -> None:
+        with self._cond:
+            self._stopping = True
+            run = self._active_run
+            self._cond.notify_all()
+        if run is not None:
+            run.kill()
+        if self._punctuation is not None:
+            self._punctuation.kill()
 
     def _result_path(self, job_id: str) -> Path:
         return self._results_dir / f"{job_id}.json"
@@ -480,6 +491,13 @@ class JobQueue:
                 log.exception("無法刪除過期的結果 %s", jid)
         if expired:
             log.info("已清除 %d 筆過期的工作", len(expired))
+        for unreadable in self._results_dir.glob("*.bad"):
+            try:
+                if unreadable.stat().st_mtime < cutoff:
+                    unreadable.unlink()
+                    log.info("已刪除過期又讀不出來的結果 %s", unreadable.name)
+            except OSError as exc:
+                log.warning("無法刪除過期又讀不出來的結果 %s：%s", unreadable.name, exc)
 
     def _set_stage(self, job: Job, stage: str) -> None:
         with self._cond:
@@ -634,9 +652,11 @@ class JobQueue:
     def _run(self) -> None:
         while True:
             with self._cond:
-                while not self._pending:
+                while not self._pending and not self._stopping:
                     self._cond.wait(timeout=60)
                     self._purge_expired()
+                if self._stopping:
+                    return
                 job = self._jobs[self._pending.popleft()]
                 job.status = JobStatus.RUNNING
                 job.started_at = time.time()
@@ -665,7 +685,7 @@ class JobQueue:
         with self._cond:
             self._active_run = run
         try:
-            if job.cancel_requested:
+            if job.cancel_requested or self._stopping:
                 raise InferenceError("工作已取消")
             self._glossary.get()
             transcript = self._inference.transcribe(
@@ -677,7 +697,7 @@ class JobQueue:
                 functools.partial(self._set_progress, job),
             )
             transcript = self._apply_glossary(job, transcript)
-            if job.punctuation:
+            if job.punctuation and not self._stopping:
                 transcript = self._punctuate(job, transcript)
             if run is not None:
                 transcript = self._finish_diarization(job, run, transcript)
@@ -685,6 +705,8 @@ class JobQueue:
             elif speakers_error is not None:
                 transcript = replace(transcript, speakers_error=speakers_error)
             with self._cond:
+                if self._stopping:
+                    return
                 if job.cancel_requested:
                     job.status = JobStatus.CANCELLED
                 else:
@@ -701,6 +723,8 @@ class JobQueue:
                     time.perf_counter() - started,
                 )
         except Exception as exc:
+            if self._stopping:
+                return
             if job.cancel_requested:
                 with self._cond:
                     job.status = JobStatus.CANCELLED

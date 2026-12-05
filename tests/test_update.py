@@ -134,7 +134,13 @@ def test_a_file_only_the_user_changed_is_left_alone_without_a_new_copy(tmp_path)
     root = tmp_path / "install"
     _tree(root, {"same.txt": "edited"}, "0.5.0")
     upstream = {"files": {"same.txt": "a" * 64}}
-    assert update.plan(root, upstream, upstream) == {"add": [], "replace": [], "keep": [], "delete": []}
+    assert update.plan(root, upstream, upstream) == {
+        "add": [],
+        "replace": [],
+        "keep": [],
+        "supersede": [],
+        "delete": [],
+    }
 
 
 def test_each_file_lands_in_the_right_step(tmp_path):
@@ -152,7 +158,7 @@ def test_each_file_lands_in_the_right_step(tmp_path):
     }
     new = {"files": {"same": digest["same"], "upstream": "3" * 64, "mine": "4" * 64, "added": "5" * 64}}
     steps = update.plan(root, old, new)
-    assert steps == {"add": ["added"], "replace": ["upstream"], "keep": ["mine"], "delete": ["gone"]}
+    assert steps == {"add": ["added"], "replace": ["upstream"], "keep": ["mine"], "supersede": [], "delete": ["gone"]}
 
 
 def test_a_failure_halfway_through_restores_the_old_files(tmp_path, monkeypatch):
@@ -175,6 +181,137 @@ def test_a_failure_halfway_through_restores_the_old_files(tmp_path, monkeypatch)
         update.apply(root, tmp_path / "home", _yes)
     assert failures
     assert {k: v for k, v in _snapshot(root).items() if not k.startswith(update.WORK)} == before
+    assert not (root / update.WORK / update.PENDING).exists()
+
+
+def test_only_an_update_that_replaced_files_leaves_packages_to_install(tmp_path, monkeypatch):
+    old = _publish(tmp_path, "v0.5.0", OLD)
+    new = _publish(tmp_path, "v0.6.0", NEW)
+    _offer(monkeypatch, new, [new, old])
+    root = _install(tmp_path, "v0.5.0")
+    pending = root / update.WORK / update.PENDING
+
+    assert update.apply(root, tmp_path / "home", _yes)["updated"]
+    assert pending.is_file()
+    assert not (root / update.WORK / update.UNDONE).exists()
+
+    pending.unlink()
+    assert not update.apply(root, tmp_path / "home", _yes)["updated"]
+    assert not pending.exists()
+    assert (root / update.WORK / "backup" / "plan.json").is_file()
+
+
+def test_an_edited_pyproject_is_replaced_and_the_edited_copy_is_set_aside(tmp_path, monkeypatch):
+    old = _publish(tmp_path, "v0.5.0", OLD)
+    new = _publish(tmp_path, "v0.6.0", NEW)
+    _offer(monkeypatch, new, [new, old])
+    root = _install(tmp_path, "v0.5.0")
+    edited = (root / "pyproject.toml").read_bytes() + b"\n# mine\n"
+    (root / "pyproject.toml").write_bytes(edited)
+    before = _snapshot(root)
+
+    result = update.apply(root, tmp_path / "home", _yes)
+
+    assert result["superseded"] == ["pyproject.toml"] and result["kept"] == []
+    assert update.current_version(root) == "0.6.0"
+    assert (root / "pyproject.toml.old").read_bytes() == edited
+    assert not (root / "pyproject.toml.new").exists()
+
+    update.rollback(root)
+    after = _snapshot(root)
+    after.pop(update.MANIFEST)
+    before.pop(update.MANIFEST)
+    assert {k: v for k, v in after.items() if not k.startswith(update.WORK)} == before
+
+
+def test_an_install_an_older_updater_left_half_updated_can_finish(tmp_path, monkeypatch):
+    old = _publish(tmp_path, "v0.5.0", OLD)
+    new = _publish(tmp_path, "v0.6.0", NEW)
+    _offer(monkeypatch, new, [new, old])
+    root = _install(tmp_path, "v0.6.0")
+    edited = (tmp_path / "src/v0.5.0/pyproject.toml").read_bytes() + b"\n# mine\n"
+    (root / "pyproject.toml").write_bytes(edited)
+
+    result = update.apply(root, tmp_path / "home", _yes)
+
+    assert result["updated"] and update.current_version(root) == "0.6.0"
+    assert (root / "pyproject.toml.old").read_bytes() == edited
+
+
+def test_rollback_restores_what_it_can_and_names_what_it_could_not(tmp_path, monkeypatch):
+    old = _publish(tmp_path, "v0.5.0", OLD)
+    new = _publish(tmp_path, "v0.6.0", NEW)
+    _offer(monkeypatch, new, [new, old])
+    root = _install(tmp_path, "v0.5.0")
+    before = _snapshot(root)
+    update.apply(root, tmp_path / "home", _yes)
+    place = update._place
+
+    def locked(source, target):
+        if target == root / "app" / "a.py":
+            raise PermissionError("檔案被其他程式鎖住")
+        place(source, target)
+
+    monkeypatch.setattr(update, "_place", locked)
+    with pytest.raises(update.UpdateError, match=r"app/a\.py（.*檔案被其他程式鎖住"):
+        update.rollback(root)
+    assert (root / "app/a.py").read_bytes() == b"a2"
+    assert (root / "app/gone.py").read_bytes() == b"gone"
+    assert (root / "models.json").read_bytes() == b"m1"
+    assert not (root / "app/new.py").exists()
+    assert (root / update.WORK / update.UNDONE).is_file()
+
+    monkeypatch.setattr(update, "_place", place)
+    update.rollback(root)
+    assert {k: v for k, v in _snapshot(root).items() if not k.startswith(update.WORK)} == before
+    assert not (root / update.WORK / update.UNDONE).exists()
+
+
+def test_an_update_cut_off_while_replacing_files_is_undone_before_the_next_one(tmp_path, monkeypatch):
+    old = _publish(tmp_path, "v0.5.0", OLD)
+    new = _publish(tmp_path, "v0.6.0", NEW)
+    _offer(monkeypatch, new, [new, old])
+    root = _install(tmp_path, "v0.5.0")
+    before = _snapshot(root)
+    undone = root / update.WORK / update.UNDONE
+    place = update._place
+
+    def window_closed(source, target):
+        if target == root / "app" / "a.py":
+            raise KeyboardInterrupt
+        place(source, target)
+
+    monkeypatch.setattr(update, "_place", window_closed)
+    with pytest.raises(KeyboardInterrupt):
+        update.apply(root, tmp_path / "home", _yes)
+    assert undone.is_file()
+    assert not (root / update.WORK / update.PENDING).exists()
+    assert (root / "app/new.py").exists()
+
+    monkeypatch.setattr(update, "_place", place)
+    assert update.apply(root, tmp_path / "home", _yes)["updated"]
+    assert not undone.exists()
+    assert update.current_version(root) == "0.6.0"
+
+    update.rollback(root)
+    assert {k: v for k, v in _snapshot(root).items() if not k.startswith(update.WORK)} == before
+
+
+def test_a_replacement_that_fails_leaves_no_temporary_file(tmp_path, monkeypatch):
+    folder = tmp_path / "folder"
+    folder.mkdir()
+    (folder / "old.txt").write_bytes(b"old")
+    source = tmp_path / "new.txt"
+    source.write_bytes(b"new")
+
+    def locked(staged, target):
+        raise PermissionError("檔案被其他程式鎖住")
+
+    monkeypatch.setattr(update.os, "replace", locked)
+    with pytest.raises(PermissionError):
+        update._place(source, folder / "old.txt")
+    assert [p.name for p in folder.iterdir()] == ["old.txt"]
+    assert (folder / "old.txt").read_bytes() == b"old"
 
 
 def test_a_bad_checksum_changes_nothing(tmp_path, monkeypatch):

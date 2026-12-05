@@ -865,6 +865,11 @@ th.c-num {
   border-color: var(--button-line);
 }
 
+.cue-edit[data-unsaved] {
+  border-color: var(--error);
+  border-style: dashed;
+}
+
 .cue-edit:focus {
   border-color: var(--accent);
   background: var(--surface);

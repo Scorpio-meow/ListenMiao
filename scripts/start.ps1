@@ -95,24 +95,19 @@ if (-not $NoBrowser) {
 }
 
 $request = Join-Path $root ".update\request.json"
+$pending = Join-Path $root ".update\packages-pending"
+$undone = Join-Path $root ".update\rollback-pending"
 $console = Join-Path $logs "console.log"
 while ($true) {
-    Write-Host "ListenMiao：$url（關閉這個視窗即停止服務）"
-    if ($Tray) {
-        New-Item -ItemType Directory -Force $logs | Out-Null
-        $env:PYTHONIOENCODING = "utf-8"
-        cmd /c "uv run --no-sync --env-file .env python -m app --updatable --tray > `"$console`" 2>&1"
-    } else {
-        uv run --no-sync --env-file .env python -m app --updatable
+    if (Test-Path $undone) {
+        Write-Host "上次的更新或還原沒有做完，先還原成更新前的檔案…"
+        uv run --no-sync python -m app.update --root . rollback
+        if ($LASTEXITCODE -ne 0) {
+            throw "更新前的檔案沒有完全還原；請關閉正在使用 ListenMiao 資料夾裡檔案的程式後再啟動一次"
+        }
     }
-    $code = $LASTEXITCODE
-    if (-not (Test-Path $request)) {
-        break
-    }
-    Write-Host ""
-    Write-Host "下載並套用新版…"
-    uv run --no-sync python -m app.update --root . apply --yes
-    if ($LASTEXITCODE -eq 0) {
+    if (Test-Path $pending) {
+        Write-Host "安裝更新後的套件…"
         $group = uv run --no-sync python -m app.update --root . group
         if ($LASTEXITCODE -eq 0) {
             uv sync --frozen --no-default-groups --group $group
@@ -131,12 +126,30 @@ while ($true) {
                 throw "已還原成更新前的檔案，但裝回原本的套件失敗"
             }
         }
-    } else {
-        Show-Warning "更新沒有完成，繼續用原本的版本"
+        Remove-Item $pending
+        uv run --no-sync python -m app.envfile .env.example .env
+        if ($LASTEXITCODE -ne 0) {
+            Show-Warning "無法檢查 .env 是否缺少設定"
+        }
+        Write-Host ""
     }
-    uv run --no-sync python -m app.envfile .env.example .env
+    Write-Host "ListenMiao：$url（關閉這個視窗即停止服務）"
+    if ($Tray) {
+        New-Item -ItemType Directory -Force $logs | Out-Null
+        $env:PYTHONIOENCODING = "utf-8"
+        cmd /c "uv run --no-sync --env-file .env python -m app --updatable --tray > `"$console`" 2>&1"
+    } else {
+        uv run --no-sync --env-file .env python -m app --updatable
+    }
+    $code = $LASTEXITCODE
+    if (-not (Test-Path $request)) {
+        break
+    }
+    Write-Host ""
+    Write-Host "下載並套用新版…"
+    uv run --no-sync python -m app.update --root . apply --yes
     if ($LASTEXITCODE -ne 0) {
-        Show-Warning "無法檢查 .env 是否缺少設定"
+        Show-Warning "更新沒有完成，繼續用原本的版本"
     }
     Write-Host ""
 }

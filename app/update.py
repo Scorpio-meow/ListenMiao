@@ -1,12 +1,15 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
+import functools
 import hashlib
 import json
 import os
 import re
 import shutil
 import socket
+import stat
 import sys
 import tomllib
 import urllib.error
@@ -19,6 +22,8 @@ MANIFEST = "listenmiao-manifest.json"
 LEGACY_MANIFEST = "breeze-asr-manifest.json"
 WORK = ".update"
 REQUEST = "request.json"
+PENDING = "packages-pending"
+UNDONE = "rollback-pending"
 SKILL = "listenmiao"
 LEGACY_SKILL = "breeze-asr"
 _API = "https://api.github.com"
@@ -30,6 +35,7 @@ _ENV_LINE = re.compile(r"^\s*(ASR_HOST|ASR_PORT)\s*=\s*\"?([^\"#\s]*)\"?")
 _ANY_ADDRESS = {"0.0.0.0": "127.0.0.1", "::": "::1"}
 _MAC_TORCH_INDEX = "cpu"
 _SKILL_FOLDERS = (".claude/skills", ".agents/skills")
+_ALWAYS_NEW = ("pyproject.toml", "uv.lock")
 
 
 class UpdateError(RuntimeError):
@@ -234,7 +240,7 @@ def installed_manifest(root: Path, repo: str) -> dict:
 
 def plan(root: Path, old: dict, new: dict) -> dict[str, list[str]]:
     local = _Digests(root)
-    steps: dict[str, list[str]] = {"add": [], "replace": [], "keep": [], "delete": []}
+    steps: dict[str, list[str]] = {"add": [], "replace": [], "keep": [], "supersede": [], "delete": []}
     for relative, expected in new["files"].items():
         found = local(relative)
         if found is None:
@@ -244,7 +250,7 @@ def plan(root: Path, old: dict, new: dict) -> dict[str, list[str]]:
         elif found == old["files"].get(relative):
             steps["replace"].append(relative)
         elif old["files"].get(relative) != expected:
-            steps["keep"].append(relative)
+            steps["supersede" if relative in _ALWAYS_NEW else "keep"].append(relative)
     for relative, expected in old["files"].items():
         if relative not in new["files"] and local(relative) == expected:
             steps["delete"].append(relative)
@@ -254,10 +260,16 @@ def plan(root: Path, old: dict, new: dict) -> dict[str, list[str]]:
 def _place(source: Path, target: Path) -> None:
     target.parent.mkdir(parents=True, exist_ok=True)
     staged = target.with_name(f"{target.name}.updating")
-    shutil.copyfile(source, staged)
-    if target.exists():
-        shutil.copymode(target, staged)
-    os.replace(staged, target)
+    try:
+        shutil.copyfile(source, staged)
+        if target.exists():
+            shutil.copymode(target, staged)
+        os.replace(staged, target)
+    except OSError:
+        with contextlib.suppress(OSError):
+            staged.chmod(stat.S_IREAD | stat.S_IWRITE)
+            staged.unlink()
+        raise
 
 
 def _remove(root: Path, relative: str) -> None:
@@ -355,6 +367,8 @@ def apply(root: Path, home: Path, ask) -> dict:
         raise UpdateError(how)
     if service_running(root):
         raise UpdateError("ListenMiao 還在執行，請先關閉服務再更新")
+    if (root / WORK / UNDONE).exists():
+        rollback(root)
     repo = repository(root)
     newest = latest_release(repo)
     current = current_version(root)
@@ -386,13 +400,25 @@ def apply(root: Path, home: Path, ask) -> dict:
     steps = plan(root, old, new)
     backup = work / "backup"
     shutil.rmtree(backup, ignore_errors=True)
-    for relative in steps["replace"] + steps["delete"]:
+    backup.mkdir(parents=True, exist_ok=True)
+    for relative in steps["replace"] + steps["supersede"] + steps["delete"]:
         _place(_inside(root, relative), _inside(backup / "files", relative))
     if (root / LEGACY_MANIFEST).is_file():
         _place(root / LEGACY_MANIFEST, backup / LEGACY_MANIFEST)
-    (backup / "plan.json").write_text(json.dumps({**steps, "manifest": old}, ensure_ascii=False), encoding="utf-8")
+    record = {
+        "add": steps["add"] + [f"{relative}.old" for relative in steps["supersede"]],
+        "replace": steps["replace"] + steps["supersede"],
+        "keep": steps["keep"],
+        "delete": steps["delete"],
+        "manifest": old,
+    }
+    (backup / "plan.json").write_text(json.dumps(record, ensure_ascii=False), encoding="utf-8")
+    (work / UNDONE).write_text(new["version"], encoding="utf-8")
     try:
         for relative in steps["add"] + steps["replace"]:
+            _place(_inside(staging, relative), _inside(root, relative))
+        for relative in steps["supersede"]:
+            _place(_inside(root, relative), _inside(root, f"{relative}.old"))
             _place(_inside(staging, relative), _inside(root, relative))
         for relative in steps["keep"]:
             _place(_inside(staging, relative), _inside(root, f"{relative}.new"))
@@ -403,9 +429,18 @@ def apply(root: Path, home: Path, ask) -> dict:
     except OSError as exc:
         rollback(root)
         raise UpdateError(f"換上新版的檔案時出錯，已還原成更新前的檔案：{exc}") from exc
+    (work / PENDING).write_text(new["version"], encoding="utf-8")
+    (work / UNDONE).unlink()
     skills = _refresh_skills(old, staging, home)
     shutil.rmtree(staging)
-    return {"updated": True, "current": current, "version": new["version"], "kept": steps["keep"], "skills": skills}
+    return {
+        "updated": True,
+        "current": current,
+        "version": new["version"],
+        "kept": steps["keep"],
+        "superseded": steps["supersede"],
+        "skills": skills,
+    }
 
 
 def rollback(root: Path) -> None:
@@ -413,17 +448,29 @@ def rollback(root: Path) -> None:
     if not (backup / "plan.json").is_file():
         raise UpdateError("找不到更新前的備份，沒辦法還原")
     steps = json.loads((backup / "plan.json").read_text(encoding="utf-8"))
-    for relative in steps["add"]:
-        _remove(root, relative)
-    for relative in steps["keep"]:
-        _remove(root, f"{relative}.new")
+    undone = root / WORK / UNDONE
+    undone.touch()
+    extra = [*steps["add"], *(f"{name}.new" for name in steps["keep"])]
+    undo = [(relative, functools.partial(_remove, root, relative)) for relative in extra]
     for relative in steps["replace"] + steps["delete"]:
-        _place(_inside(backup / "files", relative), _inside(root, relative))
+        undo.append((relative, functools.partial(_place, _inside(backup / "files", relative), _inside(root, relative))))
     names = [MANIFEST]
     if (root / LEGACY_MANIFEST).exists() or (backup / LEGACY_MANIFEST).exists():
         names.append(LEGACY_MANIFEST)
+    manifest = json.dumps(steps["manifest"], ensure_ascii=False)
     for name in names:
-        (root / name).write_text(json.dumps(steps["manifest"], ensure_ascii=False), encoding="utf-8")
+        undo.append((name, functools.partial((root / name).write_text, manifest, encoding="utf-8")))
+    failed = []
+    for relative, restore in undo:
+        try:
+            restore()
+        except OSError as exc:
+            failed.append(f"{relative}（{exc}）")
+    if failed:
+        raise UpdateError(
+            f"有 {len(failed)} 個檔案沒辦法還原，請關閉正在使用它們的程式後再還原一次：{'、'.join(failed)}"
+        )
+    undone.unlink()
 
 
 def torch_group(root: Path) -> str:
@@ -482,6 +529,8 @@ def _run(args: argparse.Namespace) -> None:
             print(f"沒有更新，目前是 {result['current']}")
             return
         print(f"已從 {result['current']} 更新到 {result['version']}")
+        for relative in result["superseded"]:
+            print(f"{relative} 改過，但更新一定要用新版的內容，已換成新版；你的版本另存成 {relative}.old")
         for relative in result["kept"]:
             print(f"{relative} 改過，保留你的版本；新版放在 {relative}.new")
         for note in result["skills"]:

@@ -139,5 +139,5 @@ def transcribe(
         ]
     except (KeyError, TypeError, ValueError) as exc:
         raise RemoteError(f"遠端服務回傳的段落格式不符：{exc!r}") from exc
-    segments = chunk_segments(chunks, audio_seconds)
+    segments = chunk_segments(sorted(chunks, key=lambda chunk: chunk[0]), audio_seconds)
     return segments, "\n".join(s.text for s in segments)

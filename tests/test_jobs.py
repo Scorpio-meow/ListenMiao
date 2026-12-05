@@ -1,4 +1,5 @@
 import json
+import os
 import threading
 import time
 from pathlib import Path
@@ -8,6 +9,7 @@ import pytest
 from app.glossary import GlossaryStore
 from app.inference import InferenceError
 from app.jobs import JobQueue, JobStatus, QueueFull, SegmentNotFound
+from app.speakers import DiarizationError
 from app.transcript import Segment, Transcript
 
 
@@ -243,3 +245,121 @@ def test_a_full_queue_discards_the_audio_it_was_handed(tmp_path):
         _submit(queue, tmp_path)
     assert len(list(work_dir.iterdir())) == 1
     assert not (tmp_path / "decoded.f32").exists()
+
+
+class _EndlessRun:
+    def __init__(self) -> None:
+        self.killed = threading.Event()
+
+    def wait(self):
+        self.killed.wait(5)
+        raise DiarizationError("分辨說話者失敗：結束碼 1")
+
+    def kill(self) -> None:
+        self.killed.set()
+
+
+class _EndlessSpeakers:
+    def __init__(self) -> None:
+        self.active = _EndlessRun()
+
+    def run(self, audio_path, num_speakers, on_progress):
+        return self.active
+
+
+class _IdlePunctuation:
+    def __init__(self) -> None:
+        self.killed = False
+
+    def kill(self) -> None:
+        self.killed = True
+
+
+def test_stopping_ends_the_helper_processes_and_saves_nothing(tmp_path):
+    inference = _CountingInference()
+    speakers = _EndlessSpeakers()
+    punctuation = _IdlePunctuation()
+    queue = JobQueue(
+        inference,
+        speakers,
+        punctuation,
+        GlossaryStore(tmp_path / "glossary.json"),
+        tmp_path / "jobs",
+        tmp_path / "results",
+        5,
+        3600,
+    )
+    queue.start()
+    decoded = tmp_path / "decoded.f32"
+    decoded.write_bytes(bytes(64))
+    job = queue.submit("org/model", "a.wav", decoded, 1.0, None, "auto", False, "")
+    _wait(lambda: job.stage == "diarizing")
+
+    queue.stop()
+    assert speakers.active.killed.wait(5)
+    assert punctuation.killed
+    _wait(lambda: job.finished_at is not None)
+    assert not job.done
+    assert list((tmp_path / "results").iterdir()) == []
+
+    decoded.write_bytes(bytes(64))
+    later = queue.submit("org/model", "b.wav", decoded, 1.0, None, "off", False, "")
+    time.sleep(0.2)
+    assert later.status is JobStatus.QUEUED
+    assert inference.started == [job.id]
+
+
+class _RecordingPunctuation(_IdlePunctuation):
+    def __init__(self) -> None:
+        super().__init__()
+        self.applied = 0
+
+    def apply(self, transcript):
+        self.applied += 1
+        return transcript
+
+
+@pytest.mark.parametrize("inference_was_stopped_too", [False, True])
+def test_a_job_cut_off_by_shutdown_while_transcribing_ends_without_a_result(tmp_path, inference_was_stopped_too):
+    inference = FakeInference(finish=False)
+    punctuation = _RecordingPunctuation()
+    queue = JobQueue(
+        inference,
+        None,
+        punctuation,
+        GlossaryStore(tmp_path / "glossary.json"),
+        tmp_path / "jobs",
+        tmp_path / "results",
+        5,
+        3600,
+    )
+    queue.start()
+    decoded = tmp_path / "decoded.f32"
+    decoded.write_bytes(bytes(64))
+    job = queue.submit("org/model", "a.wav", decoded, 1.0, None, "off", True, "")
+    _wait(lambda: job.stage == "transcribing")
+
+    queue.stop()
+    if inference_was_stopped_too:
+        inference.cancelled.append(job.id)
+    inference.release.set()
+    _wait(lambda: job.finished_at is not None)
+    assert not job.done
+    assert job.error is None
+    assert punctuation.applied == 0
+    assert list((tmp_path / "results").iterdir()) == []
+
+
+def test_unreadable_results_are_deleted_once_they_expire(tmp_path):
+    results = tmp_path / "results"
+    results.mkdir()
+    for name in ("new.json", "old.json"):
+        (results / name).write_text("{", encoding="utf-8")
+    long_ago = time.time() - 7200
+    os.utime(results / "old.json", (long_ago, long_ago))
+    queue = _queue(tmp_path, FakeInference(finish=True))
+    assert sorted(p.name for p in results.iterdir()) == ["new.bad", "old.bad"]
+
+    with queue._cond:
+        queue._purge_expired()
+    assert [p.name for p in results.iterdir()] == ["new.bad"]

@@ -498,6 +498,8 @@ def create_app(settings: Settings) -> FastAPI:
         )
         yield
         log_unfinished()
+        queue.stop()
+        renders.stop()
         inference.stop()
 
     version = project()["version"]

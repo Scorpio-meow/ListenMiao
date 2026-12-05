@@ -1,4 +1,5 @@
 import subprocess
+import sys
 import threading
 import time
 from pathlib import Path
@@ -10,11 +11,13 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app import main as main_module
+from app.audio import MediaInfo
 from app.exports import ExportContext, render
 from app.jobs import JobStatus
 from app.renders import _SUBTITLES_NAME, SOURCE_NAME, RenderQueue
 from app.transcript import Segment, Transcript
 from tests.test_access_token import _app
+from tests.test_jobs import _wait
 
 LONG_LINE = "這支影片的每一句字幕都很長而且中間完全沒有任何標點符號"
 EDGE_PIXELS = 8
@@ -189,3 +192,41 @@ def test_burning_uses_the_uploaded_video_even_when_the_job_has_no_size(tmp_path,
     assert response.status_code == 202
     subtitles = (tmp_path / "renders" / response.json()["id"] / _SUBTITLES_NAME).read_text(encoding="utf-8")
     assert PORTRAIT_CANVAS in subtitles
+
+
+def test_stopping_ends_ffmpeg_and_takes_no_more_renders(tmp_path, monkeypatch):
+    queue = RenderQueue(tmp_path / "renders", tmp_path, 2, 60)
+    monkeypatch.setattr(queue, "_command", lambda: [sys.executable, "-c", "import time; time.sleep(60)"])
+    queue.start()
+    render_id, directory = queue.new_directory()
+    burning = queue.submit(render_id, directory, "job", "subtitles", "video.mp4", 1.0)
+    _wait(lambda: burning.process is not None)
+    process = burning.process
+
+    queue.stop()
+    assert process.wait(5) != 0
+    _wait(lambda: burning.status == "cancelled")
+
+    later_id, later_directory = queue.new_directory()
+    later = queue.submit(later_id, later_directory, "job", "subtitles", "video.mp4", 1.0)
+    time.sleep(0.2)
+    assert later.status == "queued"
+
+
+@pytest.mark.parametrize(
+    ("probed", "reason"),
+    [
+        (MediaInfo(seconds=1.0, video_size=None), "沒有影像"),
+        (MediaInfo(seconds=None, video_size=(72, 128)), "無法讀取這個影片的長度"),
+        (MediaInfo(seconds=9.0, video_size=(72, 128)), "和這份字幕的 1.0 秒不符"),
+    ],
+)
+def test_an_upload_that_cannot_be_burned_is_refused_and_leaves_no_files(tmp_path, monkeypatch, probed, reason):
+    monkeypatch.setattr(main_module, "probe_media", lambda _path: probed)
+    service = _service_with_job(tmp_path, monkeypatch, None)
+
+    response = service.post("/api/jobs/abc/renders", files={"file": ("影片.mp4", b"upload", "video/mp4")})
+
+    assert response.status_code == 422
+    assert reason in response.json()["detail"]
+    assert list((tmp_path / "renders").iterdir()) == []

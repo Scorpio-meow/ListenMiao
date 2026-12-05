@@ -14,6 +14,7 @@ from dataclasses import dataclass, field
 from multiprocessing.process import BaseProcess
 from multiprocessing.queues import Queue
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import psutil
 
@@ -32,6 +33,9 @@ from .logsetup import capture_native_stderr, log_crashes_to, log_to_file, set_le
 from .performance import record as performance_record
 from .telemetry import disable_openvino_telemetry
 from .transcript import Transcript
+
+if TYPE_CHECKING:
+    from .engine import ModelManager
 
 log = logging.getLogger(__name__)
 
@@ -165,7 +169,6 @@ def _worker_main(settings: Settings, requests: Queue, events: Queue) -> None:
 
 
 def _serve(settings: Settings, requests: Queue, events: Queue) -> None:
-    from .audio import SAMPLE_RATE, load_audio
     from .catalog import load_catalog
     from .engine import ModelManager
     from .hardware import tuned_speed
@@ -185,35 +188,43 @@ def _serve(settings: Settings, requests: Queue, events: Queue) -> None:
     events.put(("models", manager.snapshot()))
     manager.start()
     while (request := requests.get()) is not None:
-        job_id, model_id, audio_path, hotwords = request
-        try:
-            audio = load_audio(Path(audio_path))
-            log.info(
-                "工作 %s 開始辨識：%s，音訊 %.1f 秒，熱詞 %d 字；%s",
-                job_id,
-                model_id,
-                audio.size / SAMPLE_RATE,
-                len(hotwords),
-                memory_usage(),
-            )
-            meter = CpuMeter()
-            on_stage = functools.partial(_enter_stage, events, meter, job_id)
-            on_progress = functools.partial(_put_event, events, "progress", job_id)
-            transcript = manager.transcribe(model_id, audio, hotwords, on_stage, on_progress)
-            log.info(
-                "工作 %s 辨識完成：%d 段，耗時 %.1f 秒；%s；%s；%s",
-                job_id,
-                len(transcript.segments),
-                transcript.processing_seconds,
-                memory_usage(),
-                meter.report(),
-                power_source(),
-            )
-            _report_performance(events, catalog, profile, model_id, transcript)
-            events.put(("done", job_id, transcript.to_dict()))
-        except Exception as exc:
-            log.exception("工作 %s 辨識失敗；%s", job_id, memory_usage())
-            events.put(("failed", job_id, str(exc)))
+        _answer(request, events, manager, catalog, profile)
+
+
+def _answer(
+    request: tuple, events: Queue, manager: ModelManager, catalog: Catalog, profile: HardwareProfile | None
+) -> None:
+    from .audio import SAMPLE_RATE, load_audio
+
+    job_id, model_id, audio_path, hotwords = request
+    try:
+        audio = load_audio(Path(audio_path))
+        log.info(
+            "工作 %s 開始辨識：%s，音訊 %.1f 秒，熱詞 %d 字；%s",
+            job_id,
+            model_id,
+            audio.size / SAMPLE_RATE,
+            len(hotwords),
+            memory_usage(),
+        )
+        meter = CpuMeter()
+        on_stage = functools.partial(_enter_stage, events, meter, job_id)
+        on_progress = functools.partial(_put_event, events, "progress", job_id)
+        transcript = manager.transcribe(model_id, audio, hotwords, on_stage, on_progress)
+        log.info(
+            "工作 %s 辨識完成：%d 段，耗時 %.1f 秒；%s；%s；%s",
+            job_id,
+            len(transcript.segments),
+            transcript.processing_seconds,
+            memory_usage(),
+            meter.report(),
+            power_source(),
+        )
+        _report_performance(events, catalog, profile, model_id, transcript)
+        events.put(("done", job_id, transcript.to_dict()))
+    except Exception as exc:
+        log.exception("工作 %s 辨識失敗；%s", job_id, memory_usage())
+        events.put(("failed", job_id, str(exc)))
 
 
 @dataclass

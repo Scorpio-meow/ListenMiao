@@ -158,6 +158,7 @@ function timecode(seconds) {
 function parseTimecode(text) {
   const parts = text.trim().split(/[:：]/);
   if (parts.length > 3 || parts.some((part) => !/^\d+(\.\d+)?$/.test(part))) return NaN;
+  if (parts.slice(1).some((part) => Number(part) >= 60)) return NaN;
   return parts.reduce((total, part) => total * 60 + Number(part), 0);
 }
 function duration(seconds) {
@@ -786,6 +787,7 @@ async function openJob(id, quiet = false) {
   if (state.uploading) return setStatus("上傳中，請等上傳完成再切換工作", "", "error");
   if (state.recording) return setStatus("請先停止錄音", "", "error");
   if (unsentRecording()) return setStatus("錄音還沒送出", "請先按「辨識」送出，或按「關閉」放棄這段錄音", "error");
+  if (!(await editsSaved())) return;
   const ticket = ++state.openTicket;
   let job;
   try {
@@ -1313,7 +1315,7 @@ function bindRecorder() {
     else startRecording();
   });
   window.addEventListener("beforeunload", (event) => {
-    if (state.recording || unsentRecording()) event.preventDefault();
+    if (state.recording || unsentRecording() || unsavedEdits()) event.preventDefault();
   });
 }
 function recordingName(type) {
@@ -1432,6 +1434,7 @@ function bindForm() {
     const model = selectedModelId();
     if (!model) return setStatus("沒有可用的模型", "", "error");
     if (state.recording) return setStatus("請先停止錄音", "", "error");
+    if (!(await editsSaved()) || state.uploading) return;
     const items = state.batch ? state.batch.map((file) => ({ blob: file, name: file.name })) : state.audio ? [state.audio] : [];
     if (!items.length) return setStatus("請先開啟音訊", "", "error");
     const fields = {
@@ -1750,7 +1753,7 @@ function fillRow(row, segment) {
     speakerCell.replaceChildren();
   }
   const editor = row.querySelector(".cue-edit");
-  if (document.activeElement !== editor && editor.textContent !== segment.text) editor.textContent = segment.text;
+  if (document.activeElement !== editor && !("unsaved" in editor.dataset) && editor.textContent !== segment.text) editor.textContent = segment.text;
 }
 function renderRows() {
   const rows = $("segments");
@@ -1856,24 +1859,53 @@ function rememberCaret() {
 function settle() {
   return state.pendingSave ?? Promise.resolve();
 }
+function unsavedEdits() {
+  const focused = document.activeElement;
+  if (focused?.classList.contains("cue-edit")) {
+    const index = Number(focused.closest("tr[data-index]").dataset.index);
+    if (focused.textContent !== state.segments[index]?.text) return true;
+  }
+  return state.saving || !!$("segments").querySelector(".cue-edit[data-unsaved]");
+}
+async function editsSaved() {
+  await settle();
+  const editor = $("segments").querySelector(".cue-edit[data-unsaved]");
+  if (!editor) return true;
+  const number = Number(editor.closest("tr[data-index]").dataset.index) + 1;
+  setStatus(`第 ${number} 段的修改還沒儲存`, "請先點那一段改好，或在那一段按 Esc 放棄修改", "error");
+  return false;
+}
 function saveSegmentText(index, node) {
   const saved = state.segments[index]?.text;
   if (saved === undefined || !editable()) return Promise.resolve();
-  const text = node.textContent.replace(/\s+/g, " ").trim();
+  const typed = () => node.textContent.replace(/\s+/g, " ").trim();
+  const text = typed();
   if (!text || text === saved) {
     node.textContent = saved;
+    delete node.dataset.unsaved;
     return Promise.resolve();
   }
+  node.dataset.unsaved = "";
   const limit = state.config.max_text_length;
   if (text.length > limit) {
     setStatus(`第 ${index + 1} 段沒有儲存：最多 ${limit} 個字`, `目前 ${text.length} 個字，請縮短後再離開`, "error");
     return Promise.resolve();
   }
-  const draft = currentDraft();
-  draft.segments[index].text = text;
-  const saving = commit(draft, `已更新第 ${index + 1} 段`)
+  const jobId = state.job.id;
+  const saving = settle()
+    .then(() => {
+      if (state.job?.id !== jobId || !node.isConnected || state.segments[index]?.text !== saved) {
+        setStatus(`第 ${index + 1} 段的修改沒有儲存：字幕剛才有變動`, "請確認那一段的內容後再改一次", "error");
+        return false;
+      }
+      const draft = currentDraft();
+      draft.segments[index].text = text;
+      return commit(draft, `已更新第 ${index + 1} 段`);
+    })
     .then((ok) => {
-      if (!ok && node.isConnected && document.activeElement !== node) node.textContent = state.segments[index]?.text ?? saved;
+      if (!ok || typed() !== text) return;
+      delete node.dataset.unsaved;
+      if (node.isConnected && document.activeElement !== node) node.textContent = state.segments[index].text;
     })
     .finally(() => {
       if (state.pendingSave === saving) state.pendingSave = null;
@@ -1898,7 +1930,7 @@ async function saveDraft(draft, message) {
     setStatus("上一個修改還在儲存，請稍候", "", "error");
     return false;
   }
-  const jobId = state.job.id;
+  const { id: jobId, filename } = state.job;
   state.saving = true;
   try {
     const job = await api(`/api/jobs/${encodeURIComponent(jobId)}/transcript`, {
@@ -1913,7 +1945,11 @@ async function saveDraft(draft, message) {
     }
     return true;
   } catch (err) {
-    if (state.job?.id !== jobId) return false;
+    if (state.job?.id !== jobId) {
+      setStatus(`「${filename}」的修改沒有儲存：${err.message}`, "", "error");
+      announce(`「${filename}」的修改沒有儲存：${err.message}`);
+      return false;
+    }
     if (err.status === 409) {
       state.history = { past: [], future: [] };
       updateHistoryButtons();
@@ -1948,7 +1984,7 @@ function withCurrentVoices(draft) {
   return { ...draft, speakers };
 }
 async function undo() {
-  await settle();
+  if (!(await editsSaved())) return;
   const history = state.history;
   if (!history.past.length || !editable()) return;
   const before = currentDraft();
@@ -1958,7 +1994,7 @@ async function undo() {
   updateHistoryButtons();
 }
 async function redo() {
-  await settle();
+  if (!(await editsSaved())) return;
   const history = state.history;
   if (!history.future.length || !editable()) return;
   const before = currentDraft();
@@ -2040,7 +2076,7 @@ async function labelSpeakers() {
   await commit(draft, `已加上說話者，每段先標成「${speaker.name}」`);
 }
 async function splitCue() {
-  await settle();
+  if (!(await editsSaved())) return;
   const index = state.selected;
   const segment = state.segments[index];
   if (!segment) return;
@@ -2074,7 +2110,7 @@ async function splitCue() {
   }
 }
 async function mergeCue() {
-  await settle();
+  if (!(await editsSaved())) return;
   const index = state.selected;
   const a = state.segments[index];
   const b = state.segments[index + 1];
@@ -2090,7 +2126,7 @@ async function mergeCue() {
   if (await commit(draft, `已合併第 ${index + 1}、${index + 2} 段`)) selectSegment(index, true);
 }
 async function deleteCue() {
-  await settle();
+  if (!(await editsSaved())) return;
   const index = state.selected;
   if (!state.segments[index]) return;
   const draft = currentDraft();
@@ -2144,7 +2180,7 @@ function bindCueEditor() {
   document.addEventListener("keydown", (event) => {
     if (!(event.ctrlKey || event.metaKey) || event.altKey) return;
     const key = event.key.toLowerCase();
-    if (key === "f" && editable() && state.segments.length) {
+    if (key === "f" && editable() && state.segments.length && !document.querySelector("dialog[open]")) {
       event.preventDefault();
       openFind();
       return;
@@ -2614,7 +2650,7 @@ function renderBurn() {
   const render = state.renders.get(state.job?.id);
   const running = !!render && !["succeeded", "failed", "cancelled"].includes(render.status);
   $("burn-progress").hidden = !render;
-  $("burn-cancel").hidden = !running;
+  $("burn-cancel").hidden = !running || !render.id;
   $("burn-start").disabled = running || !state.burnFile || !editable();
   const download = $("burn-download");
   download.hidden = render?.status !== "succeeded";

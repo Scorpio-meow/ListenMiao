@@ -34,22 +34,36 @@ if [ "$(uname -s)" = Darwin ]; then
 fi
 
 while true; do
+  if [ -f .update/rollback-pending ]; then
+    echo "上次的更新或還原沒有做完，先還原成更新前的檔案…"
+    if ! uv run --no-sync python -m app.update --root . rollback; then
+      echo "更新前的檔案沒有完全還原；請關閉正在使用 ListenMiao 資料夾裡檔案的程式後再啟動一次" >&2
+      exit 1
+    fi
+  fi
+  if [ -f .update/packages-pending ]; then
+    echo "安裝更新後的套件…"
+    if ! group="$(uv run --no-sync python -m app.update --root . group)" \
+      || ! uv sync --frozen --no-default-groups --group "$group"; then
+      echo "安裝新版的套件失敗，還原成更新前的檔案" >&2
+      if ! uv run --no-sync python -m app.update --root . rollback; then
+        echo "安裝新版的套件失敗，也無法還原成更新前的檔案" >&2
+        exit 1
+      fi
+      if ! group="$(uv run --no-sync python -m app.update --root . group)" \
+        || ! uv sync --frozen --no-default-groups --group "$group"; then
+        echo "已還原成更新前的檔案，但裝回原本的套件失敗" >&2
+        exit 1
+      fi
+    fi
+    rm -f .update/packages-pending
+    uv run --no-sync python -m app.envfile .env.example .env || echo "無法檢查 .env 是否缺少設定" >&2
+  fi
   status=0
   uv run --no-sync --env-file .env python -m app --updatable || status=$?
   if [ ! -f .update/request.json ]; then
     exit "$status"
   fi
   echo "下載並套用新版…"
-  if uv run --no-sync python -m app.update --root . apply --yes; then
-    if ! group="$(uv run --no-sync python -m app.update --root . group)" \
-      || ! uv sync --frozen --no-default-groups --group "$group"; then
-      echo "安裝新版的套件失敗，還原成更新前的檔案" >&2
-      uv run --no-sync python -m app.update --root . rollback
-      group="$(uv run --no-sync python -m app.update --root . group)"
-      uv sync --frozen --no-default-groups --group "$group"
-    fi
-  else
-    echo "更新沒有完成，繼續用原本的版本" >&2
-  fi
-  uv run --no-sync python -m app.envfile .env.example .env || echo "無法檢查 .env 是否缺少設定" >&2
+  uv run --no-sync python -m app.update --root . apply --yes || echo "更新沒有完成，繼續用原本的版本" >&2
 done

@@ -1,11 +1,17 @@
+import gc
+import queue
 import threading
 import time
+import weakref
 from types import SimpleNamespace
 
+import numpy as np
 import pytest
 
+from app import audio as audio_module
 from app import inference as inference_module
 from app.inference import InferenceClient, _Pending
+from app.transcript import Segment, Transcript
 
 
 def test_failed_profile_change_still_restarts_the_inference_process(caplog):
@@ -110,8 +116,6 @@ def test_performance_record_is_passed_on_even_when_the_job_is_no_longer_pending(
 
 
 def test_performance_report_names_the_settings_only_for_local_models(monkeypatch):
-    import queue
-
     monkeypatch.setattr(inference_module, "performance_record", lambda model_id, used, transcript: (model_id, used))
     specs = {"local": SimpleNamespace(remote=None), "remote": SimpleNamespace(remote=SimpleNamespace())}
     catalog = SimpleNamespace(get=specs.get)
@@ -171,3 +175,21 @@ def test_cpu_meter_restarts_when_transcription_begins():
     inference_module._enter_stage(events, meter, "abc", "transcribing")
     assert restarts == ["restart"]
     assert [events.get_nowait(), events.get_nowait()] == [("stage", "abc", "loading"), ("stage", "abc", "transcribing")]
+
+
+def test_the_recording_is_released_once_a_request_is_answered(monkeypatch):
+    recordings = [np.zeros(16, dtype=np.float32)]
+    recording = weakref.ref(recordings[0])
+    monkeypatch.setattr(audio_module, "load_audio", lambda _path: recordings.pop())
+    transcript = Transcript("你好", [Segment(0.0, 1.0, "你好", None)], 1.0, 0.5, None, None)
+    manager = SimpleNamespace(transcribe=lambda *_args: transcript)
+    catalog = SimpleNamespace(get=lambda _model_id: SimpleNamespace(remote=SimpleNamespace()))
+    events = queue.Queue()
+
+    inference_module._answer(("job", "org/model", "a.f32", ""), events, manager, catalog, None)
+    gc.collect()
+    assert recording() is None
+    kinds = []
+    while not events.empty():
+        kinds.append(events.get_nowait()[0])
+    assert kinds[-1] == "done"

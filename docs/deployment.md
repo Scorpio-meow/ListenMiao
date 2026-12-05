@@ -163,9 +163,9 @@ docker compose up -d --no-build
 
 1. 服務關閉，啟動腳本從 GitHub 下載新版的 zip，核對 SHA-256 檢查碼；不符就停下，不動任何檔案。
 2. 把要換掉或刪掉的檔案備份到 `.update/backup/`，換上新版，再依你原本的顯示卡重裝套件（`uv sync`）。
-3. 重新啟動服務，網頁自動重新載入。套件裝不起來時還原成更新前的檔案，用原本的版本啟動，原因顯示在啟動視窗。
+3. 重新啟動服務，網頁自動重新載入。套件裝不起來時還原成更新前的檔案，用原本的版本啟動，原因顯示在啟動視窗。套件裝到一半視窗被關掉的話，下次用啟動腳本啟動會先顯示「安裝更新後的套件…」把套件裝完，再啟動服務。
 
-`.env`、資料目錄（辨識結果、語者庫、詞彙表、日誌）與模型都不會動；`.venv` 保留，只依原本的顯示卡重裝套件。你改過的檔案（例如 `models.json`）保留你的版本，新版另存成同名的 `.new` 檔，啟動視窗會列出來。版本發布超過 90 天時，版本號旁會顯示發布了幾天，提醒你檢查。
+`.env`、資料目錄（辨識結果、語者庫、詞彙表、日誌）與模型都不會動；`.venv` 保留，只依原本的顯示卡重裝套件。你改過的檔案（例如 `models.json`）保留你的版本，新版另存成同名的 `.new` 檔，啟動視窗會列出來。`pyproject.toml` 與 `uv.lock` 例外：版本號與套件清單一定要用新版的，所以這兩個檔案會換成新版，你改過的版本另存成同名的 `.old` 檔。版本發布超過 90 天時，版本號旁會顯示發布了幾天，提醒你檢查。
 
 **服務沒開或起不來時**：關閉服務後執行更新腳本，會先問要不要更新：
 
@@ -189,7 +189,7 @@ curl -fsSL -o scripts/update.sh https://github.com/Scorpio-meow/ListenMiao/relea
 
 更新程式會比對檔案指紋，認出你裝的是哪一版、哪些檔案改過。0.3.0 以前的版本沒有記錄下載位置，要到 Releases 手動下載新版，再把 `.env` 與資料目錄搬過去。
 
-要退回更新前的檔案：關閉服務後執行 `uv run --no-sync python -m app.update --root . rollback`，再執行 `uv run --no-sync python -m app.update --root . group` 印出套件組別，用 `uv sync --frozen --no-default-groups --group <組別>` 重裝套件。
+要退回更新前的檔案：關閉服務後執行 `uv run --no-sync python -m app.update --root . rollback`，再執行 `uv run --no-sync python -m app.update --root . group` 印出套件組別，用 `uv sync --frozen --no-default-groups --group <組別>` 重裝套件。有檔案放不回去時（例如被其他程式開著），其他檔案照樣還原，最後列出沒能還原的檔案；關閉使用它們的程式後再執行一次，或直接用啟動腳本啟動，它會先把還原做完。
 
 **用 git 取得的**：
 

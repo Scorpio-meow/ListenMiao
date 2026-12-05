@@ -56,9 +56,10 @@ for page in args.pages:
         html, count = pattern.subn(lambda m, text=text: m.group(1) + text + m.group(3), html)
         if count != 1:
             raise SystemExit(f'{page} 應該剛好有一個空的 data-release="{key}"，實際有 {count} 個')
+    marked = len(re.findall(r"<ol\b[^>]*\bdata-changelog\b", html))
     html, filled = re.subn(r"(<ol\b[^>]*\bdata-changelog\b[^>]*>)(</ol>)", lambda m: m.group(1) + changelog_items(m.group(1)) + m.group(2), html)
-    if filled > 1:
-        raise SystemExit(f"{page} 最多只能有一個空的 data-changelog，實際有 {filled} 個")
+    if marked > 1 or filled != marked:
+        raise SystemExit(f"{page} 有 {marked} 個 data-changelog，其中 {filled} 個是空的；一頁最多一個，而且要寫成中間沒有東西的 <ol></ol>")
     html, count = re.subn(
         r"<(?:link|meta|base)\b[^>]*\bdata-absolute\b[^>]*>",
         lambda tag: re.sub(

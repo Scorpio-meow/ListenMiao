@@ -117,3 +117,101 @@ def test_start_ps1_asks_uv_for_the_data_folder_instead_of_parsing_env_itself(tmp
     )
     assert started.returncode == 3, started.stdout + started.stderr
     assert str(data / "logs") in started.stdout.replace("\n", "")
+
+
+UPDATING_UV = """import json
+import sys
+from pathlib import Path
+
+command = " ".join(sys.argv[1:])
+with Path(CALLS_LOG).open("a", encoding="utf-8") as log:
+    print(command, file=log)
+request = Path(".update/request.json")
+if command.startswith("sync"):
+    pass
+elif "ASR_DATA_DIR" in command:
+    print(json.dumps(DATA_FOLDER))
+elif "service_url" in command:
+    print("http://127.0.0.1:9")
+elif command.endswith(" group"):
+    print("cpu")
+elif command.endswith(" rollback"):
+    Path(".update/rollback-pending").unlink()
+elif command.endswith(" apply --yes"):
+    request.unlink()
+elif "--updatable" in command:
+    if Path(CALLS_LOG).read_text(encoding="utf-8").count("--updatable") > 1:
+        sys.exit(3)
+    request.write_text("{}", encoding="utf-8")
+"""
+UPDATE_STEPS = ("sync --frozen", "--updatable", " apply", " rollback")
+INSTALL_THEN_RUN_THEN_NOTHING_NEW = [
+    "sync --frozen --no-default-groups --group cpu",
+    "run --no-sync --env-file .env python -m app --updatable",
+    "run --no-sync python -m app.update --root . apply --yes",
+    "run --no-sync --env-file .env python -m app --updatable",
+]
+FINISH_ROLLBACK = "run --no-sync python -m app.update --root . rollback"
+
+
+def project_with_packages_pending(tmp_path: Path, script: str, undone: bool) -> tuple[Path, Path, Path]:
+    project = tmp_path / "project"
+    (project / "scripts").mkdir(parents=True)
+    shutil.copy(ROOT / "scripts" / script, project / "scripts" / script)
+    (project / ".env").write_text("", encoding="utf-8")
+    (project / ".update").mkdir()
+    (project / ".update" / "packages-pending").write_text("0.0.0", encoding="utf-8")
+    if undone:
+        (project / ".update" / "rollback-pending").write_text("0.0.0", encoding="utf-8")
+    calls = tmp_path / "calls.log"
+    stub = tmp_path / "bin" / "uv.py"
+    stub.parent.mkdir()
+    body = UPDATING_UV.replace("CALLS_LOG", repr(str(calls))).replace("DATA_FOLDER", repr(str(tmp_path / "data")))
+    stub.write_text(body, encoding="utf-8")
+    return project, stub, calls
+
+
+def update_steps(calls: Path) -> list[str]:
+    lines = calls.read_text(encoding="utf-8").splitlines()
+    return [line for line in lines if any(step in line for step in UPDATE_STEPS)]
+
+
+@pytest.mark.parametrize("undone", [False, True])
+@pytest.mark.skipif(sys.platform != "win32", reason="需要 Windows PowerShell")
+def test_start_ps1_finishes_a_pending_install_and_leaves_packages_alone_when_nothing_was_updated(tmp_path, undone):
+    project, stub, calls = project_with_packages_pending(tmp_path, "start.ps1", undone)
+    (stub.parent / "uv.cmd").write_text(f'@"{sys.executable}" "{stub}" %*\n', encoding="oem")
+    started = subprocess.run(
+        [
+            "powershell",
+            "-NoProfile",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-File",
+            str(project / "scripts" / "start.ps1"),
+            "-NoBrowser",
+        ],
+        env={**os.environ, "PATH": f"{stub.parent}{os.pathsep}{os.environ['PATH']}"},
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        encoding="oem",
+        errors="replace",
+        timeout=120,
+        check=False,
+    )
+    assert started.returncode == 3, started.stdout + started.stderr
+    assert update_steps(calls) == [FINISH_ROLLBACK] * undone + INSTALL_THEN_RUN_THEN_NOTHING_NEW
+    assert not list((project / ".update").iterdir())
+
+
+@pytest.mark.parametrize("undone", [False, True])
+@pytest.mark.skipif(sys.platform == "win32", reason="需要 /bin/bash")
+def test_start_sh_finishes_a_pending_install_and_leaves_packages_alone_when_nothing_was_updated(tmp_path, undone):
+    project, stub, calls = project_with_packages_pending(tmp_path, "start.sh", undone)
+    tools = tmp_path / "tools"
+    write_stub(tools / "uv", f'exec "{sys.executable}" "{stub}" "$@"')
+    write_stub(tools / "uname", "echo Linux")
+    started = run_bash(project / "scripts" / "start.sh", tmp_path / "home", f"{tools}:/usr/bin:/bin")
+    assert started.returncode == 3, started.stdout + started.stderr
+    assert update_steps(calls) == [FINISH_ROLLBACK] * undone + INSTALL_THEN_RUN_THEN_NOTHING_NEW
+    assert not list((project / ".update").iterdir())

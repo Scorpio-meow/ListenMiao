@@ -151,3 +151,17 @@ def test_health_check_accepts_a_reply_that_is_not_a_json_object(monkeypatch):
 
     monkeypatch.setattr(backend_remote, "_client", client)
     backend_remote.check_health(REMOTE)
+
+
+def test_segments_out_of_order_are_sorted_by_start_time(monkeypatch):
+    items = [
+        {"start_time": 5.0, "end_time": 6.0, "text": "二"},
+        {"start_time": 1.0, "end_time": 2.0, "text": "一"},
+    ]
+    segments, text = _transcribe(monkeypatch, items, 100.0)
+    assert [(s.text, s.start, s.end) for s in segments] == [("一", 1.0, 2.0), ("二", 5.0, 6.0)]
+    assert text == "一\n二"
+
+
+def test_a_reply_without_segments_gives_an_empty_transcript(monkeypatch):
+    assert _transcribe(monkeypatch, [], 100.0) == ([], "")

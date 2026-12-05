@@ -82,3 +82,12 @@ def test_times_are_clamped_to_audio_length():
 
 def test_empty_reference_gives_no_segments():
     assert split_sentences([], "", max_seconds=10, min_seconds=1, audio_seconds=5) == []
+
+
+def test_no_chunks_give_no_segments():
+    assert chunk_segments([], 10.0) == []
+
+
+def test_chunk_starting_before_the_audio_starts_at_zero():
+    segments = chunk_segments([(-0.5, 1.0, "一"), (2.0, 3.0, "二")], 10.0)
+    assert [(s.start, s.end) for s in segments] == [(0.0, 1.0), (2.0, 3.0)]

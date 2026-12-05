@@ -4,7 +4,7 @@ import re
 import statistics
 import unicodedata
 from dataclasses import dataclass, replace
-from itertools import pairwise
+from itertools import pairwise, zip_longest
 
 from .transcript import Segment
 
@@ -35,11 +35,11 @@ class _Unit:
 
 def chunk_segments(chunks: list[tuple[float, float | None, str]], audio_seconds: float) -> list[Segment]:
     segments = []
-    for (start, end, text), following in zip(chunks, [*chunks[1:], None], strict=True):
+    for (start, end, text), following in zip_longest(chunks, chunks[1:]):
         text = text.strip()
         if not text:
             continue
-        start = min(start, audio_seconds)
+        start = min(max(start, 0.0), audio_seconds)
         if end is None or end <= start:
             end = following[0] if following is not None and following[0] >= start else audio_seconds
         segments.append(Segment(start=round(start, 2), end=round(min(end, audio_seconds), 2), text=text, speaker=None))

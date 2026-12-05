@@ -64,6 +64,7 @@ class RenderQueue:
         self._ttl_seconds = ttl_seconds
         self._renders: dict[str, Render] = {}
         self._pending: deque[str] = deque()
+        self._stopping = False
         self._cond = threading.Condition()
 
     def start(self) -> None:
@@ -73,6 +74,18 @@ class RenderQueue:
         remove_tree(self._work_dir, log)
         self._work_dir.mkdir(parents=True, exist_ok=True)
         threading.Thread(target=self._run, name="render-worker", daemon=True).start()
+
+    def stop(self) -> None:
+        with self._cond:
+            self._stopping = True
+            self._cond.notify_all()
+            active = [r for r in self._renders.values() if r.status in ("running", "cancelling")]
+            for render in active:
+                render.status = "cancelling"
+            processes = [r.process for r in active if r.process is not None]
+        for process in processes:
+            if process.poll() is None:
+                process.kill()
 
     def new_directory(self) -> tuple[str, Path]:
         render_id = secrets.token_urlsafe(12)
@@ -246,9 +259,11 @@ class RenderQueue:
     def _run(self) -> None:
         while True:
             with self._cond:
-                while not self._pending:
+                while not self._pending and not self._stopping:
                     self._cond.wait(timeout=60)
                     self._purge_expired()
+                if self._stopping:
+                    return
                 render = self._renders[self._pending.popleft()]
                 render.status = "running"
             try:

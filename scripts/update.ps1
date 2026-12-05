@@ -22,7 +22,11 @@ $group = uv run --no-sync python $updater --root . group
 if ($LASTEXITCODE -eq 0) {
     uv sync --frozen --no-default-groups --group $group
 }
+$pending = Join-Path $root ".update\packages-pending"
 if ($LASTEXITCODE -ne 0) {
+    if (-not (Test-Path $pending)) {
+        throw "安裝套件失敗；這次沒有換檔案，所以沒有還原"
+    }
     Write-Warning "安裝新版的套件失敗，還原成更新前的檔案"
     uv run --no-sync python $updater --root . rollback
     if ($LASTEXITCODE -ne 0) {
@@ -35,7 +39,11 @@ if ($LASTEXITCODE -ne 0) {
     if ($LASTEXITCODE -ne 0) {
         throw "已還原成更新前的檔案，但裝回原本的套件失敗"
     }
+    Remove-Item $pending
     exit 1
+}
+if (Test-Path $pending) {
+    Remove-Item $pending
 }
 uv run --no-sync python -m app.envfile .env.example .env
 if ($LASTEXITCODE -ne 0) {
