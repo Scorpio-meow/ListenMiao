@@ -56,7 +56,7 @@ A local web app for transcribing speech with the Breeze ASR 25/26 models: wavefo
 powershell -ExecutionPolicy Bypass -File scripts\install.ps1
 ```
 
-不想開著終端機視窗，就在指令最後加上 `-Tray`：服務改在背景執行，圖示放在系統匣，見[部署](docs/deployment.md)。
+服務預設在背景執行，不開終端機視窗，圖示放在工作列右下角的系統匣。想開著終端機視窗看輸出，把 `.env` 的 `ASR_TRAY` 改成 `off`，再執行一次上面的指令，見[部署](docs/deployment.md#windows-安裝腳本)。
 
 **Linux、macOS（Apple Silicon）**：在專案根目錄執行安裝腳本。
 
@@ -64,7 +64,7 @@ powershell -ExecutionPolicy Bypass -File scripts\install.ps1
 bash scripts/install.sh
 ```
 
-macOS 的安裝腳本會把字幕字型設成內建的蘋方，裝好就能啟動。Linux 的 `.env` 沿用 `.env.example` 的微軟正黑體，Linux 上通常沒有，燒錄字幕會改用其他字型：先把 `.env` 的 `ASR_SUBTITLE_FONT` 改成系統裡有的中文字型（見[字幕字型](docs/deployment.md#字幕字型)），再啟動：
+安裝腳本依系統設定字幕字型：macOS 是內建的蘋方，裝好就能啟動；Linux 是 Noto Sans CJK TC，系統裡沒有的話燒錄字幕會改用其他字型，先安裝它（Debian、Ubuntu 是 `fonts-noto-cjk`），或把 `.env` 的 `ASR_SUBTITLE_FONT` 改成系統裡有的中文字型（見[字幕字型](docs/deployment.md#字幕字型)），再啟動：
 
 ```bash
 bash scripts/start.sh
@@ -156,7 +156,7 @@ bunx skills add Scorpio-meow/ListenMiao --skill listenmiao -g
 | `ASR_HOST`、`ASR_PORT` | 監聽位址與埠 | `127.0.0.1`、`7860` |
 | `ASR_ACCESS_TOKEN` | [存取權杖](docs/configuration.md#存取權杖)；`ASR_HOST` 不是本機位址或用 Docker 時必須設定 | `off` |
 | `ASR_ALLOWED_HOSTS` | [接受的主機名稱](docs/configuration.md#接受的主機名稱)，讓其他裝置連線時要加上它們網址裡的名稱 | `127.0.0.1,localhost` |
-| `ASR_SUBTITLE_FONT`、`ASR_SUBTITLE_FONTS_DIR` | ASS 匯出與燒錄字幕的[字型](docs/deployment.md#字幕字型) | `"Microsoft JhengHei"`、`fonts` |
+| `ASR_SUBTITLE_FONT`、`ASR_SUBTITLE_FONTS_DIR` | ASS 匯出與燒錄字幕的[字型](docs/deployment.md#字幕字型) | Windows `"Microsoft JhengHei"`、macOS `"PingFang TC"`、Linux `"Noto Sans CJK TC"`；`fonts` |
 | `ASR_MAX_UPLOAD_MB`、`ASR_MAX_AUDIO_SECONDS` | 單檔大小與音訊長度上限 | `2048`、`10800`（2 GB、3 小時） |
 | `ASR_JOB_TTL_SECONDS` | 辨識結果保留多久，從最後一次修改起算 | `86400`（1 天） |
 | `ASR_WATCH_DIR` | [監看資料夾](docs/deployment.md#監看資料夾)；不監看填 `off` | `off` |

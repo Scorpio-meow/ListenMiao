@@ -22,8 +22,8 @@ Download `listenmiao-<version>.zip` from <https://github.com/Scorpio-meow/Listen
 
 | Platform | Command | Notes |
 | --- | --- | --- |
-| Windows | `powershell -ExecutionPolicy Bypass -File scripts\install.ps1` | Installs uv, the Python environment and `.env`, and a desktop shortcut "ListenMiao". Picks CUDA when `nvidia-smi` exists. Options: `-Device cpu`/`cuda`, `-NoShortcut`, `-Tray` (the shortcut starts the service hidden, with a tray icon instead of a terminal window). |
-| Linux | `bash scripts/install.sh` | Picks CUDA or ROCm automatically; force with `cpu`, `cuda` or `rocm` as the argument. |
+| Windows | `powershell -ExecutionPolicy Bypass -File scripts\install.ps1` | Installs uv, the Python environment and `.env`, and a desktop shortcut "ListenMiao". Picks CUDA when `nvidia-smi` exists. Options: `-Device cpu`/`cuda`, `-NoShortcut`, `-Tray` (this run only; the lasting switch is `ASR_TRAY` in `.env`). With `ASR_TRAY=on`, the default, the shortcut starts the service hidden, with a tray icon instead of a terminal window; `off` keeps a terminal window. After changing it, run the script again to rebuild the shortcut. |
+| Linux | `bash scripts/install.sh` | Picks CUDA or ROCm automatically; force with `cpu`, `cuda` or `rocm` as the argument. A new `.env` gets the font `ASR_SUBTITLE_FONT="Noto Sans CJK TC"`; if the system lacks it (Debian/Ubuntu package `fonts-noto-cjk`), burned subtitles fall back to another font, so install it or set a Chinese font the system has. |
 | macOS (Apple Silicon) | `bash scripts/install.sh` | CPU only (OpenVINO). Also puts a desktop shortcut `ListenMiao.command`. A new `.env` gets the built-in font `ASR_SUBTITLE_FONT="PingFang TC"`. A `.env` created by 0.7.16 or earlier points `ASR_SUBTITLE_FONTS_DIR` at the Windows font folder, and the service refuses to start until it is set to `fonts` and the font to one the Mac has; see `docs/deployment.md#字幕字型`. |
 | Docker | `cp .env.example .env`, set `ASR_ACCESS_TOKEN`, then `docker compose up -d --build` | The container always listens on `0.0.0.0`, so Docker needs an access token. NVIDIA: also layer `compose.cuda.yaml`; AMD: `compose.rocm.yaml`. See `docs/deployment.md#docker`. |
 
@@ -35,8 +35,8 @@ Generate a token with `uv run --no-sync python -c "import secrets; print(secrets
 
 | Way | Start | Stop |
 | --- | --- | --- |
-| Desktop shortcut / `scripts\start.ps1` (Windows) | Double-click, or run the script. Opens the browser when ready (`-NoBrowser` to skip). Fills in `.env` variables added by newer versions. | Ctrl+C in its window. Closing the window kills the service abruptly. |
-| Shortcut installed with `-Tray` / `scripts\start.ps1 -Tray` (Windows) | Double-click. No terminal window; the service shows a tray icon. Starting it again while it runs, or while it is still starting, only opens the page. Startup failures appear in a message box with the last lines of output. | Right-click the tray icon, 結束 ListenMiao (a normal shutdown). |
+| Desktop shortcut / `scripts\start.ps1` with `ASR_TRAY=off` (Windows) | Double-click, or run the script. Opens the browser when ready (`-NoBrowser` to skip). Fills in `.env` variables added by newer versions. | Ctrl+C in its window. Closing the window kills the service abruptly. |
+| Desktop shortcut / `scripts\start.ps1` with `ASR_TRAY=on` (the default), or a shortcut installed with `-Tray` (Windows) | Double-click. No terminal window; the service shows a tray icon. `scripts\start.ps1` run from a visible window relaunches itself hidden and switches the desktop shortcut "ListenMiao" that opens a window for this folder to the hidden one. Starting it again while it runs, or while it is still starting, only opens the page. Startup failures appear in a message box with the last lines of output. | Right-click the tray icon, 結束 ListenMiao (a normal shutdown). |
 | Desktop shortcut `ListenMiao.command` / `bash scripts/start.sh` (macOS) | Double-click (opens a Terminal window), or run the script. Opens the browser when ready. Fills in `.env` variables added by newer versions. | Ctrl+C in its window. Closing the window kills the service abruptly. |
 | `bash scripts/start.sh` (Linux) | Run the script. Fills in `.env` variables added by newer versions; does not open a browser. | Ctrl+C |
 | From an agent | Run in the background: `uv run --directory <install-dir> --no-sync --env-file .env python -m app`. A service started this way can't update itself from the web app; that needs the shortcut or start script. | Stop that background task. |
@@ -49,6 +49,8 @@ If the service refuses to start because `.env` lacks a variable (common right af
 ```
 uv run --directory <install-dir> --no-sync python -m app.envfile .env.example .env
 ```
+
+The same command creates `.env` when it is missing. Outside Docker, never copy `.env.example` as `.env`: lines marked `#[windows]`, `#[macos]` or `#[linux]` (the subtitle font, `ASR_TRAY`) only reach `.env` through this command, which keeps the lines for the system it runs on.
 
 Port `7860` in `.env.example` is the convention; if something else holds the port, ask the user before changing `ASR_PORT`.
 
@@ -100,7 +102,7 @@ The service answers errors as `{"detail": "<reason in Chinese>"}`; the CLI print
 
 ## Logs
 
-In `<ASR_DATA_DIR>/logs/` (`data/logs/` by default): `listenmiao.log` (web process: requests, jobs, stages, rejected requests), `inference.log` (model download, tuning, transcription), `*-crash.log` and `inference-native.log` for crashes. A service started with `-Tray` has no terminal: what it would print (both processes' log lines, plus errors from before logging starts, such as a missing `.env` variable or a package that fails to import) goes to `console.log` in the same folder, cleared on every start; read it first when such a service fails to start. Logs record file names and job ids, not transcript text, hotwords or names. Docker: `docker compose logs`.
+In `<ASR_DATA_DIR>/logs/` (`data/logs/` by default): `listenmiao.log` (web process: requests, jobs, stages, rejected requests), `inference.log` (model download, tuning, transcription), `*-crash.log` and `inference-native.log` for crashes. A Windows service in tray mode (`ASR_TRAY=on`, the default, or `-Tray`) has no terminal: what it would print (both processes' log lines, plus errors from before logging starts, such as a missing `.env` variable or a package that fails to import) goes to `console.log` in the same folder, cleared on every start; read it first when such a service fails to start. Logs record file names and job ids, not transcript text, hotwords or names. Docker: `docker compose logs`.
 
 ## Other devices
 

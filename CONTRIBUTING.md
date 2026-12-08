@@ -7,8 +7,8 @@
 需要 [uv](https://docs.astral.sh/uv/) 與 Python 3.12（uv 會自動下載）。
 
 ```powershell
-Copy-Item .env.example .env
 uv sync --frozen --group dev
+uv run --no-sync python -m app.envfile .env.example .env
 uv run --env-file .env python -m app
 ```
 

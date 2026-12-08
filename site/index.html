@@ -1038,7 +1038,7 @@ Dialogue: 0,0:00:20.00,0:00:22.00,Default,說話者 1,0,0,0,,說話者 1：那�
               <div class="steps__panel" role="tabpanel" id="panel-linux" aria-labelledby="tab-linux" hidden="until-found">
                 <ol class="cmds">
                   <li><span class="cmds__label">在資料夾裡執行安裝腳本</span><div class="cmd-line"><code>bash scripts/install.sh</code><button type="button" class="copy" data-copy>複製</button></div></li>
-                  <li><span class="cmds__label">把 <code>.env</code> 的 <code>ASR_SUBTITLE_FONT</code> 改成系統裡有的<a href="https://github.com/Scorpio-meow/ListenMiao/blob/main/docs/deployment.md#字幕字型">中文字型</a></span></li>
+                  <li><span class="cmds__label">系統裡沒有 Noto Sans CJK TC 時，把 <code>.env</code> 的 <code>ASR_SUBTITLE_FONT</code> 改成系統裡有的<a href="https://github.com/Scorpio-meow/ListenMiao/blob/main/docs/deployment.md#字幕字型">中文字型</a></span></li>
                   <li><span class="cmds__label">啟動</span><div class="cmd-line"><code>bash scripts/start.sh</code><button type="button" class="copy" data-copy>複製</button></div></li>
                 </ol>
                 <p class="steps__note">偵測到 NVIDIA 或 AMD 顯示卡時，自動安裝 CUDA 或 ROCm 版 PyTorch。</p>

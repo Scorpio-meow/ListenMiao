@@ -4,6 +4,15 @@
 
 ## [Unreleased]
 
+## [0.7.23] - 2026-12-07
+
+### Changed
+
+- Windows 預設改成不開終端機視窗，服務的圖示放在系統匣。要不要開視窗改由 `.env` 的 `ASR_TRAY` 決定（`on` 或 `off`，`.env.example` 是 `on`）：安裝腳本依它建立桌面捷徑，所以重新執行 `scripts\install.ps1` 時沒加 `-Tray`，捷徑也不會再改回開視窗；`scripts\start.ps1` 讀到 `on` 時改用隱藏視窗重新啟動自己。`-Tray` 參數照常可用，但只算那一次。
+- 已經安裝的 Windows 電腦更新後，`.env` 會補上 `ASR_TRAY=on`，下次從原本開視窗的捷徑啟動時，視窗閃一下就改成系統匣，桌面的「ListenMiao」捷徑也會順便換成不開視窗的版本，之後就不會再閃。想維持開視窗，把 `ASR_TRAY` 改成 `off` 再執行一次 `scripts\install.ps1`。
+- `.env.example` 依系統分開設定：行首標著 `#[windows]`、`#[macos]`、`#[linux]` 的行只寫進那個系統的 `.env`。字幕字型 Windows 是微軟正黑體、macOS 是蘋方、Linux 改成 `Noto Sans CJK TC`；`ASR_TRAY` 只有 Windows 會拿到。已經存在的 `.env` 不會被改，Linux 上原本的微軟正黑體要自己改。
+- `.env` 改由 `uv run --no-sync python -m app.envfile .env.example .env` 建立，安裝腳本也是。手動建立時請用這個指令，不要直接複製 `.env.example`，否則會少了字幕字型這類依系統而不同的設定；Docker 照舊直接複製。
+
 ## [0.7.22] - 2026-12-05
 
 ### Removed
@@ -558,7 +567,8 @@
 - 在不能錄音的網址按「錄音」，狀態列說明原因與瀏覽器的設定方式。
 - 所有回應加上 `Cache-Control: no-cache`，更新版本後瀏覽器不會繼續使用舊的前端程式。
 
-[Unreleased]: https://github.com/Scorpio-meow/ListenMiao/compare/v0.7.22...HEAD
+[Unreleased]: https://github.com/Scorpio-meow/ListenMiao/compare/v0.7.23...HEAD
+[0.7.23]: https://github.com/Scorpio-meow/ListenMiao/compare/v0.7.22...v0.7.23
 [0.7.22]: https://github.com/Scorpio-meow/ListenMiao/compare/v0.7.21...v0.7.22
 [0.7.21]: https://github.com/Scorpio-meow/ListenMiao/compare/v0.7.20...v0.7.21
 [0.7.20]: https://github.com/Scorpio-meow/ListenMiao/compare/v0.7.19...v0.7.20

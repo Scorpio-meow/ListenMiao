@@ -44,6 +44,32 @@ if ($LASTEXITCODE -ne 0) {
     Show-Warning "無法檢查 .env 是否缺少設定，照原本的 .env 繼續啟動"
 }
 
+$mode = uv run --no-sync --env-file .env python -c "import os; print(os.environ['ASR_TRAY'])"
+if ($LASTEXITCODE -ne 0 -or $mode -notin @("on", "off")) {
+    throw ".env 缺少 ASR_TRAY，或值不是 on、off"
+}
+if ($mode -eq "on" -and -not $Tray) {
+    $file = "-File `"$PSCommandPath`""
+    try {
+        $link = Join-Path ([Environment]::GetFolderPath("Desktop")) "ListenMiao.lnk"
+        if (Test-Path -LiteralPath $link) {
+            $shortcut = (New-Object -ComObject WScript.Shell).CreateShortcut($link)
+            if ($shortcut.Arguments -eq "-NoProfile -ExecutionPolicy Bypass $file") {
+                $shortcut.Arguments = "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden $file -Tray"
+                $shortcut.WindowStyle = 7
+                $shortcut.Save()
+            }
+        }
+    } catch {
+    }
+    $arguments = @("-NoProfile", "-ExecutionPolicy", "Bypass", "-WindowStyle", "Hidden", "-File", "`"$PSCommandPath`"", "-Tray")
+    if ($NoBrowser) {
+        $arguments += "-NoBrowser"
+    }
+    Start-Process powershell.exe -WindowStyle Hidden -ArgumentList $arguments
+    exit 0
+}
+
 $url = uv run --no-sync --env-file .env python -c "from app.cli import load; print(load().service_url(None))"
 if ($LASTEXITCODE -ne 0) {
     throw "無法從 .env 的 ASR_HOST、ASR_PORT 組出服務網址"

@@ -8,13 +8,13 @@
 
 ## 啟動不了
 
-從終端機啟動時，原因印在視窗裡，視窗會停住等你按 Enter 才關閉。用系統匣啟動時，會跳出訊息視窗並附上最後幾行輸出，完整內容在 `ASR_DATA_DIR/logs/console.log`（預設是專案資料夾裡的 `data\logs\console.log`）。
+開著終端機視窗啟動時（Windows 的 `.env` 設了 `ASR_TRAY=off`，或在 Linux、macOS），原因印在視窗裡，視窗會停住等你按 Enter 才關閉。用系統匣啟動時（Windows 預設），會跳出訊息視窗並附上最後幾行輸出，完整內容在 `ASR_DATA_DIR/logs/console.log`（預設是專案資料夾裡的 `data\logs\console.log`）。
 
 | 訊息 | 原因 | 怎麼處理 |
 | --- | --- | --- |
 | `找不到 .env，請先執行 scripts\install.ps1`（Linux、macOS 是 `找不到 .env，請先執行 bash scripts/install.sh`） | 還沒執行安裝腳本 | 在專案資料夾執行安裝腳本，見[部署](deployment.md) |
 | `找不到 uv，請先執行 bash scripts/install.sh`（0.7.15 與更早的版本是 `uv: command not found`） | 這台電腦沒有 uv；0.7.15 與更早的版本在剛裝好 uv 的同一個終端機視窗裡也會這樣 | 執行 `bash scripts/install.sh`。0.7.15 與更早的版本開一個新的終端機視窗再啟動即可 |
-| `設定錯誤：必須設定環境變數 …（請參考 .env.example）` | `.env` 少了這個變數。啟動腳本會自動補上新版加的變數，所以多半發生在 Docker 或手動啟動時 | 在專案資料夾執行 `uv run --no-sync python -m app.envfile .env.example .env`，只補缺少的變數，已經設定的值不會被改 |
+| `設定錯誤：必須設定環境變數 …（請參考 .env.example）` | `.env` 少了這個變數。啟動腳本會自動補上新版加的變數，所以多半發生在 Docker、手動啟動，或直接複製 `.env.example` 當成 `.env` 時（字幕字型這類依系統而不同的設定在 `.env.example` 裡標著系統，直接複製會少掉） | 在專案資料夾執行 `uv run --no-sync python -m app.envfile .env.example .env`，只補缺少的變數，已經設定的值不會被改 |
 | `設定錯誤：ASR_SUBTITLE_FONTS_DIR 指向的資料夾不存在：…` | 0.7.16 與更早的版本建立的 `.env` 指向 Windows 的字型資料夾，macOS 與 Linux 上沒有；或是專案裡的 `fonts` 資料夾被刪掉了 | 把 `ASR_SUBTITLE_FONTS_DIR` 改成 `fonts`，資料夾不在就建立一個空的，見[字幕字型](deployment.md#字幕字型) |
 | `設定錯誤：ASR_HOST 是 …，其他電腦連得到這個服務，ASR_ACCESS_TOKEN 不可以是 off；…` | 開放其他電腦連線，卻沒有設存取權杖 | 照訊息產生一組權杖填進 `ASR_ACCESS_TOKEN`，見[存取權杖](configuration.md#存取權杖) |
 | `設定錯誤：ASR_ALLOWED_HOSTS 必須包含 …` | 改 `ASR_ALLOWED_HOSTS` 時拿掉了本機的名稱 | 把訊息裡的名稱加回去，見[接受的主機名稱](configuration.md#接受的主機名稱) |
@@ -139,7 +139,7 @@
 
 ## 系統匣
 
-只在 Windows 用 `scripts\install.ps1 -Tray` 安裝的捷徑，或 `scripts\start.ps1 -Tray` 啟動時才有，見[部署](deployment.md#windows-安裝腳本)。
+只在 Windows 才有，是預設的啟動方式（`.env` 的 `ASR_TRAY=on`），見[部署](deployment.md#windows-安裝腳本)。
 
 | 狀況 | 怎麼處理 |
 | --- | --- |
@@ -147,7 +147,9 @@
 | 要關閉服務 | 在圖示上按右鍵，選「結束 ListenMiao」，會走完正常的關閉流程 |
 | 再點一次捷徑沒有出現新的視窗 | 服務已經在執行或還在啟動時，只會開啟網頁，不會再啟動一份 |
 | 啟動時跳出錯誤訊息視窗 | 訊息視窗附上最後幾行輸出，完整內容在 `console.log`；對照[啟動不了](#啟動不了)找原因 |
-| 想看服務的輸出 | 看 `console.log`，或重新執行 `scripts\install.ps1`（不加 `-Tray`）改回開視窗的捷徑 |
+| 每次點捷徑，終端機視窗都閃一下才消失 | 捷徑還是開視窗的版本，由 `scripts\start.ps1` 改用隱藏視窗重新啟動。第一次啟動時它會把桌面的「ListenMiao」捷徑換掉；還是每次都閃，表示換不掉（例如捷徑改過名稱、放在別處，或指向其他資料夾），再執行一次 `scripts\install.ps1` |
+| 重新執行安裝腳本後，捷徑開出終端機視窗 | 安裝腳本依 `.env` 的 `ASR_TRAY` 建立捷徑，`-Tray` 只算那一次；把 `ASR_TRAY` 改成 `on`，再執行一次 `scripts\install.ps1` |
+| 想看服務的輸出 | 看 `console.log`，或把 `ASR_TRAY` 改回 `off`，再執行一次 `scripts\install.ps1`（不加 `-Tray`）改回開視窗的捷徑 |
 
 ## 結果不見了
 

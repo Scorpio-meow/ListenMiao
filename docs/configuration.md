@@ -13,6 +13,8 @@
 
 原生執行時 `.env` 由 uv 讀取：值含空白時要加引號（例如 `"D:/my data"`）；Windows 路徑請用正斜線（`D:/data`），或整個用單引號包起來（`'D:\data'`）。反斜線不加引號時，那一行和它之後的設定都讀不進來。
 
+Windows、macOS、Linux 的設定不完全一樣：`.env.example` 裡行首標著 `#[windows]`、`#[macos]`、`#[linux]` 的行只給那個系統。`uv run --no-sync python -m app.envfile .env.example .env` 只取這台電腦的系統那幾行，並拿掉行首的標記：安裝腳本用它建立 `.env`，安裝與啟動腳本用它補上 `.env` 還沒有的變數。手動建立 `.env` 也用這個指令，不要直接複製 `.env.example`。Docker 版例外，直接複製即可，因為字型由 `compose.yaml` 指定，標著系統的行用不到。
+
 下面依用途分組，最右欄是 `.env.example` 的值。
 
 **服務與網路**
@@ -44,7 +46,7 @@
 
 | 變數 | 說明 | `.env.example` |
 | --- | --- | --- |
-| `ASR_SUBTITLE_FONT` | ASS 匯出與燒錄字幕的字型名稱；含空白時加引號。系統已安裝的字型依名稱就找得到 | `"Microsoft JhengHei"` |
+| `ASR_SUBTITLE_FONT` | ASS 匯出與燒錄字幕的字型名稱；含空白時加引號。系統已安裝的字型依名稱就找得到，見[字幕字型](deployment.md#字幕字型) | Windows：`"Microsoft JhengHei"`；macOS：`"PingFang TC"`；Linux：`"Noto Sans CJK TC"` |
 | `ASR_SUBTITLE_FONTS_DIR` | 燒錄字幕時額外載入字型檔的資料夾，必須存在，相對路徑以專案資料夾為準。只放沒安裝進系統的字型；裡面的檔案每次燒錄都會整個讀進記憶體，不要指向系統的字型資料夾，見[字幕字型](deployment.md#字幕字型) | `fonts` |
 
 **日誌**（見[部署](deployment.md#日誌)）
@@ -64,6 +66,12 @@
 | `ASR_WATCH_PUNCTUATION` | 監看資料夾是否自動加標點：`on` 或 `off` | `on` |
 | `ASR_WATCH_FORMATS` | 監看資料夾寫出的格式，以逗號分隔：`txt`、`srt`、`vtt`、`ass`、`md`、`docx`、`json` | `srt,md,json` |
 | `ASR_WATCH_POLL_SECONDS` | 監看資料夾多久檢查一次（秒） | `10` |
+
+**只有 Windows 會用到**（`.env.example` 標著 `#[windows]`，macOS 與 Linux 的 `.env` 不會有）
+
+| 變數 | 說明 | `.env.example` |
+| --- | --- | --- |
+| `ASR_TRAY` | `on` 時桌面捷徑與 `scripts\start.ps1` 不開終端機視窗，服務的圖示放在系統匣；`off` 開終端機視窗。安裝腳本依它建立桌面捷徑，改了之後再執行一次 `scripts\install.ps1`，見[部署](deployment.md#windows-安裝腳本) | `on` |
 
 **Hugging Face**
 

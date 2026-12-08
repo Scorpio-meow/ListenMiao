@@ -5,6 +5,8 @@ import sys
 from pathlib import Path
 
 _ASSIGNMENT = re.compile(r"^\s*([A-Za-z_][A-Za-z0-9_]*)\s*=")
+_ONLY_ON = re.compile(r"^#\[(windows|macos|linux)\] (.*)$")
+_PLATFORMS = {"win32": "windows", "darwin": "macos", "linux": "linux"}
 
 
 def _name(line: str) -> str | None:
@@ -12,14 +14,29 @@ def _name(line: str) -> str | None:
     return found[1] if found else None
 
 
-def add_missing(example: Path, target: Path) -> list[str]:
+def lines_for(example: Path, platform: str) -> list[str]:
+    lines: list[str] = []
+    for line in example.read_text(encoding="utf-8-sig").splitlines():
+        only = _ONLY_ON.match(line)
+        if only and only[1] != platform:
+            continue
+        line = only[2] if only else line
+        if line or (lines and lines[-1]):
+            lines.append(line)
+    return lines
+
+
+def create(example: Path, target: Path, platform: str) -> None:
+    with target.open("x", encoding="utf-8", newline="") as out:
+        out.write("".join(f"{line}\n" for line in lines_for(example, platform)))
+
+
+def add_missing(example: Path, target: Path, platform: str) -> list[str]:
     with target.open(encoding="utf-8-sig", newline="") as existing:
         current = existing.read()
     present = {name for line in current.splitlines() if (name := _name(line)) is not None}
     missing = [
-        line
-        for line in example.read_text(encoding="utf-8-sig").splitlines()
-        if (name := _name(line)) is not None and name not in present
+        line for line in lines_for(example, platform) if (name := _name(line)) is not None and name not in present
     ]
     if missing:
         newline = "\r\n" if "\r\n" in current else "\n"
@@ -31,7 +48,14 @@ def add_missing(example: Path, target: Path) -> list[str]:
 
 def main() -> None:
     example, target = Path(sys.argv[1]), Path(sys.argv[2])
-    for name in add_missing(example, target):
+    if sys.platform not in _PLATFORMS:
+        sys.exit(f"不支援的系統：{sys.platform}")
+    platform = _PLATFORMS[sys.platform]
+    if not target.exists():
+        create(example, target, platform)
+        print(f"已依 {example} 建立 {target}，可依需要修改")
+        return
+    for name in add_missing(example, target, platform):
         print(f"{target} 缺少 {name}，已依 {example} 的預設值補上")
 
 

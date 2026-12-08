@@ -27,25 +27,27 @@ powershell -ExecutionPolicy Bypass -File scripts\install.ps1
 | --- | --- |
 | `-Device cpu`、`-Device cuda` | 指定 PyTorch 版本 |
 | `-NoShortcut` | 不建立桌面捷徑 |
+| `-Tray` | 這次建立的捷徑不開終端機視窗，即使 `.env` 的 `ASR_TRAY` 是 `off`；下次執行沒加就不算數 |
 
-之後點桌面捷徑或執行 `scripts\start.ps1` 啟動，服務就緒後自動開啟瀏覽器（加 `-NoBrowser` 則不開），關閉視窗即停止服務。啟動失敗或服務異常結束時，視窗會停住並顯示原因，按 Enter 才關閉；常見的原因與處理見[疑難排解](troubleshooting.md#啟動不了)。
-
-**不開終端機視窗**：執行 `scripts\install.ps1 -Tray`，桌面捷徑會改成隱藏視窗啟動，服務的圖示放在工作列右下角的系統匣（Windows 11 可能把它收在「顯示隱藏的圖示」裡，拖到工作列上就會固定顯示）。
+之後點桌面捷徑或執行 `scripts\start.ps1` 啟動，服務就緒後自動開啟瀏覽器（加 `-NoBrowser` 則不開）。預設不開終端機視窗（`.env` 的 `ASR_TRAY=on`），服務的圖示放在工作列右下角的系統匣（Windows 11 可能把它收在「顯示隱藏的圖示」裡，拖到工作列上就會固定顯示）。
 
 - 在圖示上按一下開啟網頁；按右鍵可以開啟日誌資料夾或「結束 ListenMiao」，結束時會走完正常的關閉流程。
 - 服務已經在執行時再點一次捷徑，只會開啟網頁，不會再啟動一份。
 - 啟動失敗或更新出問題時改用訊息視窗提示，並附上服務最後幾行輸出。服務原本印在終端機的內容改寫到 `ASR_DATA_DIR/logs/console.log`（見[日誌](#日誌)）。
 - 服務還在啟動時又點了一次捷徑，第二次會等第一份準備好再開啟網頁，不會再啟動一份。
-- 要改回開視窗的方式，重新執行 `scripts\install.ps1`（不加 `-Tray`）。已經安裝過的電腦更新到這一版後，同樣執行一次 `scripts\install.ps1 -Tray` 才會換成新的捷徑。
-- 直接執行也可以：`powershell -WindowStyle Hidden -File scripts\start.ps1 -Tray`。
+- 從開視窗的捷徑或終端機執行 `scripts\start.ps1` 時，讀到 `ASR_TRAY=on` 會改用隱藏視窗重新啟動自己，所以視窗會先閃一下。桌面的「ListenMiao」捷徑如果是這個資料夾開視窗的版本（例如 0.7.22 與更早的版本建立的），會順便換成不開視窗的版本，下次就不會再閃。
+
+**開著終端機視窗**：把 `.env` 的 `ASR_TRAY` 改成 `off`，再執行一次 `scripts\install.ps1`（不加 `-Tray`）。服務的輸出直接印在視窗裡，關閉視窗即停止服務；啟動失敗或服務異常結束時，視窗會停住並顯示原因，按 Enter 才關閉。常見的原因與處理見[疑難排解](troubleshooting.md#啟動不了)。
 
 不用腳本也可以手動執行，再開啟 <http://127.0.0.1:7860>：
 
 ```powershell
-Copy-Item .env.example .env
 uv sync --frozen
+uv run --no-sync python -m app.envfile .env.example .env
 uv run --env-file .env python -m app
 ```
+
+`.env` 要用第二行建立，不要直接複製 `.env.example`：有些設定依系統而不同，直接複製會少了字幕字型這類設定，服務會拒絕啟動，見[設定](configuration.md#env)。
 
 模型權重的下載快取沿用 Hugging Face 的 `HF_HOME`（通常是 `%USERPROFILE%\.cache\huggingface`）。
 
@@ -59,6 +61,8 @@ bash scripts/start.sh
 ```
 
 偵測到 `nvidia-smi` 時裝 CUDA 版 PyTorch、偵測到 `rocm-smi` 或 `amd-smi` 時裝 ROCm 版，否則裝 CPU 版；可以用 `bash scripts/install.sh cpu`、`cuda` 或 `rocm` 指定。ROCm 需要主機已安裝 AMD 的 ROCm 驅動，且使用者在 `video`、`render` 群組。
+
+安裝腳本建立 `.env` 時，字幕字型設成 `Noto Sans CJK TC`。系統裡沒有這個字型時（Debian、Ubuntu 要裝 `fonts-noto-cjk`），燒錄字幕會改用其他字型，見[字幕字型](#字幕字型)。
 
 ## macOS 安裝腳本
 
@@ -193,7 +197,7 @@ NVIDIA 顯示卡改用 `uv sync --frozen --no-default-groups --group cu130`（AM
 **Docker**：`git pull` 後 `docker compose up -d --build`；用發布的映像檔則是 `docker compose pull`、`docker compose up -d --no-build`。
 
 > [!IMPORTANT]
-> 新版本可能新增 `.env` 變數，見 [CHANGELOG](../CHANGELOG.md)。安裝腳本只在 `.env` 不存在時才建立它；已有 `.env` 時，安裝與啟動腳本會把還沒有的變數依 `.env.example` 補在檔尾並列出來，已經設定的值不會被改。Docker 不經過啟動腳本，缺少新的變數時服務會拒絕啟動並說出缺少哪一個；照 `.env.example` 手動補上，或在主機上執行 `uv run --no-sync python -m app.envfile .env.example .env`。
+> 新版本可能新增 `.env` 變數，見 [CHANGELOG](../CHANGELOG.md)。安裝腳本只在 `.env` 不存在時才建立它；已有 `.env` 時，安裝與啟動腳本會把還沒有的變數依 `.env.example` 補在檔尾並列出來（只取這台電腦的系統用得到的），已經設定的值不會被改。Docker 不經過啟動腳本，缺少新的變數時服務會拒絕啟動並說出缺少哪一個；照 `.env.example` 手動補上，或在主機上執行 `uv run --no-sync python -m app.envfile .env.example .env`。
 
 ## 讓其他電腦連線
 
@@ -306,7 +310,7 @@ ASR_WATCH_SOURCE=/srv/recordings
 
 匯出 ASS 與燒錄字幕用的字型由 `ASR_SUBTITLE_FONT` 與 `ASR_SUBTITLE_FONTS_DIR` 決定（見[設定](configuration.md#env)）。
 
-- `ASR_SUBTITLE_FONT` 是字型名稱，系統已安裝的字型依名稱就找得到。`.env.example` 是 Windows 的微軟正黑體；macOS 的安裝腳本會改成內建的蘋方（`"PingFang TC"`）；Linux 原生執行時請改成系統裡有的中文字型，例如 `"Noto Sans CJK TC"`。
+- `ASR_SUBTITLE_FONT` 是字型名稱，系統已安裝的字型依名稱就找得到。`.env.example` 依系統給不同的字型：Windows 是微軟正黑體（`"Microsoft JhengHei"`），macOS 是內建的蘋方（`"PingFang TC"`），Linux 是 `"Noto Sans CJK TC"`。Linux 的系統裡沒有這個字型時，請先安裝它（Debian、Ubuntu 是 `fonts-noto-cjk`），或改成系統裡有的中文字型。0.7.22 與更早的版本在 Linux 建立的 `.env` 是微軟正黑體，不會被改動，要自己改。
 - `ASR_SUBTITLE_FONTS_DIR` 預設是專案裡的 `fonts` 資料夾，只放沒安裝進系統的字型檔。想用某個字型又不想安裝，把字型檔放進來，再把 `ASR_SUBTITLE_FONT` 改成它的名稱。Linux 上燒錄出來的字型不對時，也可以這樣做。
 - 字型資料夾裡的檔案每次燒錄都會整個讀進記憶體，不要指向系統的字型資料夾。在一台 Windows 電腦上實測，指向 `C:/Windows/Fonts`（約 470 MB）時，每次燒錄要多等 3–8 秒才開始，記憶體多用約 475 MB，畫出來的字幕完全一樣。
 - Docker 映像檔內建 Noto Sans CJK，`compose.yaml` 會自動改用它。

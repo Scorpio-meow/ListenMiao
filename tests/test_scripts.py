@@ -1,8 +1,10 @@
+import json
 import os
 import re
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -35,7 +37,7 @@ def run_bash(script: Path, home: Path, path: str) -> subprocess.CompletedProcess
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="需要 /bin/bash")
-def test_mac_install_sets_the_built_in_font_and_a_desktop_shortcut_that_starts_the_service(tmp_path):
+def test_mac_install_creates_the_env_and_a_desktop_shortcut_that_starts_the_service(tmp_path):
     root = tmp_path / "聽喵 ListenMiao"
     for name in ("install.sh", "start.sh"):
         (root / "scripts").mkdir(parents=True, exist_ok=True)
@@ -53,6 +55,7 @@ def test_mac_install_sets_the_built_in_font_and_a_desktop_shortcut_that_starts_t
         f'echo "uv $*" >> "{calls}"\n'
         'case "$*" in\n'
         "  *service_url*) echo http://127.0.0.1:7999 ;;\n"
+        "  *app.envfile*) touch .env ;;\n"
         '  *"-m app --updatable"*) sleep 2 ;;\n'
         "esac"
     )
@@ -60,10 +63,8 @@ def test_mac_install_sets_the_built_in_font_and_a_desktop_shortcut_that_starts_t
 
     installed = run_bash(root / "scripts" / "install.sh", home, f"{tmp_path / 'installed'}:{tools}:/usr/bin:/bin")
     assert installed.returncode == 0, installed.stderr
-    example = (ROOT / ".env.example").read_text(encoding="utf-8").splitlines()
-    font = 'ASR_SUBTITLE_FONT="PingFang TC"'
-    expected = [font if line.startswith("ASR_SUBTITLE_FONT=") else line for line in example]
-    assert (root / ".env").read_text(encoding="utf-8").splitlines() == expected
+    assert "uv run --no-sync python -m app.envfile .env.example .env" in calls.read_text(encoding="utf-8")
+    assert (root / ".env").exists()
     shortcut = home / "Desktop" / "ListenMiao.command"
     assert os.access(shortcut, os.X_OK)
 
@@ -90,6 +91,8 @@ def test_start_ps1_asks_uv_for_the_data_folder_instead_of_parsing_env_itself(tmp
         "command = ' '.join(sys.argv[1:])\n"
         "if 'ASR_DATA_DIR' in command:\n"
         f"    print(json.dumps({str(data)!r}))\n"
+        "elif 'ASR_TRAY' in command:\n"
+        "    print('off')\n"
         "elif 'service_url' in command:\n"
         "    print('http://127.0.0.1:9')\n"
         "elif '--updatable' in command:\n"
@@ -119,6 +122,191 @@ def test_start_ps1_asks_uv_for_the_data_folder_instead_of_parsing_env_itself(tmp
     assert str(data / "logs") in started.stdout.replace("\n", "")
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="需要 Windows PowerShell")
+def test_start_ps1_relaunches_itself_hidden_in_tray_mode_when_the_env_turns_tray_on(tmp_path):
+    project = tmp_path / "聽喵 project"
+    (project / "scripts").mkdir(parents=True)
+    shutil.copy(ROOT / "scripts" / "start.ps1", project / "scripts" / "start.ps1")
+    (project / ".env").write_text("", encoding="utf-8")
+    calls = tmp_path / "calls.log"
+    stub = tmp_path / "bin" / "uv.py"
+    stub.parent.mkdir()
+    stub.write_text(
+        "import json\n"
+        "import sys\n"
+        "from pathlib import Path\n"
+        "command = ' '.join(sys.argv[1:])\n"
+        f"with Path({str(calls)!r}).open('a', encoding='utf-8') as log:\n"
+        "    print(command, file=log)\n"
+        "if 'ASR_DATA_DIR' in command:\n"
+        f"    print(json.dumps({str(tmp_path / 'data')!r}))\n"
+        "elif 'ASR_TRAY' in command:\n"
+        "    print('on')\n"
+        "elif 'service_url' in command:\n"
+        "    print('http://127.0.0.1:9')\n"
+        "elif '--updatable' in command and '--tray' not in command:\n"
+        "    sys.exit(3)\n",
+        encoding="utf-8",
+    )
+    (stub.parent / "uv.cmd").write_text(f'@"{sys.executable}" "{stub}" %*\n', encoding="oem")
+    started = subprocess.run(
+        [
+            "powershell",
+            "-NoProfile",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-File",
+            str(project / "scripts" / "start.ps1"),
+            "-NoBrowser",
+        ],
+        env={**os.environ, "PATH": f"{stub.parent}{os.pathsep}{os.environ['PATH']}"},
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        encoding="oem",
+        errors="replace",
+        timeout=120,
+        check=False,
+    )
+    assert started.returncode == 0, started.stdout + started.stderr
+    deadline = time.monotonic() + 90
+    while "--tray" not in (calls.read_text(encoding="utf-8") if calls.exists() else ""):
+        assert time.monotonic() < deadline, calls.read_text(encoding="utf-8") if calls.exists() else "沒有呼叫 uv"
+        time.sleep(0.5)
+    log = calls.read_text(encoding="utf-8")
+    assert "run --no-sync --env-file .env python -m app --updatable --tray" in log
+    assert log.count("--updatable") == 1
+
+
+SHORTCUT_SWAP = r"""param([string]$Install, [string]$Start, [string]$Project, [string]$Other, [string]$Work)
+$ErrorActionPreference = "Stop"
+
+function Read-Ast([string]$path) {
+    $errors = $null
+    $ast = [System.Management.Automation.Language.Parser]::ParseFile($path, [ref]$null, [ref]$errors)
+    if ($errors) { throw "cannot parse $path" }
+    $ast
+}
+
+function Find-Node($ast, [scriptblock]$match) {
+    $node = $ast.Find($match, $true)
+    if (-not $node) { throw "no match in $($ast.Extent.File)" }
+    $node
+}
+
+$installAst = Read-Ast $Install
+$startLine = Find-Node $installAst {
+    param($n) $n -is [System.Management.Automation.Language.AssignmentStatementAst] -and $n.Left.Extent.Text -eq '$start'
+}
+$choice = Find-Node $installAst {
+    param($n) $n -is [System.Management.Automation.Language.IfStatementAst] -and
+        $n.Clauses[0].Item1.Extent.Text -eq '$useTray' -and $n.Extent.Text.Contains('$shortcut.Arguments')
+}
+$startAst = Read-Ast $Start
+$fileLine = Find-Node $startAst {
+    param($n) $n -is [System.Management.Automation.Language.AssignmentStatementAst] -and $n.Left.Extent.Text -eq '$file'
+}
+$swap = Find-Node $startAst {
+    param($n) $n -is [System.Management.Automation.Language.IfStatementAst] -and
+        $n.Clauses[0].Item1.Extent.Text -eq 'Test-Path -LiteralPath $link'
+}
+$desktopLine = Find-Node $installAst {
+    param($n) $n -is [System.Management.Automation.Language.AssignmentStatementAst] -and $n.Left.Extent.Text -eq '$desktop'
+}
+$create = Find-Node $installAst {
+    param($n) $n -is [System.Management.Automation.Language.InvokeMemberExpressionAst] -and
+        $n.Member.Extent.Text -eq 'CreateShortcut'
+}
+$linkLine = Find-Node $startAst {
+    param($n) $n -is [System.Management.Automation.Language.AssignmentStatementAst] -and $n.Left.Extent.Text -eq '$link'
+}
+$folder = '[Environment]::GetFolderPath("Desktop")'
+$desktop = & ([scriptblock]::Create($desktopLine.Right.Extent.Text.Replace($folder, '$Work')))
+
+function Get-InstallShortcut([string]$scriptsDir, [bool]$useTray) {
+    . ([scriptblock]::Create($startLine.Extent.Text.Replace('$PSScriptRoot', '$scriptsDir')))
+    $shortcut = [pscustomobject]@{ Arguments = $null; WindowStyle = $null }
+    . ([scriptblock]::Create($choice.Extent.Text))
+    $shortcut
+}
+
+function Invoke-Swap([string]$link, [string]$startPath) {
+    . ([scriptblock]::Create($fileLine.Extent.Text.Replace('$PSCommandPath', '$startPath')))
+    . ([scriptblock]::Create($swap.Extent.Text))
+}
+
+$shell = New-Object -ComObject WScript.Shell
+
+function New-Link([string]$path, $format) {
+    $link = $shell.CreateShortcut($path)
+    $link.TargetPath = (Get-Command powershell.exe).Source
+    $link.Arguments = $format.Arguments
+    $link.WindowStyle = $format.WindowStyle
+    $link.Save()
+}
+
+function Read-Link([string]$path) {
+    $link = $shell.CreateShortcut($path)
+    [pscustomobject]@{ Arguments = $link.Arguments; WindowStyle = $link.WindowStyle }
+}
+
+$here = Join-Path $Project "scripts"
+$there = Join-Path $Other "scripts"
+$thisLink = Join-Path $Work "this.lnk"
+$otherLink = Join-Path $Work "other.lnk"
+New-Link $thisLink (Get-InstallShortcut $here $false)
+New-Link $otherLink (Get-InstallShortcut $there $false)
+Invoke-Swap $thisLink (Join-Path $here "start.ps1")
+Invoke-Swap $otherLink (Join-Path $here "start.ps1")
+[ordered]@{
+    tray = Get-InstallShortcut $here $true
+    window = Get-InstallShortcut $here $false
+    otherWindow = Get-InstallShortcut $there $false
+    this = Read-Link $thisLink
+    other = Read-Link $otherLink
+    installLink = & ([scriptblock]::Create($create.Arguments[0].Extent.Text))
+    startLink = & ([scriptblock]::Create($linkLine.Right.Extent.Text.Replace($folder, '$Work')))
+} | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $Work "result.json") -Encoding UTF8
+"""
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="需要 Windows PowerShell")
+def test_start_ps1_swaps_the_window_shortcut_install_ps1_made_for_this_folder_to_the_tray_one(tmp_path):
+    harness = tmp_path / "swap.ps1"
+    harness.write_text(SHORTCUT_SWAP, encoding="ascii")
+    swapped = subprocess.run(
+        [
+            "powershell",
+            "-NoProfile",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-File",
+            str(harness),
+            "-Install",
+            str(ROOT / "scripts" / "install.ps1"),
+            "-Start",
+            str(ROOT / "scripts" / "start.ps1"),
+            "-Project",
+            str(tmp_path / "聽喵 [v2]"),
+            "-Other",
+            str(tmp_path / "other"),
+            "-Work",
+            str(tmp_path),
+        ],
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        encoding="oem",
+        errors="replace",
+        timeout=60,
+        check=False,
+    )
+    assert swapped.returncode == 0, swapped.stdout + swapped.stderr
+    result = json.loads((tmp_path / "result.json").read_text(encoding="utf-8-sig"))
+    assert result["tray"] != result["window"]
+    assert result["this"] == result["tray"]
+    assert result["other"] == result["otherWindow"]
+    assert result["installLink"] == result["startLink"]
+
+
 UPDATING_UV = """import json
 import sys
 from pathlib import Path
@@ -131,6 +319,8 @@ if command.startswith("sync"):
     pass
 elif "ASR_DATA_DIR" in command:
     print(json.dumps(DATA_FOLDER))
+elif "ASR_TRAY" in command:
+    print("off")
 elif "service_url" in command:
     print("http://127.0.0.1:9")
 elif command.endswith(" group"):

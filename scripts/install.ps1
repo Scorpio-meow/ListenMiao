@@ -34,23 +34,23 @@ if ($LASTEXITCODE -ne 0) {
     throw "安裝套件失敗"
 }
 
-if (-not (Test-Path .env)) {
-    Copy-Item .env.example .env
-    Write-Host "已建立 .env，可依需要修改"
-} else {
-    uv run --no-sync python -m app.envfile .env.example .env
-    if ($LASTEXITCODE -ne 0) {
-        throw "無法檢查 .env 是否缺少設定"
-    }
+uv run --no-sync python -m app.envfile .env.example .env
+if ($LASTEXITCODE -ne 0) {
+    throw "無法建立 .env，或檢查它是否缺少設定"
 }
 
 if (-not $NoShortcut) {
+    $mode = uv run --no-sync --env-file .env python -c "import os; print(os.environ['ASR_TRAY'])"
+    if ($LASTEXITCODE -ne 0 -or $mode -notin @("on", "off")) {
+        throw ".env 缺少 ASR_TRAY，或值不是 on、off"
+    }
+    $useTray = $Tray.IsPresent -or $mode -eq "on"
     $desktop = [Environment]::GetFolderPath("Desktop")
     $shell = New-Object -ComObject WScript.Shell
     $shortcut = $shell.CreateShortcut((Join-Path $desktop "ListenMiao.lnk"))
     $shortcut.TargetPath = (Get-Command powershell.exe).Source
     $start = "-File `"$(Join-Path $PSScriptRoot 'start.ps1')`""
-    if ($Tray) {
+    if ($useTray) {
         $shortcut.Arguments = "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden $start -Tray"
         $shortcut.WindowStyle = 7
     } else {
@@ -60,7 +60,7 @@ if (-not $NoShortcut) {
     $shortcut.WorkingDirectory = $root
     $shortcut.IconLocation = "$(Join-Path $PSScriptRoot 'listenmiao.ico'),0"
     $shortcut.Save()
-    if ($Tray) {
+    if ($useTray) {
         Write-Host "已在桌面建立捷徑「ListenMiao」：不開視窗，服務的圖示在工作列右下角的系統匣"
     } else {
         Write-Host "已在桌面建立捷徑「ListenMiao」"
