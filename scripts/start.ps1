@@ -53,10 +53,10 @@ if ($mode -eq "on" -and -not $Tray) {
     try {
         $link = Join-Path ([Environment]::GetFolderPath("Desktop")) "ListenMiao.lnk"
         if (Test-Path -LiteralPath $link) {
-            $shortcut = (New-Object -ComObject WScript.Shell).CreateShortcut($link)
+            $shortcut = (New-Object -ComObject Shell.Application).Namespace([IO.Path]::GetDirectoryName($link)).ParseName([IO.Path]::GetFileName($link)).GetLink
             if ($shortcut.Arguments -eq "-NoProfile -ExecutionPolicy Bypass $file") {
                 $shortcut.Arguments = "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden $file -Tray"
-                $shortcut.WindowStyle = 7
+                $shortcut.ShowCommand = 7
                 $shortcut.Save()
             }
         }

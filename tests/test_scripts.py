@@ -212,10 +212,14 @@ $swap = Find-Node $startAst {
 $desktopLine = Find-Node $installAst {
     param($n) $n -is [System.Management.Automation.Language.AssignmentStatementAst] -and $n.Left.Extent.Text -eq '$desktop'
 }
-$create = Find-Node $installAst {
-    param($n) $n -is [System.Management.Automation.Language.InvokeMemberExpressionAst] -and
-        $n.Member.Extent.Text -eq 'CreateShortcut'
+$installLinkLine = Find-Node $installAst {
+    param($n) $n -is [System.Management.Automation.Language.AssignmentStatementAst] -and $n.Left.Extent.Text -eq '$link'
 }
+$saveCall = Find-Node $installAst {
+    param($n) $n -is [System.Management.Automation.Language.InvokeMemberExpressionAst] -and $n.Extent.Text -eq '$shortcut.Save()'
+}
+$createCode = $installAst.Extent.Text.Substring(
+    $installLinkLine.Extent.StartOffset, $saveCall.Extent.EndOffset - $installLinkLine.Extent.StartOffset)
 $linkLine = Find-Node $startAst {
     param($n) $n -is [System.Management.Automation.Language.AssignmentStatementAst] -and $n.Left.Extent.Text -eq '$link'
 }
@@ -224,9 +228,17 @@ $desktop = & ([scriptblock]::Create($desktopLine.Right.Extent.Text.Replace($fold
 
 function Get-InstallShortcut([string]$scriptsDir, [bool]$useTray) {
     . ([scriptblock]::Create($startLine.Extent.Text.Replace('$PSScriptRoot', '$scriptsDir')))
-    $shortcut = [pscustomobject]@{ Arguments = $null; WindowStyle = $null }
+    $shortcut = [pscustomobject]@{ Arguments = $null; ShowCommand = $null }
     . ([scriptblock]::Create($choice.Extent.Text))
     $shortcut
+}
+
+function Invoke-Install([string]$desktop, [string]$root) {
+    $scriptsDir = Join-Path $root "scripts"
+    $useTray = $false
+    $null = [IO.Directory]::CreateDirectory($desktop)
+    $null = . ([scriptblock]::Create($createCode.Replace('$PSScriptRoot', '$scriptsDir')))
+    $link
 }
 
 function Invoke-Swap([string]$link, [string]$startPath) {
@@ -234,27 +246,16 @@ function Invoke-Swap([string]$link, [string]$startPath) {
     . ([scriptblock]::Create($swap.Extent.Text))
 }
 
-$shell = New-Object -ComObject WScript.Shell
-
-function New-Link([string]$path, $format) {
-    $link = $shell.CreateShortcut($path)
-    $link.TargetPath = (Get-Command powershell.exe).Source
-    $link.Arguments = $format.Arguments
-    $link.WindowStyle = $format.WindowStyle
-    $link.Save()
-}
-
 function Read-Link([string]$path) {
-    $link = $shell.CreateShortcut($path)
-    [pscustomobject]@{ Arguments = $link.Arguments; WindowStyle = $link.WindowStyle }
+    $folder = (New-Object -ComObject Shell.Application).Namespace([IO.Path]::GetDirectoryName($path))
+    $link = $folder.ParseName([IO.Path]::GetFileName($path)).GetLink
+    [pscustomobject]@{ Arguments = $link.Arguments; ShowCommand = $link.ShowCommand }
 }
 
 $here = Join-Path $Project "scripts"
 $there = Join-Path $Other "scripts"
-$thisLink = Join-Path $Work "this.lnk"
-$otherLink = Join-Path $Work "other.lnk"
-New-Link $thisLink (Get-InstallShortcut $here $false)
-New-Link $otherLink (Get-InstallShortcut $there $false)
+$thisLink = Invoke-Install (Join-Path $Project "Desktop") $Project
+$otherLink = Invoke-Install (Join-Path $Other "Desktop") $Other
 Invoke-Swap $thisLink (Join-Path $here "start.ps1")
 Invoke-Swap $otherLink (Join-Path $here "start.ps1")
 [ordered]@{
@@ -263,7 +264,7 @@ Invoke-Swap $otherLink (Join-Path $here "start.ps1")
     otherWindow = Get-InstallShortcut $there $false
     this = Read-Link $thisLink
     other = Read-Link $otherLink
-    installLink = & ([scriptblock]::Create($create.Arguments[0].Extent.Text))
+    installLink = & ([scriptblock]::Create($installLinkLine.Right.Extent.Text))
     startLink = & ([scriptblock]::Create($linkLine.Right.Extent.Text.Replace($folder, '$Work')))
 } | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $Work "result.json") -Encoding UTF8
 """
@@ -286,7 +287,7 @@ def test_start_ps1_swaps_the_window_shortcut_install_ps1_made_for_this_folder_to
             "-Start",
             str(ROOT / "scripts" / "start.ps1"),
             "-Project",
-            str(tmp_path / "聽喵 [v2]"),
+            str(tmp_path / "聽喵 한글 [v2]"),
             "-Other",
             str(tmp_path / "other"),
             "-Work",

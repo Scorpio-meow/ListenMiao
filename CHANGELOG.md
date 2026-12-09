@@ -4,7 +4,7 @@
 
 ## [Unreleased]
 
-## [0.7.23] - 2026-12-07
+## [0.7.23] - 2026-12-09
 
 ### Changed
 
@@ -12,6 +12,10 @@
 - 已經安裝的 Windows 電腦更新後，`.env` 會補上 `ASR_TRAY=on`，下次從原本開視窗的捷徑啟動時，視窗閃一下就改成系統匣，桌面的「ListenMiao」捷徑也會順便換成不開視窗的版本，之後就不會再閃。想維持開視窗，把 `ASR_TRAY` 改成 `off` 再執行一次 `scripts\install.ps1`。
 - `.env.example` 依系統分開設定：行首標著 `#[windows]`、`#[macos]`、`#[linux]` 的行只寫進那個系統的 `.env`。字幕字型 Windows 是微軟正黑體、macOS 是蘋方、Linux 改成 `Noto Sans CJK TC`；`ASR_TRAY` 只有 Windows 會拿到。已經存在的 `.env` 不會被改，Linux 上原本的微軟正黑體要自己改。
 - `.env` 改由 `uv run --no-sync python -m app.envfile .env.example .env` 建立，安裝腳本也是。手動建立時請用這個指令，不要直接複製 `.env.example`，否則會少了字幕字型這類依系統而不同的設定；Docker 照舊直接複製。
+
+### Fixed
+
+- Windows 上 ListenMiao 資料夾的路徑含有「非 Unicode 程式的語言」不支援的字（例如英文版 Windows 用中文資料夾名稱，或 Big5 沒有的罕用字）時，桌面捷徑裡的這些字會變成 `??`，捷徑點了打不開；桌面資料夾本身含這類字時，連捷徑都建不起來。安裝與啟動腳本改用不受這個設定影響的方式讀寫捷徑，已經壞掉的捷徑重新執行一次 `scripts\install.ps1` 就會修好。
 
 ## [0.7.22] - 2026-12-05
 

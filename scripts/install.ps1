@@ -46,19 +46,20 @@ if (-not $NoShortcut) {
     }
     $useTray = $Tray.IsPresent -or $mode -eq "on"
     $desktop = [Environment]::GetFolderPath("Desktop")
-    $shell = New-Object -ComObject WScript.Shell
-    $shortcut = $shell.CreateShortcut((Join-Path $desktop "ListenMiao.lnk"))
-    $shortcut.TargetPath = (Get-Command powershell.exe).Source
+    $link = Join-Path $desktop "ListenMiao.lnk"
+    [IO.File]::Create($link).Close()
+    $shortcut = (New-Object -ComObject Shell.Application).Namespace($desktop).ParseName([IO.Path]::GetFileName($link)).GetLink
+    $shortcut.Path = (Get-Command powershell.exe).Source
     $start = "-File `"$(Join-Path $PSScriptRoot 'start.ps1')`""
     if ($useTray) {
         $shortcut.Arguments = "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden $start -Tray"
-        $shortcut.WindowStyle = 7
+        $shortcut.ShowCommand = 7
     } else {
         $shortcut.Arguments = "-NoProfile -ExecutionPolicy Bypass $start"
-        $shortcut.WindowStyle = 1
+        $shortcut.ShowCommand = 1
     }
     $shortcut.WorkingDirectory = $root
-    $shortcut.IconLocation = "$(Join-Path $PSScriptRoot 'listenmiao.ico'),0"
+    $shortcut.SetIconLocation((Join-Path $PSScriptRoot "listenmiao.ico"), 0)
     $shortcut.Save()
     if ($useTray) {
         Write-Host "已在桌面建立捷徑「ListenMiao」：不開視窗，服務的圖示在工作列右下角的系統匣"
