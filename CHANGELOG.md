@@ -4,6 +4,17 @@
 
 ## [Unreleased]
 
+## [0.7.25] - 2026-12-13
+
+### Added
+
+- 推論行程閒置一段時間後自動結束，把模型佔用的記憶體（包括內顯與顯示卡的記憶體）還給系統，下一個辨識工作送來時再啟動，只載入那個工作要用的模型。多久算閒置由新的 `ASR_MODEL_IDLE_SECONDS` 決定（秒數，至少 60；`off` 表示一直留著），`.env.example` 是 1800。自動調校、下載或轉換模型時不會結束。結束期間網頁上的本機模型顯示「待載入」。在一台 Core Ultra 7 155U 上，Breeze ASR 25 和 26 都載入時，結束後釋出 4.2 GB 內顯記憶體。代價是閒置後的第一個工作要多等一次啟動和載入模型，同一台電腦的內顯上約 4–9 秒，閒置 30 分鐘後實測 7.4 秒；在意這幾秒的，例如當成伺服器給多人使用，改成 `off`。
+- **升級注意**：原生安裝更新後，啟動腳本會在 `.env` 補上 `ASR_MODEL_IDLE_SECONDS=1800`，所以閒置 30 分鐘後就會開始結束推論行程。Docker 版的 `.env` 不會自動補上，要自己加一行 `ASR_MODEL_IDLE_SECONDS=1800`（或 `off`），否則服務會拒絕啟動。
+
+### Changed
+
+- 啟動時只預先載入預設模型（`models.json` 的 `default_model`），其他本機模型第一次用到時才載入。以前記憶體夠的電腦會把所有本機模型都載入並一直留著，例如一台 32 GB 記憶體的 Core Ultra 7 155U 會同時常駐 Breeze ASR 25 和 26，第二個模型多佔約 2.8 GB；現在只用預設模型就不會多佔這份記憶體。代價是第一次用其他模型的工作要多等一次載入，同一台電腦用內顯讀編譯快取約 4–9 秒。取消工作或重新調校後重新啟動推論子行程時，也只重新載入預設模型。預設模型是外部服務或準備失敗時，啟動時不載入任何本機模型，以前會改載入其他本機模型。
+
 ## [0.7.24] - 2026-12-12
 
 ### Changed
@@ -577,7 +588,8 @@
 - 在不能錄音的網址按「錄音」，狀態列說明原因與瀏覽器的設定方式。
 - 所有回應加上 `Cache-Control: no-cache`，更新版本後瀏覽器不會繼續使用舊的前端程式。
 
-[Unreleased]: https://github.com/Scorpio-meow/ListenMiao/compare/v0.7.24...HEAD
+[Unreleased]: https://github.com/Scorpio-meow/ListenMiao/compare/v0.7.25...HEAD
+[0.7.25]: https://github.com/Scorpio-meow/ListenMiao/compare/v0.7.24...v0.7.25
 [0.7.24]: https://github.com/Scorpio-meow/ListenMiao/compare/v0.7.23...v0.7.24
 [0.7.23]: https://github.com/Scorpio-meow/ListenMiao/compare/v0.7.22...v0.7.23
 [0.7.22]: https://github.com/Scorpio-meow/ListenMiao/compare/v0.7.21...v0.7.22

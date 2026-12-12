@@ -43,7 +43,7 @@ If `listenmiao` MCP tools are connected (`list_models`, `transcribe`, `job_statu
 Run `<asr> status` first. It prints the service URL, its version and release date (installed CLIs older than 0.7.2 leave this line out), hardware profile, each model's state and measured speed (`每秒音訊約 0.50 秒` = seconds of processing per second of audio), whether speaker diarization (`分辨說話者`) and punctuation (`自動標點`) are available, and the upload limits.
 
 - **Connection refused (`連不上`)**: the service is not running. Start it as described in `references/setup.md`; it is ready about 15 s after start. The very first start downloads ~9 GB and auto-tunes the hardware for roughly 7–35 minutes; tell the user, then check `status` every minute or two.
-- **Model state** `waiting`, `downloading`, `converting`, `loading`: jobs are accepted and wait in the queue until the model is ready. `failed`: show the error and stop.
+- **Model state** `waiting`, `downloading`, `converting`, `loading`: jobs are accepted and wait in the queue until the model is ready. `prepared`: ready on disk but not loaded, for example after the service freed its memory when idle longer than `ASR_MODEL_IDLE_SECONDS`; submit as usual, the job loads it first (about 4–9 s on an Intel iGPU). `failed`: show the error and stop.
 - **401** (`需要存取權杖`): the service has an access token. The installed CLI picks it up from `.env`. The bundled script reads `ASR_ACCESS_TOKEN` from the environment; with uv you can run `uv run --no-project --env-file <install-dir>/.env python scripts/listenmiao.py …`. Never print, echo or paste the token.
 - **400** about an unaccepted host name: the URL's host is not in the service's `ASR_ALLOWED_HOSTS`. Use `127.0.0.1` or `localhost` on the same machine, or ask the user to add the name.
 

@@ -25,6 +25,7 @@ ENV = {
     "ASR_LOG_LEVEL": "INFO",
     "ASR_LOG_FILE_MB": "5",
     "ASR_LOG_FILE_COUNT": "5",
+    "ASR_MODEL_IDLE_SECONDS": "1800",
     "ASR_WATCH_DIR": "off",
     "ASR_WATCH_MODEL": "MediaTek-Research/Breeze-ASR-25",
     "ASR_WATCH_SPEAKERS": "auto",
@@ -60,6 +61,12 @@ def test_settings_load_from_environment(env):
     assert settings.voices_dir == Path("data") / "voices"
     assert settings.subtitle_font == "Microsoft JhengHei"
     assert settings.watch is None
+    assert settings.model_idle_seconds == 1800
+
+
+def test_model_idle_can_be_turned_off(env):
+    env.setenv("ASR_MODEL_IDLE_SECONDS", "off")
+    assert load_settings().model_idle_seconds is None
 
 
 def test_relative_fonts_dir_becomes_absolute_so_ffmpeg_finds_it_from_its_work_folder(env, tmp_path):
@@ -105,7 +112,14 @@ def test_missing_setting_is_rejected(env):
 
 
 @pytest.mark.parametrize(
-    ("name", "value"), [("ASR_PORT", "abc"), ("ASR_JOB_TTL_SECONDS", "59"), ("ASR_MAX_QUEUE", "0")]
+    ("name", "value"),
+    [
+        ("ASR_PORT", "abc"),
+        ("ASR_JOB_TTL_SECONDS", "59"),
+        ("ASR_MAX_QUEUE", "0"),
+        ("ASR_MODEL_IDLE_SECONDS", "59"),
+        ("ASR_MODEL_IDLE_SECONDS", "never"),
+    ],
 )
 def test_invalid_numbers_are_rejected(env, name, value):
     env.setenv(name, value)

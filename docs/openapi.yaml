@@ -3,7 +3,7 @@ $self: https://raw.githubusercontent.com/Scorpio-meow/ListenMiao/main/docs/opena
 info:
   title: ListenMiao
   summary: 本機語音辨識服務的 HTTP API：上傳錄音、取得逐字稿、編輯字幕、匯出檔案與燒錄字幕。
-  version: 0.7.24
+  version: 0.7.25
   license:
     name: MIT
     identifier: MIT
@@ -2267,7 +2267,7 @@ components:
         | `waiting` | 推論子行程還沒啟動，或正在等硬體調校 |
         | `downloading` | 從 Hugging Face 下載權重 |
         | `converting` | 轉成 OpenVINO 格式或壓縮權重 |
-        | `prepared` | 權重已就緒，還沒載入記憶體（或為了騰出記憶體被卸載） |
+        | `prepared` | 權重已就緒，還沒載入記憶體（或為了騰出記憶體被卸載，或推論子行程閒置超過 `ASR_MODEL_IDLE_SECONDS` 而結束） |
         | `loading` | 載入記憶體中 |
         | `ready` | 已載入，可以立即辨識 |
         | `failed` | 準備失敗，原因在 `error` |
@@ -2382,7 +2382,7 @@ components:
         max_loaded_models:
           type: integer
           minimum: 1
-          description: 同時常駐記憶體的模型數
+          description: 最多同時常駐記憶體的模型數；啟動時只預先載入預設模型，其他模型第一次用到才載入
 
     TuningRecord:
       type: object
@@ -2562,7 +2562,7 @@ components:
           properties:
             inference_bytes:
               type: [integer, "null"]
-              description: 推論子行程使用的記憶體；子行程還沒啟動或正在重新啟動時是 `null`
+              description: 推論子行程使用的記憶體；子行程還沒啟動、正在重新啟動或閒置時已結束時是 `null`
             available_bytes:
               type: integer
               description: 系統還能使用的記憶體

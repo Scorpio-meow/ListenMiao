@@ -159,6 +159,7 @@ bunx skills add Scorpio-meow/ListenMiao --skill listenmiao -g
 | `ASR_SUBTITLE_FONT`、`ASR_SUBTITLE_FONTS_DIR` | ASS 匯出與燒錄字幕的[字型](docs/deployment.md#字幕字型) | Windows `"Microsoft JhengHei"`、macOS `"PingFang TC"`、Linux `"Noto Sans CJK TC"`；`fonts` |
 | `ASR_MAX_UPLOAD_MB`、`ASR_MAX_AUDIO_SECONDS` | 單檔大小與音訊長度上限 | `2048`、`10800`（2 GB、3 小時） |
 | `ASR_JOB_TTL_SECONDS` | 辨識結果保留多久，從最後一次修改起算 | `86400`（1 天） |
+| `ASR_MODEL_IDLE_SECONDS` | 閒置多久後釋出模型佔用的記憶體，下一個工作送來時再載入；一直留著填 `off` | `1800`（30 分鐘） |
 | `ASR_WATCH_DIR` | [監看資料夾](docs/deployment.md#監看資料夾)；不監看填 `off` | `off` |
 
 ## 文件

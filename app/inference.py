@@ -45,10 +45,18 @@ _STOP_TIMEOUT_SECONDS = 10
 _CRASH_LOG = "inference-crash.log"
 _NATIVE_LOG = "inference-native.log"
 _PACKAGES = ("openvino", "openvino-genai", "optimum-intel", "transformers", "torch")
+_IDLE_HARDWARE_STATES = frozenset({"ready", "not_needed"})
+_SETTLED_MODEL_STATES = frozenset({"prepared", "ready", "failed"})
 
 
 class InferenceError(RuntimeError):
     pass
+
+
+def _parked_status(model: dict) -> dict:
+    if model["backend"] == "local" and model["state"] == "ready":
+        return {**model, "state": "prepared"}
+    return model
 
 
 def _watch_parent() -> None:
@@ -147,7 +155,7 @@ def _hardware_config(settings: Settings, catalog: Catalog, events: Queue):
     return profile, None
 
 
-def _worker_main(settings: Settings, requests: Queue, events: Queue) -> None:
+def _worker_main(settings: Settings, requests: Queue, events: Queue, preload: bool) -> None:
     configure_torch_allocator()
     setup_logging("推論")
     set_level(settings.log_level)
@@ -162,13 +170,13 @@ def _worker_main(settings: Settings, requests: Queue, events: Queue) -> None:
     log.info("%s", versions(_PACKAGES))
     threading.Thread(target=_watch_parent, name="parent-watch", daemon=True).start()
     try:
-        _serve(settings, requests, events)
+        _serve(settings, requests, events, preload)
     except Exception:
         log.exception("推論行程因未處理的例外而結束")
         raise
 
 
-def _serve(settings: Settings, requests: Queue, events: Queue) -> None:
+def _serve(settings: Settings, requests: Queue, events: Queue, preload: bool) -> None:
     from .catalog import load_catalog
     from .engine import ModelManager
     from .hardware import tuned_speed
@@ -186,7 +194,7 @@ def _serve(settings: Settings, requests: Queue, events: Queue) -> None:
         measured=tuned_speed(profile) if profile is not None else {},
     )
     events.put(("models", manager.snapshot()))
-    manager.start()
+    manager.start(preload)
     while (request := requests.get()) is not None:
         _answer(request, events, manager, catalog, profile)
 
@@ -251,6 +259,8 @@ class InferenceClient:
         self._pending: dict[str, _Pending] = {}
         self._stopping = threading.Event()
         self._restarting = threading.Event()
+        self._parked = False
+        self._active_at = time.monotonic()
         self._process: BaseProcess | None = None
         self._requests: Queue | None = None
         self._events: Queue | None = None
@@ -259,7 +269,7 @@ class InferenceClient:
         return [model_status(spec, "waiting", None, None) for spec in self._catalog.models]
 
     def start(self) -> None:
-        self._spawn()
+        self._spawn(preload=True)
         threading.Thread(target=self._listen, name="inference-events", daemon=True).start()
 
     def stop(self) -> None:
@@ -311,7 +321,7 @@ class InferenceClient:
                     with self._lock:
                         self._models = self._initial_status()
                         self._hardware = hardware
-                    self._spawn()
+                    self._spawn(preload=True)
             finally:
                 self._restarting.clear()
 
@@ -320,36 +330,87 @@ class InferenceClient:
             with self._lock:
                 if job_id not in self._pending:
                     return
-            log.info("中止推論行程以取消工作 %s", job_id)
-            self._restarting.set()
-            try:
-                children = _children(self._process)
-                self._process.kill()
-                _kill(children)
-                self._process.join()
-                with self._lock:
-                    self._models = self._initial_status()
-                    self._hardware = {"state": "starting"}
-                self._spawn()
-                with self._lock:
-                    pending = self._pending.get(job_id)
-            finally:
-                self._restarting.clear()
-        if pending is not None:
-            pending.error = "工作已取消"
-            pending.done.set()
+                parked = self._parked
+            if parked:
+                log.info("取消工作 %s；推論行程閒置時已結束，不用重新啟動", job_id)
+            else:
+                log.info("中止推論行程以取消工作 %s", job_id)
+                self._restarting.set()
+                try:
+                    children = _children(self._process)
+                    self._process.kill()
+                    _kill(children)
+                    self._process.join()
+                    with self._lock:
+                        self._models = self._initial_status()
+                        self._hardware = {"state": "starting"}
+                    self._spawn(preload=True)
+                finally:
+                    self._restarting.clear()
+            with self._lock:
+                pending = self._pending.get(job_id)
+            if pending is not None:
+                pending.error = "工作已取消"
+                pending.done.set()
 
-    def _spawn(self) -> None:
+    def _park_if_idle(self) -> None:
+        idle_seconds = self._settings.model_idle_seconds
+        if idle_seconds is None or not self._lifecycle.acquire(blocking=False):
+            return
+        try:
+            with self._lock:
+                if (
+                    self._stopping.is_set()
+                    or self._parked
+                    or self._pending
+                    or self._hardware.get("state") not in _IDLE_HARDWARE_STATES
+                    or any(m["state"] not in _SETTLED_MODEL_STATES for m in self._models)
+                    or time.monotonic() - self._active_at < idle_seconds
+                ):
+                    return
+                self._parked = True
+            log.info("推論行程閒置超過 %d 秒，結束它以釋出模型佔用的記憶體；下一個辨識工作送來時再啟動", idle_seconds)
+            try:
+                self._shutdown_process()
+            except Exception:
+                log.exception("閒置時結束推論行程失敗")
+                if self._process.is_alive():
+                    with self._lock:
+                        self._parked = False
+                        self._active_at = time.monotonic()
+                    return
+            with self._lock:
+                self._models = [_parked_status(m) for m in self._models]
+        finally:
+            self._lifecycle.release()
+
+    def _wake(self, pending: _Pending) -> Queue | None:
+        with self._lifecycle:
+            if pending.done.is_set():
+                return None
+            if self._stopping.is_set():
+                pending.error = "服務正在關閉"
+                pending.done.set()
+                return None
+            if self._parked:
+                log.info("有新的辨識工作，重新啟動閒置時結束的推論行程")
+                self._spawn(preload=False)
+            with self._lock:
+                return self._requests
+
+    def _spawn(self, preload: bool) -> None:
         requests, events = self._ctx.Queue(), self._ctx.Queue()
         process = self._ctx.Process(
             target=_worker_main,
-            args=(self._settings, requests, events),
+            args=(self._settings, requests, events, preload),
             name="listenmiao-inference",
             daemon=True,
         )
         process.start()
         with self._lock:
             self._requests, self._events, self._process = requests, events, process
+            self._parked = False
+            self._active_at = time.monotonic()
         log.info("推論行程已啟動（pid %s）", process.pid)
 
     def snapshot(self) -> list[dict]:
@@ -366,7 +427,7 @@ class InferenceClient:
 
     def memory_bytes(self) -> int | None:
         with self._lock:
-            process = self._process
+            process = None if self._parked else self._process
         if process is None or process.pid is None:
             return None
         try:
@@ -387,11 +448,16 @@ class InferenceClient:
             pending = _Pending(on_stage, on_progress)
             with self._lock:
                 self._pending[job_id] = pending
-                requests = self._requests
-            requests.put((job_id, model_id, str(audio_path), hotwords))
-            pending.done.wait()
-            with self._lock:
-                self._pending.pop(job_id, None)
+                requests = None if self._parked else self._requests
+            try:
+                if requests is None:
+                    requests = self._wake(pending)
+                if requests is not None:
+                    requests.put((job_id, model_id, str(audio_path), hotwords))
+                pending.done.wait()
+            finally:
+                with self._lock:
+                    self._pending.pop(job_id, None)
             if not pending.resend:
                 break
             if attempt == 0:
@@ -408,17 +474,22 @@ class InferenceClient:
             try:
                 event = self._events.get(timeout=1)
             except queue.Empty:
-                if not self._process.is_alive() and not self._stopping.is_set() and not self._restarting.is_set():
-                    try:
-                        self._restart_after_crash()
-                    except Exception:
-                        log.exception("重新啟動推論行程失敗，稍後再試")
+                if self._parked or self._stopping.is_set() or self._restarting.is_set():
+                    continue
+                if self._process.is_alive():
+                    self._park_if_idle()
+                    continue
+                try:
+                    self._restart_after_crash()
+                except Exception:
+                    log.exception("重新啟動推論行程失敗，稍後再試")
                 continue
             except (EOFError, OSError) as exc:
                 if not broken:
                     log.warning("讀不到推論行程傳來的事件：%r", exc)
                     broken = True
                 continue
+            self._active_at = time.monotonic()
             if broken:
                 log.info("推論行程的事件恢復正常")
                 broken = False
@@ -468,7 +539,7 @@ class InferenceClient:
 
     def _restart_after_crash(self) -> None:
         with self._lifecycle:
-            if self._stopping.is_set() or self._process.is_alive():
+            if self._stopping.is_set() or self._parked or self._process.is_alive():
                 return
             log.error(
                 "推論行程意外結束（exit code %s），%d 秒後重新啟動；%s；Python 例外的 traceback 在 inference.log，"
@@ -487,7 +558,7 @@ class InferenceClient:
                     item.error = "推論行程意外結束（可能是驅動程式錯誤或記憶體不足），已自動重新啟動，請再送出一次"
                     item.done.set()
             time.sleep(_RESTART_DELAY_SECONDS)
-            self._spawn()
+            self._spawn(preload=True)
             for item in pending:
                 if not item.started:
                     item.resend = True

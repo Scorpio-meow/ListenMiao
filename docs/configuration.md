@@ -32,6 +32,7 @@ Windows、macOS、Linux 的設定不完全一樣：`.env.example` 裡行首標�
 | `ASR_MODELS_FILE` | [模型清單檔](#modelsjson) | `models.json` |
 | `ASR_DATA_DIR` | 轉換後模型、編譯快取、辨識結果、語者庫、詞彙表、效能紀錄、日誌與上傳暫存的目錄。請用專用的資料夾：裡面的 `jobs` 與 `renders` 是暫存，每次啟動會整個清空 | `data` |
 | `ASR_HARDWARE_PROFILE` | [硬體設定檔](#硬體設定檔)；不存在時第一次啟動自動調校並寫出 | `data/hardware-profile.json` |
+| `ASR_MODEL_IDLE_SECONDS` | 推論行程閒置多少秒後結束，把模型佔用的記憶體還給系統，至少 60；下一個辨識工作送來時再啟動，那個工作要多等一次載入模型，見[運作方式](how-it-works.md#架構)。只有外部服務模型時也一樣會結束，只是省下的記憶體不多。要讓模型一直留在記憶體裡填 `off` | `1800` |
 
 **上限與保留期限**
 
@@ -285,7 +286,7 @@ Windows、macOS、Linux 的設定不完全一樣：`.env.example` 裡行首標�
 | `weight_format` | `fp32`、`fp16`、`int8`、`int4` | `null` |
 | `torch_dtype` | `null` | `float16`、`bfloat16`、`float32` |
 | `torch_num_beams` | `null` | 1 以上的整數 |
-| `max_loaded_models` | 同時常駐的本機模型數 | 同左 |
+| `max_loaded_models` | 最多同時常駐幾個本機模型。啟動時只預先載入預設模型，其他模型第一次用到才載入；超過這個數目時卸載最久沒用的 | 同左 |
 
 設定檔有誤（例如欄位錯誤）時服務照常啟動，狀態列顯示原因，本機模型暫時無法使用。
 

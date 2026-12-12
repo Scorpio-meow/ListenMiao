@@ -43,6 +43,7 @@ def app(tmp_path_factory) -> FastAPI:
         log_level="INFO",
         log_file_mb=1,
         log_file_count=1,
+        model_idle_seconds=None,
         watch=None,
     )
     return create_app(settings)

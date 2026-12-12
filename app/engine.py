@@ -99,13 +99,12 @@ class ModelManager:
         log.info("%s → %s%s", entry.spec.id, state.value, f"（{error}）" if error else "")
         self._on_change(self.snapshot())
 
-    def start(self) -> None:
-        threading.Thread(target=self._prepare_all, name="model-preparation", daemon=True).start()
+    def start(self, preload: bool) -> None:
+        threading.Thread(target=self._prepare_all, args=(preload,), name="model-preparation", daemon=True).start()
 
-    def _prepare_all(self) -> None:
+    def _prepare_all(self, preload: bool) -> None:
         default_id = self._catalog.default_model
         order = [default_id] + [m.id for m in self._catalog.models if m.id != default_id]
-        local = []
         for model_id in order:
             entry = self._entries[model_id]
             if entry.spec.remote is not None:
@@ -114,16 +113,12 @@ class ModelManager:
                 self._set(entry, ModelState.FAILED, self._local_unavailable)
             else:
                 self._prepare(model_id)
-                local.append(entry)
-        preloaded = 0
-        for entry in local:
-            if preloaded < self._config.max_loaded_models and entry.state is ModelState.PREPARED:
-                preloaded += 1
-                try:
-                    with self.use(entry.spec.id):
-                        pass
-                except Exception:
-                    log.exception("預先載入 %s 失敗", entry.spec.id)
+        if preload and self._entries[default_id].state is ModelState.PREPARED:
+            try:
+                with self.use(default_id):
+                    pass
+            except Exception:
+                log.exception("預先載入 %s 失敗", default_id)
 
     def _check_remote(self, entry: _Entry) -> None:
         try:

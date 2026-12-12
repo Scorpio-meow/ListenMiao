@@ -36,6 +36,7 @@ def _app(tmp_path: Path, token: str | None):
         log_level="INFO",
         log_file_mb=1,
         log_file_count=1,
+        model_idle_seconds=None,
         watch=None,
     )
     return create_app(settings)

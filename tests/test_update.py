@@ -471,6 +471,7 @@ def _service(tmp_path: Path) -> TestClient:
         log_level="INFO",
         log_file_mb=1,
         log_file_count=1,
+        model_idle_seconds=None,
         watch=None,
     )
     return TestClient(create_app(settings))

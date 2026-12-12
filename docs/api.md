@@ -142,7 +142,7 @@ curl -o meeting.srt http://127.0.0.1:7860/api/jobs/<id>/export/srt
 
 **回應：**
 - 200：
-  - `memory`：讀取當下的 `inference_bytes`（推論子行程使用的記憶體，子行程沒在執行時是 `null`）、`available_bytes`、`total_bytes`（系統可用與全部的記憶體）
+  - `memory`：讀取當下的 `inference_bytes`（推論子行程使用的記憶體，子行程沒在執行時是 `null`，包括閒置超過 `ASR_MODEL_IDLE_SECONDS` 而結束的時候）、`available_bytes`、`total_bytes`（系統可用與全部的記憶體）
   - `runs`：辨識紀錄，最新的在前。每筆有 `finished_at`（Unix 秒）、`model`、`settings`（當時的推論設定，例如 `OpenVINO・GPU・int8`）、`audio_seconds`、`processing_seconds`（只算辨識，不含分辨說話者與自動標點）、`process_memory_bytes`、`available_memory_bytes`（辨識完成時推論子行程使用的、系統還能使用的記憶體）、`on_battery`（沒有電池或讀不到時是 `null`）。轉呼叫外部服務的模型，`settings` 與 `process_memory_bytes` 是 `null`
 
 ### POST /api/hardware/retune

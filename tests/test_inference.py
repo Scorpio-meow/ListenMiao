@@ -18,7 +18,7 @@ def test_failed_profile_change_still_restarts_the_inference_process(caplog):
     client = InferenceClient(SimpleNamespace(), SimpleNamespace(models=[]), lambda _record: None)
     calls = []
     client._shutdown_process = lambda: calls.append("stop")
-    client._spawn = lambda: calls.append("spawn")
+    client._spawn = lambda preload: calls.append("spawn" if preload else "spawn without preload")
 
     def change():
         raise OSError("磁碟已滿")
@@ -77,7 +77,7 @@ def test_cancel_during_a_crash_restart_leaves_one_inference_process(monkeypatch,
     client = InferenceClient(SimpleNamespace(logs_dir=tmp_path), SimpleNamespace(models=[]), lambda _record: None)
     spawned = []
 
-    def spawn():
+    def spawn(preload):
         spawned.append(_FakeProcess(alive=True))
         client._process = spawned[-1]
 
@@ -193,3 +193,128 @@ def test_the_recording_is_released_once_a_request_is_answered(monkeypatch):
     while not events.empty():
         kinds.append(events.get_nowait()[0])
     assert kinds[-1] == "done"
+
+
+def _parkable(idle_seconds: int | None) -> tuple[InferenceClient, list[str]]:
+    client = InferenceClient(
+        SimpleNamespace(model_idle_seconds=idle_seconds), SimpleNamespace(models=[]), lambda _record: None
+    )
+    calls = []
+    client._process = _FakeProcess(alive=True)
+    client._process.pid = 4242
+    client._hardware = {"state": "ready"}
+    client._models = [
+        {"id": "org/local", "backend": "local", "state": "ready"},
+        {"id": "org/remote", "backend": "remote", "state": "ready"},
+    ]
+    client._active_at = time.monotonic() - 61
+    client._requests = queue.Queue()
+    client._shutdown_process = lambda: calls.append("stop")
+
+    def spawn(preload):
+        calls.append("spawn" if preload else "spawn without preload")
+        client._process = _FakeProcess(alive=True)
+        client._parked = False
+
+    client._spawn = spawn
+    return client, calls
+
+
+def test_an_idle_inference_process_is_stopped_once_and_its_local_models_wait_to_load():
+    client, calls = _parkable(60)
+    client._park_if_idle()
+    client._park_if_idle()
+    assert calls == ["stop"]
+    assert [m["state"] for m in client.snapshot()] == ["prepared", "ready"]
+    assert client.hardware() == {"state": "ready"}
+    assert client.memory_bytes() is None
+
+
+@pytest.mark.parametrize(
+    "busy",
+    [
+        lambda client: setattr(client, "_active_at", time.monotonic()),
+        lambda client: client._pending.update(job=_Pending(lambda _stage: None, lambda _progress: None)),
+        lambda client: client._hardware.update(state="tuning"),
+        lambda client: client._hardware.update(state="failed"),
+        lambda client: client._models[0].update(state="converting"),
+        lambda client: client._models[0].update(state="loading"),
+        lambda client: setattr(client._settings, "model_idle_seconds", None),
+    ],
+)
+def test_the_inference_process_stays_while_anything_is_in_progress(busy):
+    client, calls = _parkable(60)
+    busy(client)
+    client._park_if_idle()
+    assert calls == []
+    assert not client._parked
+
+
+def test_a_parked_inference_process_is_not_restarted_as_a_crash():
+    client, calls = _parkable(60)
+    client._park_if_idle()
+    client._process.alive = False
+    client._restart_after_crash()
+    assert calls == ["stop"]
+
+
+def test_a_job_restarts_a_parked_inference_process_before_sending_its_request():
+    client, calls = _parkable(60)
+    client._park_if_idle()
+    transcript = Transcript("你好", [Segment(0.0, 1.0, "你好", None)], 1.0, 0.5, None, None)
+    result = {}
+
+    def run():
+        result["transcript"] = client.transcribe("job", "org/local", "a.f32", "", lambda _s: None, lambda _p: None)
+
+    worker = threading.Thread(target=run, daemon=True)
+    worker.start()
+    assert client._requests.get(timeout=5) == ("job", "org/local", "a.f32", "")
+    client._handle(("done", "job", transcript.to_dict()))
+    worker.join(5)
+    assert calls == ["stop", "spawn without preload"]
+    assert result["transcript"].text == "你好"
+
+
+def test_cancelling_a_job_while_the_inference_process_is_parked_does_not_start_it():
+    client, calls = _parkable(60)
+    client._park_if_idle()
+    pending = _Pending(lambda _stage: None, lambda _progress: None)
+    client._pending["job"] = pending
+    client.cancel("job")
+    assert pending.error == "工作已取消"
+    assert client._wake(pending) is None
+    assert calls == ["stop"]
+
+
+def test_a_job_that_cannot_restart_the_parked_process_does_not_keep_it_from_parking_again():
+    client, calls = _parkable(60)
+    client._park_if_idle()
+
+    def broken(preload):
+        raise OSError("無法建立行程")
+
+    client._spawn = broken
+    with pytest.raises(OSError, match="無法建立行程"):
+        client.transcribe("job", "org/local", "a.f32", "", lambda _s: None, lambda _p: None)
+    assert client._pending == {}
+
+
+@pytest.mark.parametrize(
+    ("alive", "parked", "states"), [(True, False, ["ready", "ready"]), (False, True, ["prepared", "ready"])]
+)
+def test_a_failed_idle_shutdown_parks_only_when_the_process_is_gone(caplog, alive, parked, states):
+    client, calls = _parkable(60)
+
+    def broken():
+        calls.append("stop")
+        client._process.alive = alive
+        raise PermissionError("拒絕存取")
+
+    client._shutdown_process = broken
+    client._park_if_idle()
+    client._park_if_idle()
+    assert calls == ["stop"]
+    assert client._parked is parked
+    assert [m["state"] for m in client.snapshot()] == states
+    assert any("閒置時結束推論行程失敗" in r.getMessage() for r in caplog.records)

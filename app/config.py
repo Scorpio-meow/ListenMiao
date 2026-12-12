@@ -32,6 +32,8 @@ def _require_int(name: str, minimum: int) -> int:
 
 SWITCH = {"on": True, "off": False}
 WATCH_OFF = "off"
+MODEL_IDLE_OFF = "off"
+MIN_MODEL_IDLE_SECONDS = 60
 ACCESS_TOKEN_OFF = "off"
 MIN_ACCESS_TOKEN_LENGTH = 24
 LOCAL_ALIASES = {"0.0.0.0": "127.0.0.1", "::": "::1"}
@@ -154,6 +156,7 @@ class Settings:
     log_level: str
     log_file_mb: int
     log_file_count: int
+    model_idle_seconds: int | None
     watch: WatchSettings | None
 
     @property
@@ -218,6 +221,12 @@ def _load_watch() -> WatchSettings | None:
     return WatchSettings(directory, model, speakers, punctuation, formats, poll_seconds)
 
 
+def _load_model_idle_seconds() -> int | None:
+    if _require("ASR_MODEL_IDLE_SECONDS") == MODEL_IDLE_OFF:
+        return None
+    return _require_int("ASR_MODEL_IDLE_SECONDS", MIN_MODEL_IDLE_SECONDS)
+
+
 def load_settings() -> Settings:
     host = _require("ASR_HOST")
     settings = Settings(
@@ -237,6 +246,7 @@ def load_settings() -> Settings:
         log_level=_require_log_level("ASR_LOG_LEVEL"),
         log_file_mb=_require_int("ASR_LOG_FILE_MB", 1),
         log_file_count=_require_int("ASR_LOG_FILE_COUNT", 1),
+        model_idle_seconds=_load_model_idle_seconds(),
         watch=_load_watch(),
     )
     if not settings.models_file.is_file():
