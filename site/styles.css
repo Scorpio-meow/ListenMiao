@@ -841,6 +841,7 @@ button {
 }
 
 .hero__title,
+.sec-head h1,
 .sec-head h2,
 .step h3,
 .card h3 {
@@ -1936,6 +1937,7 @@ button {
   opacity: 0.7;
 }
 
+.sec-head h1,
 .sec-head h2 {
   font-size: clamp(1.75rem, 1.05rem + 2.3vw, 2.9rem);
   font-weight: 750;
@@ -4292,7 +4294,7 @@ kbd {
 }
 
 .after__item a {
-  color: var(--accent);
+  color: var(--accent-2);
   text-underline-offset: 3px;
 }
 
@@ -4877,7 +4879,6 @@ button {
   border-left: 1px solid currentColor;
   font-family: var(--mono);
   font-weight: 600;
-  opacity: 0.85;
 }
 
 .film__cover:hover img {
@@ -4916,9 +4917,30 @@ button {
   font-weight: 700;
 }
 
+.chapters__page {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  margin-block: -8px;
+  margin-left: auto;
+  color: var(--ink-2);
+  font-size: 0.8125rem;
+  font-weight: 400;
+  text-decoration: underline;
+  text-decoration-color: var(--line);
+  text-underline-offset: 3px;
+  transition: color 0.2s var(--ease-out), text-decoration-color 0.2s var(--ease-out);
+}
+
+.chapters__page:hover {
+  color: var(--accent);
+  text-decoration-color: currentColor;
+}
+
 .chapters__list {
   display: grid;
-  grid-template-columns: repeat(7, minmax(0, 1fr));
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
   border-top: 1px solid var(--line);
 }
 
@@ -4957,6 +4979,7 @@ button {
   color: inherit;
   font: inherit;
   text-align: left;
+  text-decoration: none;
   cursor: pointer;
   border-radius: var(--r-s);
 }
@@ -5007,6 +5030,7 @@ button {
 
 @media (max-width: 1023px) {
   .chapters__list {
+    grid-auto-flow: row;
     grid-template-columns: minmax(0, 1fr);
   }
 
@@ -5036,7 +5060,8 @@ button {
 
 @media (prefers-reduced-motion: reduce) {
   .chap__title,
-  .chap__go {
+  .chap__go,
+  .chapters__page {
     transition: none;
   }
 }
@@ -5066,6 +5091,37 @@ button {
   .film__dur {
     padding-left: 0;
     border-left: 0;
+  }
+}
+
+.watch {
+  padding-block: clamp(36px, 5vw, 64px) clamp(64px, 8vw, 112px);
+}
+
+.watch__head {
+  margin-bottom: clamp(28px, 4vw, 44px);
+}
+
+.watch__more {
+  margin-top: clamp(28px, 3.5vw, 40px);
+  color: var(--ink-2);
+}
+
+.watch__more a {
+  color: var(--accent);
+  font-weight: 600;
+  text-underline-offset: 3px;
+}
+
+.watch__foot {
+  margin-top: 0;
+  padding-block: 32px 40px;
+  border-top: 1px solid var(--line-2);
+}
+
+@media (max-width: 359px) {
+  .watch__home {
+    display: none;
   }
 }
 .nav__toggle .i-close,

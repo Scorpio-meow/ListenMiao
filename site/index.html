@@ -238,20 +238,20 @@
     <section class="section film" id="film" aria-labelledby="film-title">
       <div class="wrap">
         <header class="sec-head" data-reveal>
-          <p class="eyebrow"><span>01:01</span>介紹影片</p>
+          <p class="eyebrow"><span data-film-length="timecode"></span>介紹影片</p>
           <h2 id="film-title">一分鐘看完 ListenMiao</h2>
         </header>
         <div class="film__frame" data-reveal data-film>
-          <video class="film__video" controls playsinline preload="none" width="1920" height="1080" aria-label="ListenMiao 介紹影片，1 分 1 秒" aria-describedby="film-desc" data-film-video>
+          <video class="film__video" controls playsinline preload="none" width="1920" height="1080" aria-label="ListenMiao 介紹影片" data-film-length="label" data-film-video>
             <source src="media/listenmiao-promo.mp4" type="video/mp4">
           </video>
-          <button type="button" class="film__cover" aria-label="播放 ListenMiao 介紹影片，1 分 1 秒" data-film-play>
+          <button type="button" class="film__cover" aria-label="播放 ListenMiao 介紹影片" data-film-length="label" data-film-play>
             <img src="media/listenmiao-promo-poster.webp" alt="ListenMiao 介紹影片封面：黑貓吉祥物 LOGO、標語「在自己的電腦上，把會議錄音、課程與影片轉成可以校對的字幕與逐字稿」，下方是分成七個章節的時間軸" width="1280" height="720" loading="lazy" decoding="async">
-            <span class="film__btn" aria-hidden="true"><span class="film__ico"><svg viewBox="0 0 16 16"><path d="M5 3.2v9.6l7.6-4.8z"/></svg></span><span class="film__label">播放影片</span><span class="film__dur">1:01</span></span>
+            <span class="film__btn" aria-hidden="true"><span class="film__ico"><svg viewBox="0 0 16 16"><path d="M5 3.2v9.6l7.6-4.8z"/></svg></span><span class="film__label">播放影片</span><span class="film__dur" data-film-length="clock"></span></span>
           </button>
         </div>
         <div class="chapters" data-reveal data-chapters>
-          <p class="chapters__head" id="chapters-title">章節</p>
+          <p class="chapters__head"><span id="chapters-title">章節</span><a class="chapters__page" href="film/">在影片頁觀看</a></p>
           <ol class="chapters__list" aria-labelledby="chapters-title">
             <li class="chap"><button type="button" class="chap__seek" data-start="16" data-end="21.333"><span class="chap__tc">0:16</span><span class="chap__title">自動加標點，分辨說話者</span></button><a class="chap__go" href="#features">到頁面上玩<span class="sr">：分辨說話者示意動畫</span></a><span class="chap__bar" aria-hidden="true"></span></li>
             <li class="chap"><button type="button" class="chap__seek" data-start="21.333" data-end="26.667"><span class="chap__tc">0:21</span><span class="chap__title">先給熱詞，辨識時比較容易寫對</span></button><a class="chap__go" href="#listen">到頁面上玩<span class="sr">：實測給熱詞前後</span></a><span class="chap__bar" aria-hidden="true"></span></li>

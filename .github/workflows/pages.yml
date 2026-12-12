@@ -28,18 +28,24 @@ jobs:
         with:
           fetch-depth: 0
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951
-      - run: uv run --frozen --only-group site python site/tools/subset_fonts.py check --font site/fonts/noto-sans-tc.woff2 site/index.html site/404.html site/main.js site/styles.css
+      - run: uv run --frozen --only-group site python site/tools/subset_fonts.py check --font site/fonts/noto-sans-tc.woff2 site/index.html site/404.html site/main.js site/styles.css site/film/index.html site/film/film.js
       - run: rsync -a --exclude tools site/ _site/
       - id: pages
         uses: actions/configure-pages@v6
+      - id: film
+        run: python3 site/tools/stamp_film.py --root _site --source site --base-url "$BASE_URL" --home index.html --watch film/index.html >> "$GITHUB_OUTPUT"
+        env:
+          BASE_URL: ${{ steps.pages.outputs.base_url }}
       - run: |
           tag="$(gh release view --json tagName --jq .tagName)"
           git show "$tag:pyproject.toml" > "$RUNNER_TEMP/pyproject.toml"
           git show "$tag:CHANGELOG.md" > "$RUNNER_TEMP/CHANGELOG.md"
           python3 site/tools/stamp_release.py --pyproject "$RUNNER_TEMP/pyproject.toml" --changelog "$RUNNER_TEMP/CHANGELOG.md" --base-url "$BASE_URL" _site/index.html _site/404.html
-          printf '<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n  <url>\n    <loc>%s/</loc>\n    <lastmod>%s</lastmod>\n  </url>\n</urlset>\n' "${BASE_URL%/}" "$(git log -1 --format=%cI "$(git rev-list -1 HEAD -- site)" "$tag")" > _site/sitemap.xml
+          printf '<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n  <url>\n    <loc>%s/</loc>\n    <lastmod>%s</lastmod>\n  </url>\n  <url>\n    <loc>%s</loc>\n    <lastmod>%s</lastmod>\n  </url>\n</urlset>\n' "${BASE_URL%/}" "$(git log -1 --format=%cI "$(git rev-list -1 HEAD -- site)" "$tag")" "$FILM_URL" "$FILM_LASTMOD" > _site/sitemap.xml
         env:
           BASE_URL: ${{ steps.pages.outputs.base_url }}
+          FILM_URL: ${{ steps.film.outputs.url }}
+          FILM_LASTMOD: ${{ steps.film.outputs.lastmod }}
           GH_TOKEN: ${{ github.token }}
       - uses: actions/upload-pages-artifact@v5
         with:

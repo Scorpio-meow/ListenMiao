@@ -1,3 +1,4 @@
+import json
 import os
 import re
 import shutil
@@ -10,29 +11,37 @@ ROOT = Path(__file__).resolve().parent.parent
 PAGES = ("index.html", "404.html")
 BASE_URL = "https://example.test/listenmiao"
 EMPTY_LIST = re.compile(r"(<ol\b[^>]*\bdata-changelog\b[^>]*>)(</ol>)")
+HOME = "index.html"
+WATCH = "film/index.html"
+CHAPTER_TITLE = re.compile(r'<span class="chap__title">([^<]+)</span>')
+FILM_LD = re.compile(r'<script type="application/ld\+json">(.*?)</script>', re.S)
 
 
 def _copied_pages(folder: Path) -> list[Path]:
     return [Path(shutil.copyfile(ROOT / "site" / name, folder / name)) for name in PAGES]
 
 
-def _stamp(pages: list[Path]) -> subprocess.CompletedProcess[str]:
+def _run_tool(tool: str, *args: str) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
-        [
-            sys.executable,
-            str(ROOT / "site" / "tools" / "stamp_release.py"),
-            "--pyproject",
-            str(ROOT / "pyproject.toml"),
-            "--changelog",
-            str(ROOT / "CHANGELOG.md"),
-            "--base-url",
-            BASE_URL,
-            *map(str, pages),
-        ],
+        [sys.executable, str(ROOT / "site" / "tools" / tool), *args],
         capture_output=True,
         text=True,
         encoding="utf-8",
         env={**os.environ, "PYTHONIOENCODING": "utf-8"},
+        cwd=ROOT,
+    )
+
+
+def _stamp(pages: list[Path]) -> subprocess.CompletedProcess[str]:
+    return _run_tool(
+        "stamp_release.py",
+        "--pyproject",
+        str(ROOT / "pyproject.toml"),
+        "--changelog",
+        str(ROOT / "CHANGELOG.md"),
+        "--base-url",
+        BASE_URL,
+        *map(str, pages),
     )
 
 
@@ -61,3 +70,57 @@ def test_a_recent_releases_list_that_cannot_be_filled_stops_the_deploy(tmp_path)
     assert result.returncode != 0
     assert "data-changelog" in result.stderr
     assert "data-release" not in result.stderr
+
+
+def _copied_site(folder: Path) -> Path:
+    return Path(shutil.copytree(ROOT / "site", folder / "site", ignore=shutil.ignore_patterns("tools")))
+
+
+def _stamp_film(site: Path) -> subprocess.CompletedProcess[str]:
+    return _run_tool(
+        "stamp_film.py",
+        "--root",
+        str(site),
+        "--source",
+        str(ROOT / "site"),
+        "--base-url",
+        BASE_URL,
+        "--home",
+        HOME,
+        "--watch",
+        WATCH,
+    )
+
+
+def test_the_film_page_gets_a_video_object_whose_chapters_link_back_to_the_page(tmp_path):
+    site = _copied_site(tmp_path)
+    titles = CHAPTER_TITLE.findall((site / WATCH).read_text(encoding="utf-8"))
+
+    result = _stamp_film(site)
+
+    assert result.returncode == 0, result.stderr
+    watch_url = f"{BASE_URL}/film/"
+    assert f"url={watch_url}" in result.stdout.splitlines()
+    watch, home = ((site / page).read_text(encoding="utf-8") for page in (WATCH, HOME))
+    video = json.loads(FILM_LD.search(watch).group(1))
+    assert video["@type"] == "VideoObject"
+    assert re.fullmatch(r"PT\d+M\d+S", video["duration"])
+    assert [clip["name"] for clip in video["hasPart"]] == titles
+    assert all(clip["url"] == f"{watch_url}?t={clip['startOffset']}" for clip in video["hasPart"])
+    assert f'<link rel="canonical" href="{watch_url}" data-absolute>' in watch
+    assert re.search(r'<span class="film__dur" data-film-length="clock">\d+:\d{2}</span>', home)
+
+
+def test_chapters_that_differ_between_the_two_pages_stop_the_deploy(tmp_path):
+    site = _copied_site(tmp_path)
+    watch = site / WATCH
+    renamed, count = CHAPTER_TITLE.subn(
+        lambda m: f'<span class="chap__title">{m.group(1)}（改）</span>', watch.read_text(encoding="utf-8"), count=1
+    )
+    assert count == 1
+    watch.write_text(renamed, encoding="utf-8")
+
+    result = _stamp_film(site)
+
+    assert result.returncode != 0
+    assert "章節不一致" in result.stderr
