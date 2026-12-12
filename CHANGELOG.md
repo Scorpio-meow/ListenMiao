@@ -4,6 +4,12 @@
 
 ## [Unreleased]
 
+## [0.7.24] - 2026-12-12
+
+### Changed
+
+- 相依套件 fastapi 升到 0.165.2。
+
 ## [0.7.23] - 2026-12-09
 
 ### Changed
@@ -571,7 +577,8 @@
 - 在不能錄音的網址按「錄音」，狀態列說明原因與瀏覽器的設定方式。
 - 所有回應加上 `Cache-Control: no-cache`，更新版本後瀏覽器不會繼續使用舊的前端程式。
 
-[Unreleased]: https://github.com/Scorpio-meow/ListenMiao/compare/v0.7.23...HEAD
+[Unreleased]: https://github.com/Scorpio-meow/ListenMiao/compare/v0.7.24...HEAD
+[0.7.24]: https://github.com/Scorpio-meow/ListenMiao/compare/v0.7.23...v0.7.24
 [0.7.23]: https://github.com/Scorpio-meow/ListenMiao/compare/v0.7.22...v0.7.23
 [0.7.22]: https://github.com/Scorpio-meow/ListenMiao/compare/v0.7.21...v0.7.22
 [0.7.21]: https://github.com/Scorpio-meow/ListenMiao/compare/v0.7.20...v0.7.21
