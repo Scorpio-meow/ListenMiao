@@ -3,7 +3,7 @@ $self: https://raw.githubusercontent.com/Scorpio-meow/ListenMiao/main/docs/opena
 info:
   title: ListenMiao
   summary: 本機語音辨識服務的 HTTP API：上傳錄音、取得逐字稿、編輯字幕、匯出檔案與燒錄字幕。
-  version: 0.7.25
+  version: 0.7.26
   license:
     name: MIT
     identifier: MIT
@@ -15,7 +15,7 @@ info:
 
     ## 存取權杖
 
-    `.env` 的 `ASR_ACCESS_TOKEN` 設定了權杖時（`ASR_HOST` 不是本機位址就一定要設），除了 `GET /api/health`、`POST /api/session` 與網頁本身的靜態檔案，每個請求都要帶權杖，否則回 401 與 `WWW-Authenticate: Bearer`：
+    `.env` 的 `ASR_ACCESS_TOKEN` 設定了權杖時（`ASR_HOST` 不是本機位址就一定要設），除了 `GET /api/health`、`GET /metrics`、`POST /api/session` 與網頁本身的靜態檔案，每個請求都要帶權杖，否則回 401 與 `WWW-Authenticate: Bearer`：
 
     - 程式：`Authorization: Bearer <權杖>`。
     - 瀏覽器：先用 `POST /api/session` 登入，之後靠 `breeze_asr_session` cookie。
@@ -154,6 +154,60 @@ paths:
                 ok:
                   dataValue:
                     status: ok
+
+  /metrics:
+    get:
+      operationId: getMetrics
+      tags: [service]
+      summary: 監控指標
+      description: |
+        Prometheus 文字格式的監控指標，給 Prometheus、VictoriaMetrics 這類監控系統定期抓取。不需要權杖：內容只有數量、秒數、版本與模型狀態，沒有檔名、逐字稿或錄音內容，但服務開放其他電腦連線時，連得到的人都看得到使用量。抓取時用的主機名稱也要列在 `ASR_ALLOWED_HOSTS`，沒列入會回 400。
+
+        `_total` 結尾的是計數，從服務啟動時的 0 開始累加，重新啟動後歸零。每個模型的計數一開始就列出（值是 0）。
+
+        | 指標 | 類型 | 標籤 | 意義 |
+        | --- | --- | --- | --- |
+        | `listenmiao_info` | gauge | `version` | 版本，值固定是 1 |
+        | `listenmiao_jobs` | gauge | `status`：`queued`、`running` | 排隊中與處理中的辨識工作數 |
+        | `listenmiao_job_queue_limit` | gauge | | 排隊上限（`ASR_MAX_QUEUE`） |
+        | `listenmiao_jobs_finished_total` | counter | `model`、`status`：`succeeded`、`failed`、`cancelled` | 結束的辨識工作數 |
+        | `listenmiao_audio_seconds_total` | counter | `model` | 成功的工作的音訊秒數 |
+        | `listenmiao_processing_seconds_total` | counter | `model` | 成功的工作的辨識秒數，同 `GET /api/performance` 的 `processing_seconds`：只算辨識，不含分辨說話者與自動標點；除以音訊秒數就是每秒音訊要辨識幾秒 |
+        | `listenmiao_model_state` | gauge | `model`、`state` | 模型目前的狀態，放在 `state` 標籤，值固定是 1；狀態同 `GET /api/config` 的 `models[].state` |
+        | `listenmiao_inference_running` | gauge | | 推論行程在執行是 1；還沒啟動或閒置後結束是 0 |
+        | `listenmiao_inference_memory_bytes` | gauge | | 推論行程使用的系統記憶體，不含顯示卡記憶體；推論行程沒有在執行時不列出 |
+        | `listenmiao_renders` | gauge | `status`：`queued`、`running` | 排隊中與處理中的燒錄字幕工作數 |
+        | `listenmiao_renders_finished_total` | counter | `status`：`succeeded`、`failed`、`cancelled` | 結束的燒錄字幕工作數 |
+      security: []
+      responses:
+        "200":
+          summary: 目前的指標
+          content:
+            "text/plain; version=0.0.4; charset=utf-8":
+              schema:
+                type: string
+              examples:
+                idle:
+                  serializedValue: |
+                    # HELP listenmiao_info Version of the running service.
+                    # TYPE listenmiao_info gauge
+                    listenmiao_info{version="0.7.26"} 1
+                    # HELP listenmiao_jobs Transcription jobs waiting in the queue or being processed.
+                    # TYPE listenmiao_jobs gauge
+                    listenmiao_jobs{status="queued"} 0
+                    listenmiao_jobs{status="running"} 0
+                    # HELP listenmiao_jobs_finished_total Transcription jobs finished since the service started, by final status.
+                    # TYPE listenmiao_jobs_finished_total counter
+                    listenmiao_jobs_finished_total{model="MediaTek-Research/Breeze-ASR-25",status="succeeded"} 3
+                    listenmiao_jobs_finished_total{model="MediaTek-Research/Breeze-ASR-25",status="failed"} 0
+                    listenmiao_jobs_finished_total{model="MediaTek-Research/Breeze-ASR-25",status="cancelled"} 0
+                    # HELP listenmiao_model_state Current state of each model, as the state label of a series that is always 1.
+                    # TYPE listenmiao_model_state gauge
+                    listenmiao_model_state{model="MediaTek-Research/Breeze-ASR-25",state="prepared"} 1
+                    listenmiao_model_state{model="MediaTek-Research/Breeze-ASR-26",state="prepared"} 1
+                    # HELP listenmiao_inference_running 1 while the inference process is running, 0 before it starts or after it exits when idle.
+                    # TYPE listenmiao_inference_running gauge
+                    listenmiao_inference_running 0
 
   /api/session:
     post:

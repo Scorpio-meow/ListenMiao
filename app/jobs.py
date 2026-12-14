@@ -9,7 +9,7 @@ import re
 import secrets
 import threading
 import time
-from collections import deque
+from collections import Counter, deque
 from dataclasses import asdict, dataclass, field, replace
 from enum import StrEnum
 from pathlib import Path
@@ -32,6 +32,9 @@ class JobStatus(StrEnum):
     SUCCEEDED = "succeeded"
     FAILED = "failed"
     CANCELLED = "cancelled"
+
+
+FINISHED_STATUSES = (JobStatus.SUCCEEDED, JobStatus.FAILED, JobStatus.CANCELLED)
 
 
 class QueueFull(RuntimeError):
@@ -93,11 +96,21 @@ class Job:
 
     @property
     def done(self) -> bool:
-        return self.status in (JobStatus.SUCCEEDED, JobStatus.FAILED, JobStatus.CANCELLED)
+        return self.status in FINISHED_STATUSES
 
     def expired(self, cutoff: float) -> bool:
         last_change = self.edited_at or self.finished_at
         return self.done and last_change is not None and last_change < cutoff
+
+
+@dataclass(frozen=True)
+class JobStats:
+    queued: int
+    running: int
+    queue_limit: int
+    finished: dict[tuple[str, str], int]
+    audio_seconds: dict[str, float]
+    processing_seconds: dict[str, float]
 
 
 class JobQueue:
@@ -125,6 +138,9 @@ class JobQueue:
         self._active_run: DiarizationRun | None = None
         self._stopping = False
         self._cond = threading.Condition()
+        self._finished_counts: Counter[tuple[str, str]] = Counter()
+        self._audio_seconds: Counter[str] = Counter()
+        self._processing_seconds: Counter[str] = Counter()
 
     def start(self) -> None:
         leftover = sum(1 for _ in self._work_dir.iterdir()) if self._work_dir.is_dir() else 0
@@ -303,6 +319,23 @@ class JobQueue:
                 for j in jobs
             ]
 
+    def stats(self) -> JobStats:
+        with self._cond:
+            return JobStats(
+                queued=len(self._pending),
+                running=sum(1 for j in self._jobs.values() if j.status is JobStatus.RUNNING),
+                queue_limit=self._max_queue,
+                finished=dict(self._finished_counts),
+                audio_seconds=dict(self._audio_seconds),
+                processing_seconds=dict(self._processing_seconds),
+            )
+
+    def _record_finished(self, job: Job) -> None:
+        self._finished_counts[(job.model_id, job.status.value)] += 1
+        if job.status is JobStatus.SUCCEEDED:
+            self._audio_seconds[job.model_id] += job.transcript.audio_seconds
+            self._processing_seconds[job.model_id] += job.transcript.processing_seconds
+
     def cancel(self, job_id: str) -> bool:
         with self._cond:
             job = self._jobs.get(job_id)
@@ -312,6 +345,7 @@ class JobQueue:
                 self._pending.remove(job_id)
                 job.status = JobStatus.CANCELLED
                 job.finished_at = time.time()
+                self._record_finished(job)
                 job.audio_path.unlink(missing_ok=True)
                 log.info("工作 %s 已取消", job_id)
                 return True
@@ -677,6 +711,9 @@ class JobQueue:
                     job.speakers_progress = None
             finally:
                 stop.set()
+            with self._cond:
+                if job.done:
+                    self._record_finished(job)
 
     def _process(self, job: Job) -> None:
         started = time.perf_counter()

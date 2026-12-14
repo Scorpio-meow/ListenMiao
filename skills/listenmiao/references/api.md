@@ -2,11 +2,11 @@
 
 Use the API only for what `<asr>` does not cover: editing segment text or timing, counting hotword tokens, and (when the user asks) retuning, switching the hardware profile or updating. The full, machine-readable spec is `docs/openapi.yaml` in the install folder or <https://raw.githubusercontent.com/Scorpio-meow/ListenMiao/main/docs/openapi.yaml>; it is long, so search it for the operation you need instead of reading it whole.
 
-All paths are under `/api` on the service URL. Errors come back as `{"detail": "<reason>"}` (422 validation errors: `detail` is a list).
+All paths except `/metrics` are under `/api` on the service URL. Errors come back as `{"detail": "<reason>"}` (422 validation errors: `detail` is a list).
 
 ## Authentication and host names
 
-- When the service has an access token, send `Authorization: Bearer $ASR_ACCESS_TOKEN` on every request except `GET /api/health`. Reference the environment variable; never paste the token into a command line you show the user.
+- When the service has an access token, send `Authorization: Bearer $ASR_ACCESS_TOKEN` on every request except `GET /api/health` and `GET /metrics`. Reference the environment variable; never paste the token into a command line you show the user.
 - The `Host` you connect with must be in `ASR_ALLOWED_HOSTS`, otherwise every request gets 400. Locally use `127.0.0.1` or `localhost`.
 
 ## Non-ASCII request bodies on Windows
@@ -24,6 +24,7 @@ Git Bash, Linux and macOS shells send UTF-8 and are fine. Prefer `<asr>` wheneve
 | Method and path | Use |
 | --- | --- |
 | `GET /api/health` | `{"status": "ok"}` when the service is up |
+| `GET /metrics` | Prometheus text-format metrics for monitoring systems: queued and running jobs and burn-ins, finished counts, audio and recognition seconds, model state, inference process system memory (not GPU memory). No token needed; the scraper's host name must be in `ASR_ALLOWED_HOSTS` |
 | `GET /api/config` | Models and their state, hardware profile, diarization and punctuation availability, export formats, limits, and `version` (`current`, `released` date) |
 | `GET /api/update` | Asks GitHub for the latest release: `current`, `latest`, `newer`, `published`, `url`, and `how`, the instructions to follow when this install can't update from the web app (`null` when it can). 502 when GitHub is unreachable. |
 | `POST /api/update` | 202 `{"restarting": true}`: the service shuts down and its start script installs the latest release and restarts it. 409 with the reason while jobs or burn-ins are running, or when `how` isn't `null`. Only on the user's request; prefer letting them click 立即更新 in the web app. |

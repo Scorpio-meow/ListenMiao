@@ -18,7 +18,7 @@ from urllib.parse import quote
 from fastapi import BackgroundTasks, Body, FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.exception_handlers import http_exception_handler, request_validation_exception_handler
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import FileResponse, JSONResponse, Response
+from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 from starlette.exceptions import HTTPException as StarletteHTTPException
@@ -47,6 +47,7 @@ from .jobs import (
     TranscriptInvalid,
 )
 from .logsetup import project, remove_tree
+from .metrics import MEDIA_TYPE, exposition, service_families
 from .performance import PerformanceLog, memory_now
 from .punctuation import PunctuationService
 from .renders import SOURCE_NAME, RenderQueue, RenderQueueFull
@@ -76,7 +77,7 @@ _SESSION_PURPOSE = b"breeze-asr-session"
 _SESSION_MAX_AGE_SECONDS = 400 * 24 * 60 * 60
 _LOGIN_FAILURES_PER_MINUTE = 10
 _TOO_MANY_ATTEMPTS = "嘗試太多次，請一分鐘後再試"
-_PUBLIC_API_PATHS = frozenset({"/api/health", "/api/session"})
+_PUBLIC_API_PATHS = frozenset({"/api/health", "/api/session", "/metrics"})
 _CSP = (
     "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; "
     "media-src 'self' blob:; connect-src 'self'; object-src 'none'; base-uri 'none'; "
@@ -569,6 +570,13 @@ def create_app(settings: Settings) -> FastAPI:
     @app.get("/api/health")
     def health() -> dict:
         return {"status": "ok"}
+
+    @app.get("/metrics", response_class=PlainTextResponse)
+    def metrics() -> PlainTextResponse:
+        families = service_families(
+            version, inference.snapshot(), inference.memory_bytes(), queue.stats(), renders.stats()
+        )
+        return PlainTextResponse(exposition(families), media_type=MEDIA_TYPE)
 
     @app.post("/api/session", status_code=204)
     def login(body: SessionLogin, request: Request) -> Response:

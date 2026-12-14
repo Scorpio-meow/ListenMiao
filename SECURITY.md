@@ -25,7 +25,7 @@
 
 ## 已有的防護
 
-- 設定 `ASR_ACCESS_TOKEN` 後，除了健康檢查、登入端點與網頁本身的靜態檔案，所有請求（包括 API 規格與匯出、下載）都要帶權杖：程式用 `Authorization: Bearer`，瀏覽器用登入後的 cookie。權杖以固定時間比對。
+- 設定 `ASR_ACCESS_TOKEN` 後，除了健康檢查、監控指標（`/metrics`）、登入端點與網頁本身的靜態檔案，所有請求（包括 API 規格與匯出、下載）都要帶權杖：程式用 `Authorization: Bearer`，瀏覽器用登入後的 cookie。權杖以固定時間比對。監控指標只有工作數、音訊與處理秒數、版本與模型狀態，沒有檔名、逐字稿或錄音內容，但連得到服務的人都看得到使用量。
 - 登入用的 cookie 是 `HttpOnly`、`SameSite=Strict`，以 HTTPS 開啟時加上 `Secure`；值是由權杖導出的雜湊，不是權杖本身。
 - 一分鐘內權杖錯 10 次（網頁登入與 `Authorization: Bearer` 合計），這一分鐘內的登入與帶 `Authorization: Bearer` 的請求一律拒絕，連正確的權杖也一樣；已經登入的瀏覽器不受影響。帶錯權杖的 `Authorization: Bearer` 請求會連同來源位址記在日誌裡，不記權杖本身。
 - 上傳檔只允許常見音訊／影片容器格式與本機檔案協定，避免偽裝成音檔的播放清單讀取其他檔案或網址。

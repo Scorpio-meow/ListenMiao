@@ -2,13 +2,13 @@
 
 [README](../README.md) · [部署](deployment.md) · [設定](configuration.md) · [運作方式](how-it-works.md) · **API** · [命令列、MCP 與 Skill](cli.md) · [效能實測](benchmarks.md) · [疑難排解](troubleshooting.md)
 
-網頁用的就是這組 API，所有路徑都在 `/api` 底下。機器可讀的完整規格是 [`openapi.yaml`](openapi.yaml)（OpenAPI 3.2，含每個欄位、狀態碼與範例，可匯入 Postman、Insomnia 等工具）；服務執行時 `/api/openapi.json` 另有 FastAPI 自動產生的簡略版。
+網頁用的就是這組 API，除了給監控系統抓取的 `/metrics`，所有路徑都在 `/api` 底下。機器可讀的完整規格是 [`openapi.yaml`](openapi.yaml)（OpenAPI 3.2，含每個欄位、狀態碼與範例，可匯入 Postman、Insomnia 等工具）；服務執行時 `/api/openapi.json` 另有 FastAPI 自動產生的簡略版。
 
 **本頁**：[存取權杖](#存取權杖) · [錯誤](#錯誤) · [一次完整的辨識](#一次完整的辨識) · [端點一覽](#端點一覽) · [服務狀態與登入](#服務狀態與登入) · [設定與更新](#設定與更新) · [硬體](#硬體) · [詞彙表與熱詞](#詞彙表與熱詞) · [辨識工作](#辨識工作) · [燒錄字幕](#燒錄字幕) · [語者庫](#語者庫)
 
 ## 存取權杖
 
-服務設定了[存取權杖](configuration.md#存取權杖)時，除了 `GET /api/health`、`POST /api/session` 與網頁本身的靜態檔案，每個請求都要帶權杖：
+服務設定了[存取權杖](configuration.md#存取權杖)時，除了 `GET /api/health`、`GET /metrics`、`POST /api/session` 與網頁本身的靜態檔案，每個請求都要帶權杖：
 
 - 程式（curl、命令列工具、MCP server）：每個請求帶 `Authorization: Bearer <權杖>`。
 - 瀏覽器：先用 [`POST /api/session`](#post-apisession) 登入，之後靠 cookie。
@@ -46,6 +46,7 @@ curl -o meeting.srt http://127.0.0.1:7860/api/jobs/<id>/export/srt
 | 方法 | 路徑 | 說明 |
 | --- | --- | --- |
 | `GET` | [`/api/health`](#get-apihealth) | 服務是否正常運作 |
+| `GET` | [`/metrics`](#get-metrics) | 給監控系統抓取的指標 |
 | `POST` | [`/api/session`](#post-apisession) | 用存取權杖登入網頁 |
 | `POST` | [`/api/client-errors`](#post-apiclient-errors) | 網頁回報錯誤到日誌 |
 | `GET` | [`/api/config`](#get-apiconfig) | 模型、硬體與各項功能的狀態，匯出格式與上限 |
@@ -78,6 +79,28 @@ curl -o meeting.srt http://127.0.0.1:7860/api/jobs/<id>/export/srt
 ### GET /api/health
 
 **回應：** 200 `{"status": "ok"}`
+
+### GET /metrics
+
+給 Prometheus、VictoriaMetrics 這類監控系統定期抓取。不需要權杖：內容只有數量、秒數、版本與模型狀態，沒有檔名、逐字稿或錄音內容；但服務[開放其他電腦連線](deployment.md#讓其他電腦連線)時，連得到的人都看得到使用量。
+
+監控系統抓取時用的主機名稱也要列在 `ASR_ALLOWED_HOSTS`，沒列入會回 400（見[設定](configuration.md#接受的主機名稱)）。例如 Prometheus 和 ListenMiao 在同一個 Docker 網路、用 `listenmiao:7860` 抓時，要把 `listenmiao` 加進去。
+
+**回應：** 200，Prometheus 文字格式（`text/plain; version=0.0.4`）。`_total` 結尾的是計數，從服務啟動時的 0 開始累加，重新啟動後歸零；每個模型的計數一開始就列出。
+
+| 指標 | 標籤 | 意義 |
+| --- | --- | --- |
+| `listenmiao_info` | `version` | 版本，值固定是 1 |
+| `listenmiao_jobs` | `status`：`queued`、`running` | 排隊中與處理中的辨識工作數 |
+| `listenmiao_job_queue_limit` | | 排隊上限（`ASR_MAX_QUEUE`） |
+| `listenmiao_jobs_finished_total` | `model`、`status`：`succeeded`、`failed`、`cancelled` | 結束的辨識工作數 |
+| `listenmiao_audio_seconds_total` | `model` | 成功的工作的音訊秒數 |
+| `listenmiao_processing_seconds_total` | `model` | 成功的工作的辨識秒數，同 `GET /api/performance` 的 `processing_seconds`：只算辨識，不含分辨說話者與自動標點；除以音訊秒數就是每秒音訊要辨識幾秒 |
+| `listenmiao_model_state` | `model`、`state` | 模型目前的狀態，放在 `state` 標籤，值固定是 1；狀態同 [`GET /api/config`](#get-apiconfig) 的 `models[].state` |
+| `listenmiao_inference_running` | | 推論行程在執行是 1；還沒啟動或[閒置後結束](configuration.md#env)是 0 |
+| `listenmiao_inference_memory_bytes` | | 推論行程使用的系統記憶體，不含顯示卡記憶體，顯示卡記憶體要另外用顯示卡的監控工具抓；推論行程沒有在執行時不列出 |
+| `listenmiao_renders` | `status`：`queued`、`running` | 排隊中與處理中的燒錄字幕工作數 |
+| `listenmiao_renders_finished_total` | `status`：`succeeded`、`failed`、`cancelled` | 結束的燒錄字幕工作數 |
 
 ### POST /api/session
 

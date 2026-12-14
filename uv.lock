@@ -588,7 +588,7 @@ wheels = [
 
 [[package]]
 name = "listenmiao"
-version = "0.7.25"
+version = "0.7.26"
 source = { virtual = "." }
 default-groups = ["cpu"]
 dependencies = [

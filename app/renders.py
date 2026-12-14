@@ -5,7 +5,7 @@ import secrets
 import subprocess
 import threading
 import time
-from collections import deque
+from collections import Counter, deque
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -17,6 +17,7 @@ from .logsetup import log_stderr, remove_tree
 log = logging.getLogger(__name__)
 
 SOURCE_NAME = "source"
+FINISHED_STATUSES = ("succeeded", "failed", "cancelled")
 _SUBTITLES_NAME = "subtitles.ass"
 _OUTPUT_NAME = "output.mp4"
 _VIDEO_PRESET = "veryfast"
@@ -45,11 +46,18 @@ class Render:
 
     @property
     def done(self) -> bool:
-        return self.status in ("succeeded", "failed", "cancelled")
+        return self.status in FINISHED_STATUSES
 
     @property
     def output(self) -> Path:
         return self.directory / _OUTPUT_NAME
+
+
+@dataclass(frozen=True)
+class RenderStats:
+    queued: int
+    running: int
+    finished: dict[str, int]
 
 
 def _filter_path(path: Path) -> str:
@@ -66,6 +74,7 @@ class RenderQueue:
         self._pending: deque[str] = deque()
         self._stopping = False
         self._cond = threading.Condition()
+        self._finished: Counter[str] = Counter()
 
     def start(self) -> None:
         leftover = sum(1 for _ in self._work_dir.iterdir()) if self._work_dir.is_dir() else 0
@@ -113,6 +122,14 @@ class RenderQueue:
         with self._cond:
             return any(not r.done for r in self._renders.values())
 
+    def stats(self) -> RenderStats:
+        with self._cond:
+            return RenderStats(
+                queued=len(self._pending),
+                running=sum(1 for r in self._renders.values() if r.status in ("running", "cancelling")),
+                finished=dict(self._finished),
+            )
+
     def log_unfinished(self) -> None:
         with self._cond:
             unfinished = [(r.id, r.job_id, r.status) for r in self._renders.values() if not r.done]
@@ -159,6 +176,7 @@ class RenderQueue:
         render.error = error
         render.finished_at = time.time()
         render.process = None
+        self._finished[status] += 1
 
     def _purge_expired(self) -> None:
         cutoff = time.time() - self._ttl_seconds

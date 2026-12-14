@@ -209,6 +209,8 @@ NVIDIA 顯示卡改用 `uv sync --frozen --no-default-groups --group cu130`（AM
 3. 把其他電腦要用的 IP 或名稱加進 `ASR_ALLOWED_HOSTS`，例如 `ASR_ALLOWED_HOSTS=127.0.0.1,localhost,192.168.1.10`（見[設定](configuration.md#接受的主機名稱)）；沒列入的名稱會回 400。
 4. 其他電腦開啟 `http://<這台電腦的 IP>:7860`，輸入權杖；同一個瀏覽器之後不必再輸入。
 
+健康檢查 `/api/health` 與給監控系統抓取的 [`/metrics`](api.md#get-metrics) 不需要權杖，開放後連得到服務的人都看得到使用量（工作數、音訊秒數、模型狀態），看不到檔名與內容。
+
 以 http 連線時，權杖、錄音與逐字稿都以明文傳送，只適合信任的區網。瀏覽器也只允許 HTTPS 或 `localhost` 的網頁使用麥克風，以 http 開啟時按「錄音」只會提示原因。要錄音或網路不完全可信時，改用[下一節](#從手機或平板使用)的 HTTPS 做法。
 
 只想在區網某台桌機的 Chrome 或 Edge 測試錄音，可以在那台電腦開 `chrome://flags/#unsafely-treat-insecure-origin-as-secure`（Edge 是 `edge://flags/#unsafely-treat-insecure-origin-as-secure`），把「Insecure origins treated as secure」改成 Enabled，填入服務的完整網址（含 `http://` 與埠號，例如 `http://192.168.1.10:7860`，多個用逗號分隔），再按 Relaunch。這個設定只對那台電腦的瀏覽器有效，手機瀏覽器沒有這個選項。

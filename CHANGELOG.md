@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+## [0.7.26] - 2026-12-14
+
+### Added
+
+- 新增 `GET /metrics`，以 Prometheus 文字格式提供監控指標，給 Prometheus、VictoriaMetrics 這類監控系統定期抓取：排隊中與處理中的辨識工作數與排隊上限、各模型成功／失敗／取消的工作數、成功的工作的音訊秒數與辨識秒數、各模型目前的狀態、推論行程是否在執行與使用的記憶體、燒錄字幕的排隊數與結束數，以及版本。計數從服務啟動時的 0 開始，重新啟動後歸零。指標清單見 [API](docs/api.md#get-metrics)。
+- **注意**：`/metrics` 和 `/api/health` 一樣不需要存取權杖。內容只有數量、秒數、版本與模型狀態，沒有檔名、逐字稿或錄音內容，但開放其他電腦連線時，連得到服務的人都看得到使用量。
+
 ## [0.7.25] - 2026-12-13
 
 ### Added
@@ -588,7 +595,8 @@
 - 在不能錄音的網址按「錄音」，狀態列說明原因與瀏覽器的設定方式。
 - 所有回應加上 `Cache-Control: no-cache`，更新版本後瀏覽器不會繼續使用舊的前端程式。
 
-[Unreleased]: https://github.com/Scorpio-meow/ListenMiao/compare/v0.7.25...HEAD
+[Unreleased]: https://github.com/Scorpio-meow/ListenMiao/compare/v0.7.26...HEAD
+[0.7.26]: https://github.com/Scorpio-meow/ListenMiao/compare/v0.7.25...v0.7.26
 [0.7.25]: https://github.com/Scorpio-meow/ListenMiao/compare/v0.7.24...v0.7.25
 [0.7.24]: https://github.com/Scorpio-meow/ListenMiao/compare/v0.7.23...v0.7.24
 [0.7.23]: https://github.com/Scorpio-meow/ListenMiao/compare/v0.7.22...v0.7.23
