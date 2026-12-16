@@ -43,7 +43,7 @@ classifiers = [
 ]
 dependencies = [
     "fastapi==0.166.0",
-    "uvicorn==0.55.0",
+    "uvicorn==0.56.0",
     "python-multipart==0.0.34",
     "httpx==0.29.0",
     "imageio-ffmpeg==0.8.2",
