@@ -651,7 +651,7 @@ requires-dist = [
     { name = "openvino-telemetry", specifier = "==2026.5.1" },
     { name = "openvino-tokenizers", specifier = "==2026.5.0.0" },
     { name = "optimum", specifier = "==2.3.1" },
-    { name = "optimum-intel", specifier = "==2.3.0" },
+    { name = "optimum-intel", specifier = "==2.4.0" },
     { name = "psutil", specifier = "==7.2.2" },
     { name = "pystray", marker = "sys_platform == 'win32'", specifier = "==0.19.5" },
     { name = "python-multipart", specifier = "==0.0.34" },
@@ -1109,7 +1109,7 @@ wheels = [
 
 [[package]]
 name = "optimum-intel"
-version = "2.3.0"
+version = "2.4.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "huggingface-hub" },
@@ -1131,9 +1131,9 @@ dependencies = [
     { name = "torchvision", version = "0.29.1+rocm7.2", source = { registry = "https://download.pytorch.org/whl/rocm7.2" }, marker = "extra == 'group-10-listenmiao-rocm72' or (extra == 'group-10-listenmiao-cpu' and extra == 'group-10-listenmiao-cu130')" },
     { name = "transformers" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/dc/cc/178bebd7c8d7efc0954ad8171da8dc5dabfa729d934ad0661b2671f1d9ba/optimum_intel-2.3.0.tar.gz", hash = "sha256:c77a65f2f27079df1a3dc5135ec037c9f64b9b8ab41885917ddd5201052d5b0d", size = 571209, upload-time = "2026-11-30T15:05:18.755Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/fd/27/8e3b90d616bfc291f3e30e15d231bf4434f6ef84e2f44909b3323d0ae801/optimum_intel-2.4.0.tar.gz", hash = "sha256:5514f0ce54cff2a44d20fd6007719b3b7c95781f09fed741621dec3e1b921d34", size = 580925, upload-time = "2026-12-09T15:12:16.667Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/8f/2f/b77005eb27b4dd54facce35ae99644767241fc366bbe595e8f88809406d7/optimum_intel-2.3.0-py3-none-any.whl", hash = "sha256:674e0c0bf29e4d20bd4a61894ff8ba1f5e3d6eeb00543a97c2e978671e6f97f4", size = 605098, upload-time = "2026-11-30T15:05:17.164Z" },
+    { url = "https://files.pythonhosted.org/packages/7c/ea/32b4795d7c04a93bc38abfacb6faad486c4a81943f6d5b58828214b5c238/optimum_intel-2.4.0-py3-none-any.whl", hash = "sha256:0df70c1de2d5a17eb794509ed19708381175ed0dfe1fd1ccfe48f74443a9e052", size = 614921, upload-time = "2026-12-09T15:12:15.151Z" },
 ]
 
 [[package]]
