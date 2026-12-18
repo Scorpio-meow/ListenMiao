@@ -3,7 +3,7 @@ $self: https://raw.githubusercontent.com/Scorpio-meow/ListenMiao/main/docs/opena
 info:
   title: ListenMiao
   summary: 本機語音辨識服務的 HTTP API：上傳錄音、取得逐字稿、編輯字幕、匯出檔案與燒錄字幕。
-  version: 0.7.26
+  version: 0.7.27
   license:
     name: MIT
     identifier: MIT
@@ -191,7 +191,7 @@ paths:
                   serializedValue: |
                     # HELP listenmiao_info Version of the running service.
                     # TYPE listenmiao_info gauge
-                    listenmiao_info{version="0.7.26"} 1
+                    listenmiao_info{version="0.7.27"} 1
                     # HELP listenmiao_jobs Transcription jobs waiting in the queue or being processed.
                     # TYPE listenmiao_jobs gauge
                     listenmiao_jobs{status="queued"} 0

@@ -4,6 +4,12 @@
 
 ## [Unreleased]
 
+## [0.7.27] - 2026-12-18
+
+### Changed
+
+- 相依套件 fastapi 升到 0.168.3、uvicorn 升到 0.58.0、python-multipart 升到 0.0.36、sherpa-onnx 升到 2.0.4、optimum-intel 升到 2.4.0，openvino、openvino-tokenizers、openvino-genai 一起升到 2026.5.1，間接使用的套件也升到目前能用的最新版。
+
 ## [0.7.26] - 2026-12-14
 
 ### Added
@@ -595,7 +601,8 @@
 - 在不能錄音的網址按「錄音」，狀態列說明原因與瀏覽器的設定方式。
 - 所有回應加上 `Cache-Control: no-cache`，更新版本後瀏覽器不會繼續使用舊的前端程式。
 
-[Unreleased]: https://github.com/Scorpio-meow/ListenMiao/compare/v0.7.26...HEAD
+[Unreleased]: https://github.com/Scorpio-meow/ListenMiao/compare/v0.7.27...HEAD
+[0.7.27]: https://github.com/Scorpio-meow/ListenMiao/compare/v0.7.26...v0.7.27
 [0.7.26]: https://github.com/Scorpio-meow/ListenMiao/compare/v0.7.25...v0.7.26
 [0.7.25]: https://github.com/Scorpio-meow/ListenMiao/compare/v0.7.24...v0.7.25
 [0.7.24]: https://github.com/Scorpio-meow/ListenMiao/compare/v0.7.23...v0.7.24
