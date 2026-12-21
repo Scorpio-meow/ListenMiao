@@ -24,14 +24,14 @@ jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           fetch-depth: 0
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951
       - run: uv run --frozen --only-group site python site/tools/subset_fonts.py check --font site/fonts/noto-sans-tc.woff2 site/index.html site/404.html site/main.js site/styles.css site/film/index.html site/film/film.js
       - run: rsync -a --exclude tools site/ _site/
       - id: pages
-        uses: actions/configure-pages@v6
+        uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d
       - id: film
         run: python3 site/tools/stamp_film.py --root _site --source site --base-url "$BASE_URL" --home index.html --watch film/index.html >> "$GITHUB_OUTPUT"
         env:
@@ -47,7 +47,7 @@ jobs:
           FILM_URL: ${{ steps.film.outputs.url }}
           FILM_LASTMOD: ${{ steps.film.outputs.lastmod }}
           GH_TOKEN: ${{ github.token }}
-      - uses: actions/upload-pages-artifact@v5
+      - uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf
         with:
           path: _site
 
@@ -59,4 +59,4 @@ jobs:
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - id: deployment
-        uses: actions/deploy-pages@v5
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346

@@ -57,3 +57,53 @@ def test_a_release_is_one_zip_with_its_file_list_and_checksum(tmp_path):
 def test_every_path_in_the_release_list_exists():
     listed = (ROOT / "release-files.txt").read_text(encoding="utf-8").split()
     assert [path for path in listed if not (ROOT / path).exists()] == []
+
+
+def test_install_commands_and_doc_links_point_at_the_current_release():
+    assert _release_tool().stale_pins(ROOT) == []
+
+
+def test_pins_that_lag_behind_or_are_missing_are_reported(tmp_path):
+    release = _release_tool()
+    (tmp_path / "pyproject.toml").write_text(
+        '[project]\nversion = "0.8.0"\n[project.urls]\nHomepage = "https://github.com/Scorpio-meow/ListenMiao"\n',
+        encoding="utf-8",
+    )
+    pages = {
+        "README.md": "bunx skills add Scorpio-meow/ListenMiao@v0.8.0 --skill listenmiao -g",
+        "docs/cli.md": "bunx skills add Scorpio-meow/ListenMiao@v0.7.9 --skill listenmiao -g\n"
+        "gh skill install Scorpio-meow/ListenMiao listenmiao --pin v0.8.0",
+        "skills/listenmiao/references/api.md": "<https://raw.githubusercontent.com/Scorpio-meow/ListenMiao/main/docs/openapi.yaml>",
+        "skills/listenmiao/references/setup.md": "<https://github.com/Scorpio-meow/ListenMiao/tree/v0.8.0/docs>",
+        "site/index.html": "<code>bunx skills add Scorpio-meow/ListenMiao@v0.8.0</code>，"
+        '<a href="https://github.com/Scorpio-meow/ListenMiao/tree/v0.8.0">說明</a>見 Scorpio-meow/ListenMiao@v0.8.0。',
+    }
+    for relative, text in pages.items():
+        (tmp_path / relative).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / relative).write_text(text, encoding="utf-8")
+
+    assert release.stale_pins(tmp_path) == [
+        "docs/cli.md 指向 v0.7.9",
+        "skills/listenmiao/references/api.md 沒有指向版本標籤的網址或指令",
+    ]
+
+
+def test_install_scripts_and_the_dockerfile_use_the_same_uv():
+    assert _release_tool().uv_mismatches(ROOT) == []
+
+
+def test_a_uv_version_that_drifts_or_is_missing_is_reported(tmp_path):
+    files = {
+        "Dockerfile": "FROM ghcr.io/astral-sh/uv:0.13.7@sha256:abc AS uv\n",
+        "scripts/install.sh": "curl -LsSf https://astral.sh/uv/0.13.6/install.sh | sh\n",
+        "scripts/install.ps1": "\ufeffInvoke-RestMethod https://astral.sh/uv/install.ps1 | Invoke-Expression\n",
+    }
+    for relative, text in files.items():
+        (tmp_path / relative).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / relative).write_text(text, encoding="utf-8")
+
+    assert _release_tool().uv_mismatches(tmp_path) == [
+        "scripts/install.ps1 沒有指定 uv 的版本",
+        "Dockerfile 用 uv 0.13.7",
+        "scripts/install.sh 用 uv 0.13.6",
+    ]

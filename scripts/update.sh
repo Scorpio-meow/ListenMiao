@@ -13,14 +13,8 @@ if ! command -v uv >/dev/null 2>&1; then
     exit 1
   fi
 fi
-homepage="$(sed -n 's/^Homepage = "\(.*\)"$/\1/p' pyproject.toml)"
-if [ -z "$homepage" ]; then
-  echo "這個版本的 pyproject.toml 沒有記錄下載位置（0.3.0 以前的版本），請到 GitHub 的 Releases 頁面手動下載新版" >&2
-  exit 1
-fi
-mkdir -p .update
-echo "下載最新的更新程式…"
-curl -fsSL -o .update/update.py "$homepage/releases/latest/download/update.py"
+echo "下載最新的更新程式並驗證來源證明…"
+uv run --no-sync python -m app.update --root . fetch
 
 uv run --no-sync python .update/update.py --root . apply
 if ! group="$(uv run --no-sync python .update/update.py --root . group)" \

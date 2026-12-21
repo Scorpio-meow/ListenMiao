@@ -9,6 +9,7 @@ import re
 import sys
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 import uuid
 from collections.abc import Callable, Iterator
@@ -19,7 +20,12 @@ POLL_SECONDS = 2.0
 REQUEST_SECONDS = 60.0
 CHUNK_BYTES = 1 << 20
 LOCAL_ALIASES = {"0.0.0.0": "127.0.0.1", "::": "::1"}
+LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1", "0.0.0.0", "::"})
+SCHEME_PORTS = {"http": 80, "https": 443}
 TOKEN_OFF = "off"
+ACCESS_TOKEN = "ASR_ACCESS_TOKEN"
+AGENT_TOKEN = "ASR_AGENT_TOKEN"
+BACKENDS = {"local": "本機", "remote": "遠端（音訊會送到別台機器）"}
 STAGES = {
     "preparing": "準備模型",
     "loading": "載入模型",
@@ -63,9 +69,50 @@ def service_url(explicit: str | None) -> str:
     return f"http://[{host}]:{port}" if ":" in host else f"http://{host}:{port}"
 
 
-def access_token() -> str | None:
-    raw = (os.environ.get("ASR_ACCESS_TOKEN") or "").strip()
+def _token_from(name: str) -> str | None:
+    raw = (os.environ.get(name) or "").strip()
     return raw if raw and raw != TOKEN_OFF else None
+
+
+def token_variable() -> str:
+    return AGENT_TOKEN if _token_from(AGENT_TOKEN) is not None else ACCESS_TOKEN
+
+
+def access_token() -> str | None:
+    return _token_from(token_variable())
+
+
+def _address(url: str) -> tuple[str, int]:
+    parts = urllib.parse.urlsplit(url)
+    try:
+        port = parts.port
+    except ValueError as exc:
+        raise ServiceError(f"服務網址的埠號不正確：{url}") from exc
+    if parts.scheme not in SCHEME_PORTS or not parts.hostname:
+        raise ServiceError(f"服務網址要以 http:// 或 https:// 開頭，並包含主機名稱：{url}")
+    return parts.hostname, SCHEME_PORTS[parts.scheme] if port is None else port
+
+
+def _same_host(first: str, second: str) -> bool:
+    first, second = first.lower(), second.lower()
+    return first == second or (first in LOOPBACK_HOSTS and second in LOOPBACK_HOSTS)
+
+
+def _configured(host: str, port: int) -> bool:
+    expected_host = (os.environ.get("ASR_HOST") or "").strip().strip("[]")
+    expected_port = (os.environ.get("ASR_PORT") or "").strip()
+    if not expected_host or not expected_port.isdigit():
+        return False
+    return _same_host(host, expected_host) and port == int(expected_port)
+
+
+def connect(explicit: str | None) -> AsrClient:
+    url = service_url(explicit)
+    if explicit is None or _configured(*_address(explicit)):
+        return AsrClient(url, access_token())
+    client = AsrClient(url, None)
+    client.token_withheld = access_token() is not None
+    return client
 
 
 class Multipart:
@@ -101,6 +148,7 @@ class AsrClient:
     def __init__(self, base_url: str, token: str | None) -> None:
         self.base_url = base_url
         self.uses_token = token is not None
+        self.token_withheld = False
         self._token = token
         self._opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect)
 
@@ -117,17 +165,27 @@ class AsrClient:
 
     def _error(self, exc: urllib.error.HTTPError) -> ServiceError:
         if exc.code == 401:
-            return ServiceError(
-                f"{self.base_url} 需要存取權杖：請把環境變數 ASR_ACCESS_TOKEN 設成和服務 .env 相同的值"
-                if not self.uses_token
-                else f"{self.base_url} 拒絕這個存取權杖：請確認 ASR_ACCESS_TOKEN 和服務 .env 的值相同"
-            )
+            return ServiceError(self._unauthorized())
         try:
             detail = json.loads(exc.read().decode("utf-8")).get("detail")
         except (ValueError, AttributeError, OSError, http.client.HTTPException):
             detail = None
         error = {404: NotFoundError, 409: ConflictError}.get(exc.code, ServiceError)
         return error(detail if isinstance(detail, str) else f"HTTP {exc.code}")
+
+    def _unauthorized(self) -> str:
+        if self.uses_token:
+            return f"{self.base_url} 拒絕這個存取權杖：請確認 {token_variable()} 和服務 .env 的值相同"
+        if self.token_withheld:
+            return (
+                f"{self.base_url} 需要存取權杖，但權杖只會送到 ASR_HOST、ASR_PORT 指定的服務，這次沒有帶上。"
+                "要連別台有權杖的服務，請改用這兩個環境變數指定；HTTPS 的網址要在同一次執行同時用 --url 指定，"
+                "並把 ASR_HOST、ASR_PORT 設成網址裡的主機與埠，不要留在 shell 設定裡，否則沒帶 --url 時權杖會以明文送出"
+            )
+        return (
+            f"{self.base_url} 需要存取權杖：請把環境變數 ASR_ACCESS_TOKEN 設成和服務 .env 相同的值；"
+            "服務設了代理專用權杖時，也可以改設 ASR_AGENT_TOKEN"
+        )
 
     def _read(self, method: str, path: str, body=None, headers: dict | None = None, timeout: float | None = None):
         with self._open(method, path, body, headers, timeout) as response:
@@ -394,6 +452,7 @@ def _status(client: AsrClient, _: argparse.Namespace) -> int:
         speed = model["seconds_per_audio_second"]
         tags = [
             "預設" if model["id"] == config["default_model"] else "",
+            BACKENDS[model["backend"]],
             "熱詞" if model["hotwords"] else "",
             f"每秒音訊約 {speed:.2f} 秒" if speed is not None else "",
         ]
@@ -480,7 +539,10 @@ def parser() -> argparse.ArgumentParser:
     root = argparse.ArgumentParser(
         prog="listenmiao.py", description="ListenMiao 命令列工具（只用標準庫，呼叫執行中的服務）"
     )
-    root.add_argument("--url", help="服務網址；沒給時用環境變數 ASR_HOST 與 ASR_PORT")
+    root.add_argument(
+        "--url",
+        help="服務網址；沒給時用環境變數 ASR_HOST 與 ASR_PORT。權杖只送到和 ASR_HOST、ASR_PORT 相同的服務",
+    )
     commands = root.add_subparsers(dest="command", required=True)
 
     transcribe = commands.add_parser("transcribe", help="辨識一個或多個檔案，完成後寫出結果")
@@ -543,7 +605,7 @@ def main() -> None:
         stream.reconfigure(encoding="utf-8", errors="backslashreplace")
     args = parser().parse_args()
     try:
-        sys.exit(args.run(AsrClient(service_url(args.url), access_token()), args))
+        sys.exit(args.run(connect(args.url), args))
     except ServiceError as exc:
         sys.exit(f"錯誤：{exc}")
 

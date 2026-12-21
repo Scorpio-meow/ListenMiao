@@ -2,11 +2,14 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import threading
 from dataclasses import dataclass
+from functools import cached_property
 from pathlib import Path
 
 from .files import write_atomic
+from .transcript import plain_line
 
 log = logging.getLogger(__name__)
 
@@ -36,16 +39,27 @@ class Glossary:
             "replacements": [{"find": r.find, "replace": r.replace} for r in self.replacements],
         }
 
-    def apply(self, text: str) -> str:
+    @cached_property
+    def _table(self) -> dict[str, str]:
+        table: dict[str, str] = {}
         for rule in self.replacements:
-            text = text.replace(rule.find, rule.replace)
-        return text
+            table.setdefault(rule.find, rule.replace)
+        return table
+
+    @cached_property
+    def _pattern(self) -> re.Pattern[str]:
+        return re.compile("|".join(re.escape(find) for find in self._table))
+
+    def apply(self, text: str) -> str:
+        if not self.replacements:
+            return text
+        return self._pattern.sub(lambda found: self._table[found[0]], text)
 
 
 def _line(raw: object, what: str, limit: int, allow_empty: bool) -> str:
     if not isinstance(raw, str):
         raise GlossaryError(f"{what}必須是文字")
-    text = " ".join(raw.split())
+    text = plain_line(raw)
     if not text and not allow_empty:
         raise GlossaryError(f"{what}不可空白")
     if len(text) > limit:

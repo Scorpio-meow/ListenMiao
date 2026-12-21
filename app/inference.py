@@ -19,7 +19,7 @@ from typing import TYPE_CHECKING
 import psutil
 
 from .catalog import Catalog, model_status
-from .config import Settings
+from .config import ConfigError, Settings
 from .hardware import (
     CpuMeter,
     HardwareProfile,
@@ -47,6 +47,7 @@ _NATIVE_LOG = "inference-native.log"
 _PACKAGES = ("openvino", "openvino-genai", "optimum-intel", "transformers", "torch")
 _IDLE_HARDWARE_STATES = frozenset({"ready", "not_needed"})
 _SETTLED_MODEL_STATES = frozenset({"prepared", "ready", "failed"})
+_TRANSCRIBE_UNEXPECTED = "辨識時發生未預期的錯誤，原因記在服務日誌"
 
 
 class InferenceError(RuntimeError):
@@ -134,7 +135,8 @@ def _hardware_config(settings: Settings, catalog: Catalog, events: Queue):
             log.info("自動調校完成，已寫入 %s", path)
     except Exception as exc:
         log.exception("硬體設定失敗")
-        message = f"自動調校失敗：{exc}" if tuning else f"硬體設定失敗：{exc}"
+        reason = str(exc) if isinstance(exc, ConfigError) else "原因記在服務日誌"
+        message = f"自動調校失敗：{reason}" if tuning else f"硬體設定失敗：{reason}"
         events.put(("hardware", {"state": "failed", "error": message, "path": str(path)}))
         return None, message
     log.info(
@@ -203,6 +205,8 @@ def _answer(
     request: tuple, events: Queue, manager: ModelManager, catalog: Catalog, profile: HardwareProfile | None
 ) -> None:
     from .audio import SAMPLE_RATE, load_audio
+    from .backend_remote import RemoteError
+    from .engine import ModelUnavailable
 
     job_id, model_id, audio_path, hotwords = request
     try:
@@ -232,7 +236,8 @@ def _answer(
         events.put(("done", job_id, transcript.to_dict()))
     except Exception as exc:
         log.exception("工作 %s 辨識失敗；%s", job_id, memory_usage())
-        events.put(("failed", job_id, str(exc)))
+        safe = isinstance(exc, ModelUnavailable | RemoteError)
+        events.put(("failed", job_id, str(exc) if safe else _TRANSCRIBE_UNEXPECTED))
 
 
 @dataclass

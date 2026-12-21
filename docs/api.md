@@ -8,12 +8,14 @@
 
 ## 存取權杖
 
-服務設定了[存取權杖](configuration.md#存取權杖)時，除了 `GET /api/health`、`GET /metrics`、`POST /api/session` 與網頁本身的靜態檔案，每個請求都要帶權杖：
+服務設定了[存取權杖](configuration.md#存取權杖)時，除了 `GET /api/health`、`GET /metrics`、`POST /api/session`、`DELETE /api/session` 與網頁本身的靜態檔案，每個請求都要帶權杖：
 
 - 程式（curl、命令列工具、MCP server）：每個請求帶 `Authorization: Bearer <權杖>`。
-- 瀏覽器：先用 [`POST /api/session`](#post-apisession) 登入，之後靠 cookie。
+- 瀏覽器：先用 [`POST /api/session`](#post-apisession) 登入，之後靠 cookie；用 [`DELETE /api/session`](#delete-apisession) 登出。
 
 `ASR_ACCESS_TOKEN` 是 `off` 時不檢查，兩種都不用帶。
+
+[`ASR_AGENT_TOKEN`](configuration.md#代理專用權杖) 是給 AI 代理用的第二組權杖，同樣放在 `Authorization: Bearer`。它只能做這些事：所有 `GET`，以及送出辨識（`POST /api/jobs`）、計算熱詞（`POST /api/hotwords/count`）、替說話者改名（`PATCH /api/jobs/{id}/speakers/{speaker_id}`）、燒錄字幕（`POST /api/jobs/{id}/renders`）。其他寫入（包括取消工作與刪除燒好的影片）回 403 與 `{"detail": "代理專用權杖不能做這件事，請在網頁操作"}`，也不能用來登入網頁。
 
 ```bash
 curl -H "Authorization: Bearer $ASR_ACCESS_TOKEN" http://127.0.0.1:7860/api/jobs
@@ -25,11 +27,15 @@ curl -H "Authorization: Bearer $ASR_ACCESS_TOKEN" http://127.0.0.1:7860/api/jobs
 
 | 狀態碼 | 情況 |
 | --- | --- |
-| 400 | 請求的 `Host` 標頭（網址裡的主機名稱）不在 `.env` 的 `ASR_ALLOWED_HOSTS` 裡；任何路徑都一樣，curl 等程式也是，見[設定](configuration.md#接受的主機名稱) |
+| 400 | 請求的 `Host` 標頭（網址裡的主機名稱）不在 `.env` 的 `ASR_ALLOWED_HOSTS` 裡；任何路徑都一樣，curl 等程式也是，見[設定](configuration.md#接受的主機名稱)；或需要權杖的請求帶了一個以上的 `Authorization` 標頭：`{"detail": "請求只能帶一個 Authorization 標頭"}` |
 | 401 | 需要權杖卻沒有帶正確的權杖：`{"detail": "需要存取權杖"}` 與 `WWW-Authenticate: Bearer` |
-| 403 | 瀏覽器從其他網站送來的 `POST`、`PUT`、`PATCH`、`DELETE`（`Sec-Fetch-Site` 是 `cross-site` 或 `same-site`）；curl 等不帶這個標頭的程式不受影響 |
-| 422 | 欄位缺少或型別錯誤，`detail` 是陣列 |
-| 429 | 一分鐘內權杖錯了 10 次（網頁登入與 `Authorization: Bearer` 合計），這一分鐘內帶 `Authorization: Bearer` 的請求一律拒絕，連正確的權杖也一樣；已經登入的瀏覽器不受影響 |
+| 403 | 瀏覽器從其他網站送來的 `POST`、`PUT`、`PATCH`、`DELETE`：有 `Sec-Fetch-Site` 時它是 `cross-site` 或 `same-site`；以 http 從其他電腦開啟、瀏覽器不送這個標頭時，`Origin` 的主機名稱與埠號和 `Host` 不同，或 `Origin` 是 `null`。curl 等不帶 `Origin` 的程式不受影響。或用代理專用權杖做它不能做的事 |
+| 411 | `POST`、`PUT`、`PATCH`、`DELETE` 用了分段傳送（`Transfer-Encoding`）；上傳檔案與 `POST /api/session` 沒有 `Content-Length` 也是 411 |
+| 413 | 請求內容超過上限，還沒讀內容就拒絕：`PUT /api/jobs/{id}/transcript` 約 140 MB，其他 JSON 請求約 1.3 MB，上傳檔案見各端點 |
+| 422 | 欄位缺少或型別錯誤，`detail` 是陣列，每項有 `type`、`loc`、`msg`，不會回傳送來的值；數字欄位不接受 `NaN` 與 `Infinity` |
+| 500 | 服務發生未預期的錯誤：`{"detail": "服務發生未預期的錯誤，原因記在服務日誌"}`，細節只記在日誌 |
+| 503 | 排隊中與上傳中的工作已達 `ASR_MAX_QUEUE`；上傳檔案的端點在讀取內容之前就檢查 |
+| 429 | 同一個來源位址（IPv6 以 /64 網段計算）一分鐘內權杖錯了 10 次（網頁登入與 `Authorization: Bearer` 合計），這一分鐘內這個位址帶 `Authorization: Bearer` 的請求一律拒絕，連正確的權杖也一樣；其他位址與已經登入的瀏覽器不受影響。服務在反向代理或 Docker 的連接埠轉送後面時，看到的來源位址可能都一樣 |
 
 ## 一次完整的辨識
 
@@ -48,6 +54,7 @@ curl -o meeting.srt http://127.0.0.1:7860/api/jobs/<id>/export/srt
 | `GET` | [`/api/health`](#get-apihealth) | 服務是否正常運作 |
 | `GET` | [`/metrics`](#get-metrics) | 給監控系統抓取的指標 |
 | `POST` | [`/api/session`](#post-apisession) | 用存取權杖登入網頁 |
+| `DELETE` | [`/api/session`](#delete-apisession) | 登出網頁 |
 | `POST` | [`/api/client-errors`](#post-apiclient-errors) | 網頁回報錯誤到日誌 |
 | `GET` | [`/api/config`](#get-apiconfig) | 模型、硬體與各項功能的狀態，匯出格式與上限 |
 | `GET` | [`/api/update`](#get-apiupdate) | 檢查有沒有新版 |
@@ -107,12 +114,21 @@ curl -o meeting.srt http://127.0.0.1:7860/api/jobs/<id>/export/srt
 **請求：** JSON `{"token": "<ASR_ACCESS_TOKEN 的值>"}`，權杖前後的空白與換行會先去掉。
 
 **回應：**
-- 204：設定 `breeze_asr_session` cookie，`HttpOnly`、`SameSite=Strict`、保留 400 天，網頁以 HTTPS 開啟時再加上 `Secure`；值由權杖導出，不是權杖本身。
+- 204：設定登入 cookie，`HttpOnly`、`SameSite=Strict`、保留 30 天。網頁以 HTTP 開啟時叫 `breeze_asr_session`；以 HTTPS 開啟時叫 `__Host-breeze_asr_session` 並加上 `Secure`。每次登入都是新的隨機值，不是權杖本身；服務只在 `ASR_DATA_DIR/sessions.json` 存它的雜湊與到期時間，重新啟動後仍然有效，改掉 `ASR_ACCESS_TOKEN` 後全部失效。
 - 401：權杖不正確
+- 403：輸入的是 `ASR_AGENT_TOKEN`，代理專用權杖不能登入網頁
 - 404：服務沒有設定存取權杖（`ASR_ACCESS_TOKEN=off`）
-- 411：請求缺少 `Content-Length`
+- 411：請求缺少 `Content-Length` 或用了分段傳送
 - 413：請求超過 4 KB；這個端點不需要權杖，所以還沒讀內容就拒絕
-- 429：一分鐘內權杖錯了 10 次（網頁登入與 `Authorization: Bearer` 合計），這一分鐘內的登入一律拒絕，連正確的權杖也一樣
+- 429：同一個來源位址一分鐘內權杖錯了 10 次（網頁登入與 `Authorization: Bearer` 合計），這一分鐘內這個位址的登入一律拒絕，連正確的權杖也一樣
+
+### DELETE /api/session
+
+讓這個瀏覽器的登入 cookie 在服務端失效並清掉 cookie；同一個 cookie 被複製到別處也一起失效。不需要權杖。
+
+**回應：**
+- 204：已登出；沒有登入時也一樣
+- 404：服務沒有設定存取權杖（`ASR_ACCESS_TOKEN=off`）
 
 ### POST /api/client-errors
 
@@ -137,6 +153,7 @@ curl -o meeting.srt http://127.0.0.1:7860/api/jobs/<id>/export/srt
 | `punctuation` | 標點模型的狀態（`state`：`downloading`、`ready`、`failed`）；沒有提供這個功能時是 `null` |
 | `watch` | 監看資料夾的設定與狀態（`directory`、`model`、`speakers`、`punctuation`、`formats`、處理中的 `active`、已完成的 `processed`、`error`）；沒有監看時是 `null` |
 | `formats` | 可匯出的格式 |
+| `login` | 服務是否要求存取權杖（`ASR_ACCESS_TOKEN` 不是 `off`）；網頁依此決定要不要顯示「登出」 |
 | `max_upload_mb`、`max_audio_seconds` | 上傳上限 |
 | `max_text_length`、`max_hotwords_length` | 一段字幕、熱詞的字數上限 |
 | `version` | `current`：服務的版本；`released`：CHANGELOG 記載的發布日期，找不到時是 `null` |
@@ -232,12 +249,12 @@ curl -o meeting.srt http://127.0.0.1:7860/api/jobs/<id>/export/srt
 | `speakers` | 是 | `off`（不分辨）、`auto`（自動判斷人數）或 2–`max_speakers` 的人數 |
 | `punctuation` | 是 | `on` 或 `off`：辨識後自動加標點 |
 | `hotwords` | 否 | 熱詞，例如「與會者有王小明、陳美玲，會中提到 Kubernetes。」；不給或空字串表示不用。最多 1000 字，且不可超過模型的 token 上限 |
-| `file` | 是 | 音訊或影片檔 |
+| `file` | 是 | 音訊或影片檔。服務依內容判斷格式，只接受 WAV、W64、MP3、FLAC、Ogg（含 Opus）、Matroska／WebM、MP4／MOV／M4A、AAC、AMR、ASF（WMA、WMV）、AIFF、CAF、AVI、FLV、MPEG-PS、MPEG-TS、AC-3、E-AC-3、WavPack、APE，其他格式（例如播放清單）回 422 |
 
 **回應：**
 - 202：工作狀態（格式同 [`GET /api/jobs/{id}`](#get-apijobsid)），另多一個 `waveform`：整段音訊等分成 4000 格、每格的峰值（0–1），瀏覽器無法自行解碼時網頁用它畫波形
 - 400：不支援的模型，`speakers`、`punctuation` 不合法，或這個服務沒有提供要求的功能
-- 411：請求缺少 `Content-Length`
+- 411：請求缺少 `Content-Length` 或用了分段傳送
 - 413：檔案超過 `ASR_MAX_UPLOAD_MB`
 - 422：無法解碼、音訊超過 `ASR_MAX_AUDIO_SECONDS`、熱詞太長，或轉呼叫外部服務的模型給了熱詞
 - 503：排隊的工作已達 `ASR_MAX_QUEUE`
@@ -343,7 +360,7 @@ curl -o meeting.srt http://127.0.0.1:7860/api/jobs/<id>/export/srt
 | `ass` | 字幕，字型取自 `ASR_SUBTITLE_FONT`，說話者名字放在 `Name` 欄位與文字前；畫布短邊 1080、比例跟送出辨識的影片相同（純音訊用 1920×1080），超出畫面寬度的句子事先斷成幾行（見[燒錄字幕](how-it-works.md#燒錄字幕)） |
 | `md` | 逐字稿：檔名、長度、說話者清單，內文是 `[時:分:秒] **說話者**：…`，同一人連續的話併成一段、每段最長約 2 分鐘 |
 | `docx` | Word 逐字稿，內容同 `md` |
-| `json` | 每段的起訖秒數、文字、說話者 |
+| `json` | 每段的起訖秒數、文字、說話者；說話者清單 `speakers` 每人有 `id`、`name`、`seconds`、`voice_match`（名字是語者庫依聲音自動認出的時候是 `true`）與 `similarity`（這種情況的相似度 0–1，其他情況是 `null`） |
 
 **回應：**
 - 200：檔案內容
@@ -362,10 +379,12 @@ curl -o meeting.srt http://127.0.0.1:7860/api/jobs/<id>/export/srt
 - 202：燒錄狀態 `{"id", "job_id", "status", "progress", "error", "filename", "created_at", "finished_at"}`
 - 404：找不到工作
 - 409：工作還沒有辨識結果
-- 411：請求缺少 `Content-Length`
+- 411：請求缺少 `Content-Length` 或用了分段傳送
 - 413：檔案超過 `ASR_MAX_UPLOAD_MB`
-- 422：檔案沒有影像（只有封面圖的音訊檔也算）、讀不到長度，或長度不符
-- 503：排隊的燒錄工作已達 `ASR_MAX_QUEUE`
+- 422：檔案沒有影像（只有封面圖的音訊檔也算）、讀不到長度、長度不符，或每秒像素數（寬 × 高 × 影格率）超過 `ASR_MAX_RENDER_PIXELS`
+- 503：排隊中與上傳中的燒錄工作已達 `ASR_MAX_QUEUE`
+
+燒錄超過影片長度的 `ASR_RENDER_TIMEOUT_RATIO` 倍（再加 60 秒）還沒完成時中止，狀態變成 `failed`。燒好的影片最多保留 `ASR_MAX_QUEUE` 支，超過時刪除最舊的。
 
 ### GET /api/renders/{id}
 

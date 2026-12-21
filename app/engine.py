@@ -6,7 +6,7 @@ import threading
 import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from enum import StrEnum
 from pathlib import Path
 
@@ -17,7 +17,8 @@ from .audio import SAMPLE_RATE
 from .catalog import Catalog, ModelSpec, model_status
 from .config import Settings
 from .hardware import EngineConfig, memory_usage
-from .transcript import Transcript
+from .preparation import PreparationError
+from .transcript import Transcript, plain_line
 
 log = logging.getLogger(__name__)
 
@@ -138,7 +139,11 @@ class ModelManager:
                 self._set(entry, ModelState.PREPARED)
             except Exception as exc:
                 log.exception("準備 %s 失敗", model_id)
-                self._set(entry, ModelState.FAILED, str(exc))
+                self._set(
+                    entry,
+                    ModelState.FAILED,
+                    str(exc) if isinstance(exc, PreparationError) else f"準備 {model_id} 失敗，原因記在服務日誌",
+                )
             finally:
                 entry.prepared.set()
 
@@ -163,8 +168,9 @@ class ModelManager:
                 try:
                     entry.handle = self._engine.load(entry.spec, entry.path)
                 except Exception as exc:
-                    self._set(entry, ModelState.PREPARED, f"載入失敗：{exc}")
-                    raise ModelUnavailable(f"無法在 {self._config.device} 載入 {model_id}：{exc}") from exc
+                    log.exception("在 %s 載入 %s 失敗", self._config.device, model_id)
+                    self._set(entry, ModelState.PREPARED, "載入失敗，原因記在服務日誌")
+                    raise ModelUnavailable(f"無法在 {self._config.device} 載入 {model_id}，原因記在服務日誌") from exc
                 log.info("%s 載入完成，耗時 %.1f 秒；%s", model_id, time.perf_counter() - started, memory_usage())
                 self._set(entry, ModelState.READY)
             entry.last_used = time.monotonic()
@@ -217,8 +223,9 @@ class ModelManager:
             entry.processed_seconds += elapsed
             entry.audio_seconds += audio_seconds
         self._on_change(self.snapshot())
+        segments = [replace(s, text=text) for s in segments if (text := plain_line(s.text))]
         return Transcript(
-            text="\n".join(s.text for s in segments) or raw_text,
+            text="\n".join(s.text for s in segments) or plain_line(raw_text),
             segments=segments,
             audio_seconds=round(audio_seconds, 2),
             processing_seconds=round(elapsed, 2),

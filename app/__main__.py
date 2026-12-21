@@ -121,7 +121,13 @@ def main() -> None:
         sys.exit(f"設定錯誤：{exc}")
     if os.name == "nt":
         _watch_console_close(app.state.log_unfinished)
-    config = uvicorn.Config(app, host=settings.host, port=settings.port, log_level=settings.log_level.lower())
+    config = uvicorn.Config(
+        app,
+        host=settings.host,
+        port=settings.port,
+        log_level=settings.log_level.lower(),
+        server_header=False,
+    )
     logging.getLogger("uvicorn.access").addFilter(_QuietPolling())
     for name in ("uvicorn", "uvicorn.access"):
         logging.getLogger(name).addHandler(file_log)

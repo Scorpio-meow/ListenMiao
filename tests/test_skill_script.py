@@ -303,9 +303,17 @@ class _Service:
         return {
             "default_model": "m25",
             "models": [
-                {"id": "m25", "hotwords": True, "state": "ready", "error": None, "seconds_per_audio_second": 0.336},
+                {
+                    "id": "m25",
+                    "backend": "local",
+                    "hotwords": True,
+                    "state": "ready",
+                    "error": None,
+                    "seconds_per_audio_second": 0.336,
+                },
                 {
                     "id": "remote",
+                    "backend": "remote",
                     "hotwords": False,
                     "state": "failed",
                     "error": "連不上",
@@ -355,8 +363,8 @@ def test_status_lists_version_models_features_and_limits(capsys):
         "服務\thttp://asr.example:7860",
         "版本\t0.7.1\t2026-11-13 發布",
         "硬體\tready\tCPU・int8",
-        "模型\tm25\tready\t預設、熱詞、每秒音訊約 0.34 秒",
-        "模型\tremote\tfailed：連不上",
+        "模型\tm25\tready\t預設、本機、熱詞、每秒音訊約 0.34 秒",
+        "模型\tremote\tfailed：連不上\t遠端（音訊會送到別台機器）",
         "分辨說話者\tdownloading\t最多 8 人",
         "自動標點\t未提供",
         "上限\t單檔 2048 MB、10800 秒；熱詞 1000 字",
@@ -500,3 +508,119 @@ def test_upload_waits_as_long_as_the_service_needs(tmp_path):
     client.submit(recording, "m25", "auto", True, "")
     client.job("abc")
     assert timeouts == [("POST", None), ("GET", cli.REQUEST_SECONDS)]
+
+
+ACCESS = "access-token-of-24-chars"
+AGENT = "agent-token-of-24-chars!"
+
+
+@pytest.fixture
+def tokens(monkeypatch):
+    monkeypatch.setenv("ASR_HOST", "0.0.0.0")
+    monkeypatch.setenv("ASR_PORT", "7860")
+    monkeypatch.setenv("ASR_ACCESS_TOKEN", ACCESS)
+    monkeypatch.delenv("ASR_AGENT_TOKEN", raising=False)
+    return monkeypatch
+
+
+@pytest.mark.parametrize(
+    ("agent", "expected", "variable"),
+    [
+        (None, ACCESS, "ASR_ACCESS_TOKEN"),
+        ("off", ACCESS, "ASR_ACCESS_TOKEN"),
+        ("", ACCESS, "ASR_ACCESS_TOKEN"),
+        (f" {AGENT} ", AGENT, "ASR_AGENT_TOKEN"),
+    ],
+)
+def test_the_agent_token_wins_unless_it_is_off(tokens, agent, expected, variable):
+    if agent is not None:
+        tokens.setenv("ASR_AGENT_TOKEN", agent)
+    assert (cli.access_token(), cli.token_variable()) == (expected, variable)
+
+
+def test_without_url_the_configured_service_gets_the_token(tokens):
+    client = cli.connect(None)
+    assert (client.base_url, client._token) == ("http://127.0.0.1:7860", ACCESS)
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://127.0.0.1:7860",
+        "http://localhost:7860/",
+        "http://[::1]:7860",
+        "http://0.0.0.0:7860",
+        "HTTP://LOCALHOST:7860",
+    ],
+)
+def test_url_naming_the_configured_service_gets_the_token(tokens, url):
+    assert cli.connect(url)._token == ACCESS
+
+
+@pytest.mark.parametrize(
+    "url", ["http://asr.example:7860", "http://127.0.0.1:7861", "http://127.0.0.1", "http://192.168.1.5:7860"]
+)
+def test_url_naming_another_service_gets_no_token(tokens, url):
+    client = cli.connect(url)
+    assert (client.base_url, client.uses_token) == (url, False)
+
+
+def test_https_url_gets_the_token_when_host_and_port_name_it(tokens):
+    tokens.setenv("ASR_HOST", "box.tailnet.ts.net")
+    tokens.setenv("ASR_PORT", "443")
+    tokens.setenv("ASR_AGENT_TOKEN", AGENT)
+    assert cli.connect("https://box.tailnet.ts.net")._token == AGENT
+    assert not cli.connect("https://other.tailnet.ts.net").uses_token
+
+
+def test_url_without_configured_service_gets_no_token(tokens):
+    tokens.delenv("ASR_HOST")
+    assert not cli.connect("http://127.0.0.1:7860").uses_token
+
+
+@pytest.mark.parametrize("url", ["127.0.0.1:7860", "ftp://127.0.0.1:7860", "http://127.0.0.1:port", "http:///api"])
+def test_a_malformed_url_is_explained(tokens, url):
+    with pytest.raises(cli.ServiceError, match="服務網址"):
+        cli.connect(url)
+
+
+def _refused(code: int, detail: str):
+    def reply(request):
+        return _http_error(code, detail)
+
+    return {("GET", "/api/jobs"): reply}
+
+
+def test_a_withheld_token_is_explained_on_401(tokens):
+    client = cli.connect("http://asr.example:7860")
+    client._opener = _Opener(_refused(401, "需要存取權杖"))
+    with pytest.raises(cli.ServiceError, match="權杖只會送到 ASR_HOST、ASR_PORT 指定的服務.*請改用這兩個環境變數指定"):
+        client.jobs()
+
+
+def test_a_rejected_agent_token_names_its_variable(tokens):
+    tokens.setenv("ASR_AGENT_TOKEN", AGENT)
+    client = cli.connect(None)
+    client._opener = _Opener(_refused(401, "需要存取權杖"))
+    with pytest.raises(cli.ServiceError, match="拒絕這個存取權杖：請確認 ASR_AGENT_TOKEN 和服務 .env 的值相同"):
+        client.jobs()
+
+
+def test_what_the_agent_token_may_not_do_shows_the_service_reason(tokens, tmp_path, capsys):
+    detail = "代理專用權杖不能做這件事，請在網頁操作"
+    source = tmp_path / "glossary.json"
+    source.write_text('{"hotwords": "", "replacements": []}', encoding="utf-8")
+    tokens.setenv("ASR_AGENT_TOKEN", AGENT)
+    client = cli.connect(None)
+    client._opener = _Opener({("PUT", "/api/glossary"): lambda _: _http_error(403, detail)})
+    args = cli.parser().parse_args(["glossary", "--set", str(source)])
+    with pytest.raises(cli.ServiceError) as raised:
+        args.run(client, args)
+    assert str(raised.value) == detail
+
+
+def test_a_client_built_without_a_token_does_not_blame_the_url(tokens):
+    client = cli.AsrClient("http://asr.example:7860", None)
+    client._opener = _Opener(_refused(401, "需要存取權杖"))
+    with pytest.raises(cli.ServiceError, match="需要存取權杖：請把環境變數 ASR_ACCESS_TOKEN"):
+        client.jobs()

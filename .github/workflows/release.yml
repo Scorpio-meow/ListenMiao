@@ -13,17 +13,20 @@ jobs:
     if: github.event_name == 'push'
     uses: ./.github/workflows/ci.yml
 
-  publish:
+  smoke:
     needs: ci
     if: github.event_name == 'push'
+    permissions:
+      contents: read
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951
         with:
           enable-cache: true
           python-version: "3.12"
-      - run: python3 tools/release.py check "$GITHUB_REF_NAME"
       - run: python3 tools/release.py build "$GITHUB_REF_NAME" dist
       - name: 解壓到空資料夾，裝好套件並載入服務
         run: |
@@ -34,7 +37,29 @@ jobs:
           uv run --no-sync python -c "import app.main"
           test -f static/index.html
           test "$(uv run --no-sync python -m app.update --root . group)" = cpu
+
+  publish:
+    needs: [ci, smoke]
+    if: github.event_name == 'push'
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: python3 tools/release.py check "$GITHUB_REF_NAME"
+      - run: python3 tools/release.py build "$GITHUB_REF_NAME" dist
       - run: python3 tools/release.py notes "$GITHUB_REF_NAME" > notes.md
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6
+        with:
+          subject-path: |
+            dist/*
+            app/update.py
+            scripts/update.ps1
+            scripts/update.sh
       - run: >-
           gh release create "$GITHUB_REF_NAME" dist/* app/update.py scripts/update.ps1 scripts/update.sh
           --title "$GITHUB_REF_NAME" --notes-file notes.md --latest
@@ -47,6 +72,9 @@ jobs:
     permissions:
       contents: read
       packages: write
+      id-token: write
+      attestations: write
+      artifact-metadata: write
     strategy:
       fail-fast: false
       matrix:
@@ -59,7 +87,7 @@ jobs:
             variant: rocm
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       - run: python3 tools/release.py check "$GITHUB_REF_NAME"
       - uses: jlumbroso/free-disk-space@ceedf095f4ec1a097402bc6bd80831f2e1a6fde6
         with:
@@ -78,7 +106,8 @@ jobs:
           tags: |
             type=semver,pattern={{version}},suffix=-${{ matrix.variant }}
             type=raw,value=${{ matrix.variant }}
-      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc
+      - id: build
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc
         with:
           context: .
           platforms: linux/amd64
@@ -86,12 +115,19 @@ jobs:
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
+      - id: image
+        run: echo "name=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_OUTPUT"
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6
+        with:
+          subject-name: ${{ steps.image.outputs.name }}
+          subject-digest: ${{ steps.build.outputs.digest }}
+          push-to-registry: true
 
   backfill:
     if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           fetch-depth: 0
       - run: |

@@ -355,6 +355,11 @@
         <button type="button" class="tb-btn" id="update-check">檢查更新</button>
         <button type="button" class="tb-btn primary" id="update-apply" hidden>立即更新</button>
       </div>
+      <div class="dialog-foot" id="logout-row" hidden>
+        <p class="dialog-note" id="logout-note" role="status">這個瀏覽器已用存取權杖登入。</p>
+        <span class="tb-spacer"></span>
+        <button type="button" class="tb-btn" id="logout-btn">登出</button>
+      </div>
     </div>
   </dialog>
   <dialog class="dialog narrow" id="login-dialog" aria-labelledby="login-title" aria-describedby="login-note">
@@ -362,7 +367,7 @@
       <h2 id="login-title">存取權杖</h2>
     </div>
     <form class="dialog-body login-form" id="login-form" novalidate>
-      <p class="dialog-note" id="login-note">這個服務需要存取權杖，請輸入服務 <code>.env</code> 裡 <code>ASR_ACCESS_TOKEN</code> 的值。這個瀏覽器會記住登入，權杖改掉後才需要重新輸入。</p>
+      <p class="dialog-note" id="login-note">這個服務需要存取權杖，請輸入服務 <code>.env</code> 裡 <code>ASR_ACCESS_TOKEN</code> 的值。這個瀏覽器會記住登入 30 天；登出、權杖改掉或到期後要重新輸入。</p>
       <label class="cue-field" for="login-token">權杖</label>
       <input type="password" class="tb-input" id="login-token" name="token" autocomplete="current-password" autocapitalize="off" spellcheck="false" required>
       <p class="dialog-note login-status" id="login-status" role="status"></p>

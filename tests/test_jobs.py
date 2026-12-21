@@ -363,3 +363,48 @@ def test_unreadable_results_are_deleted_once_they_expire(tmp_path):
     with queue._cond:
         queue._purge_expired()
     assert [p.name for p in results.iterdir()] == ["new.bad"]
+
+
+class _BrokenInference(FakeInference):
+    def transcribe(self, job_id, model_id, audio_path, hotwords, on_stage, on_progress) -> Transcript:
+        raise RuntimeError(r"C:\secret\models\weights.bin 讀不到")
+
+
+def test_unexpected_errors_reach_the_job_without_their_details(tmp_path):
+    queue = _queue(tmp_path, _BrokenInference(finish=True))
+    job = _submit(queue, tmp_path)
+    _wait(lambda: job.done)
+    assert job.status is JobStatus.FAILED
+    assert "secret" not in job.error
+    assert "原因記在服務日誌" in job.error
+
+
+def test_an_edit_that_cannot_be_saved_leaves_the_job_unchanged(tmp_path, monkeypatch):
+    from app import jobs as jobs_module
+
+    queue = _queue(tmp_path, FakeInference(finish=True))
+    job = _submit(queue, tmp_path)
+    _wait(lambda: (tmp_path / "results" / f"{job.id}.json").exists())
+    revision = job.revision
+
+    def disk_full(target, text):
+        raise OSError("No space left on device")
+
+    monkeypatch.setattr(jobs_module, "write_atomic", disk_full)
+    with pytest.raises(OSError):
+        queue.edit_segment(job.id, 0, "您好")
+    assert job.revision == revision
+    assert job.transcript.segments[0].text == "你好"
+    monkeypatch.undo()
+    queue.replace_transcript(job.id, revision, [Segment(0.0, 1.0, "再試一次", None)], None)
+    assert job.revision == revision + 1
+
+
+def test_uploads_in_progress_count_toward_the_queue_limit(tmp_path):
+    queue = _queue(tmp_path, FakeInference(finish=False))
+    for _ in range(5):
+        queue.reserve()
+    with pytest.raises(QueueFull):
+        queue.reserve()
+    queue.release()
+    queue.reserve()

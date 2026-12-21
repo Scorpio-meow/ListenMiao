@@ -14,6 +14,7 @@ from app.watch import FolderWatcher, error_path, output_path
 @dataclass
 class FakeJob:
     id: str
+    filename: str = "a.wav"
     status: JobStatus = JobStatus.QUEUED
     video_size: tuple[int, int] | None = None
     transcript: Transcript | None = None

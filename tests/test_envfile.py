@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from app.envfile import add_missing, lines_for, main
+from app.envfile import add_missing, create, lines_for, main
 
 EXAMPLE = Path(__file__).resolve().parent.parent / ".env.example"
 
@@ -89,3 +89,26 @@ def test_main_refuses_a_system_it_has_no_settings_for(tmp_path, monkeypatch):
     with pytest.raises(SystemExit, match="freebsd14"):
         main()
     assert not target.exists()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows 的檔案權限不是用 chmod 管理")
+def test_new_env_file_is_readable_only_by_its_owner(tmp_path):
+    target = tmp_path / ".env"
+    create(EXAMPLE, target, "linux")
+    assert target.stat().st_mode & 0o777 == 0o600
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows 的檔案權限不是用 chmod 管理")
+def test_main_tightens_an_existing_env_that_others_can_read(tmp_path, monkeypatch, capsys):
+    target = tmp_path / ".env"
+    target.write_text("\n".join(lines_for(EXAMPLE, "linux")) + "\n", encoding="utf-8")
+    target.chmod(0o644)
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setattr(sys, "argv", ["envfile", str(EXAMPLE), str(target)])
+
+    main()
+    assert target.stat().st_mode & 0o777 == 0o600
+    assert "只有你的帳號能讀寫" in capsys.readouterr().out
+
+    main()
+    assert capsys.readouterr().out == ""

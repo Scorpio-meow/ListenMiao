@@ -72,7 +72,7 @@ class PunctuationService:
                 self._path = download_hub_file(self._config.model)
             except Exception as exc:
                 log.exception("下載自動標點的模型失敗")
-                message = f"無法下載自動標點的模型：{exc}"
+                message = "無法下載自動標點的模型，請確認網路連線，原因記在服務日誌"
                 self._set_status("failed", message)
                 raise PunctuationError(message) from exc
             self._set_status("ready", None)
@@ -105,8 +105,7 @@ class PunctuationService:
         if proc.returncode != 0:
             if stderr.strip():
                 log.error("自動標點的子行程失敗（結束代碼 %d），完整錯誤輸出：\n%s", proc.returncode, stderr.strip())
-            detail = "；".join(line for line in stderr.strip().splitlines()[-3:]) or f"結束碼 {proc.returncode}"
-            raise PunctuationError(f"自動標點失敗：{detail}")
+            raise PunctuationError(f"自動標點失敗（結束碼 {proc.returncode}），原因記在服務日誌")
         log_stderr(log, "自動標點的子行程", stderr)
         restored = _parse_output(stdout, len(texts))
         log.info("自動標點完成：%d 段，耗時 %.1f 秒", len(texts), time.perf_counter() - started)

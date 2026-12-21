@@ -13,9 +13,37 @@ function Update-SessionPath {
     $env:Path = [Environment]::GetEnvironmentVariable("Path", "Machine") + ";" + [Environment]::GetEnvironmentVariable("Path", "User")
 }
 
+function Protect-Private([string]$path, [string]$inherit) {
+    $owners = @([Security.Principal.WindowsIdentity]::GetCurrent().User.Value, "S-1-5-18", "S-1-5-32-544") | Sort-Object -Unique
+    $flags = if ($inherit) { "ContainerInherit, ObjectInherit" } else { "None" }
+    $acl = if ($PSVersionTable.PSEdition -eq "Core") {
+        Get-Acl -LiteralPath $path
+    } else {
+        $full = [IO.Path]::GetFullPath([IO.Path]::Combine((Get-Location).ProviderPath, $path))
+        if ([IO.Directory]::Exists($full)) { [IO.Directory]::GetAccessControl($full, "Access") } else { [IO.File]::GetAccessControl($full, "Access") }
+    }
+    $rules = @($acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier]))
+    $holders = ($rules | ForEach-Object { $_.IdentityReference.Value } | Sort-Object) -join ","
+    $loose = @($rules | Where-Object {
+        $_.AccessControlType -ne "Allow" -or $_.FileSystemRights -ne "FullControl" -or
+        $_.InheritanceFlags -ne $flags -or $_.PropagationFlags -ne "None"
+    })
+    if ($acl.AreAccessRulesProtected -and -not $loose -and $holders -eq ($owners -join ",")) {
+        return $false
+    }
+    icacls $path /reset /Q | Out-Null
+    if ($LASTEXITCODE -eq 0) {
+        icacls $path /inheritance:r /grant:r ($owners | ForEach-Object { "*${_}:${inherit}F" }) /Q | Out-Null
+    }
+    if ($LASTEXITCODE -ne 0) {
+        throw "icacls 結束代碼 $LASTEXITCODE"
+    }
+    return $true
+}
+
 if (-not (Get-Command uv -ErrorAction SilentlyContinue)) {
     Write-Host "安裝 uv…"
-    Invoke-RestMethod https://astral.sh/uv/install.ps1 | Invoke-Expression
+    Invoke-RestMethod https://astral.sh/uv/0.14.0/install.ps1 | Invoke-Expression
     Update-SessionPath
     if (-not (Get-Command uv -ErrorAction SilentlyContinue)) {
         throw "uv 已安裝但這個視窗還找不到它，請重新開啟 PowerShell 後再執行一次"
@@ -37,6 +65,13 @@ if ($LASTEXITCODE -ne 0) {
 uv run --no-sync python -m app.envfile .env.example .env
 if ($LASTEXITCODE -ne 0) {
     throw "無法建立 .env，或檢查它是否缺少設定"
+}
+try {
+    if (Protect-Private ".env" "") {
+        Write-Host "已把 .env 改成只有你的帳號、SYSTEM 與 Administrators 能存取"
+    }
+} catch {
+    Write-Warning "無法把 .env 改成只有你的帳號能存取：$_"
 }
 
 if (-not $NoShortcut) {

@@ -10,6 +10,7 @@ import imageio_ffmpeg
 import numpy as np
 
 SAMPLE_RATE = 16_000
+PROBE_TIMEOUT_SECONDS = 60
 _SAMPLE_BYTES = np.dtype(np.float32).itemsize
 
 DEMUXERS = ",".join(
@@ -46,6 +47,7 @@ _STREAM_START = re.compile(r"\n(?=\s*Stream #)")
 _VIDEO_STREAM = re.compile(r"\s*Stream #\S+.*: Video:")
 _FRAME_SIZE = re.compile(r", ([1-9]\d*)x([1-9]\d*)(?=[ ,]|$)")
 _ROTATION = re.compile(r"display ?matrix: rotation of (-?\d+(?:\.\d+)?) degrees", re.IGNORECASE)
+_FRAME_RATE = re.compile(r", (\d+(?:\.\d+)?)(k?) fps(?=[ ,]|$)")
 _ATTACHED_PICTURE = "(attached pic)"
 _QUARTER_TURN = 90
 
@@ -54,17 +56,32 @@ _QUARTER_TURN = 90
 class MediaInfo:
     seconds: float | None
     video_size: tuple[int, int] | None
+    frame_rate: float | None
 
     @property
     def has_video(self) -> bool:
         return self.video_size is not None
 
 
+def _video_blocks(probe_output: str) -> list[str]:
+    return [
+        block
+        for block in _STREAM_START.split(probe_output)
+        if _VIDEO_STREAM.match(block.split("\n", 1)[0]) and _ATTACHED_PICTURE not in block.split("\n", 1)[0]
+    ]
+
+
+def frame_rate(probe_output: str) -> float | None:
+    for block in _video_blocks(probe_output)[:1]:
+        found = _FRAME_RATE.search(block.split("\n", 1)[0])
+        rate = float(found[1]) * (1000 if found[2] else 1) if found else 0.0
+        return rate if rate > 0 else None
+    return None
+
+
 def video_size(probe_output: str) -> tuple[int, int] | None:
-    for block in _STREAM_START.split(probe_output):
+    for block in _video_blocks(probe_output):
         head = block.split("\n", 1)[0]
-        if not _VIDEO_STREAM.match(head) or _ATTACHED_PICTURE in head:
-            continue
         size = _FRAME_SIZE.search(head)
         if size is None:
             return None
@@ -88,11 +105,14 @@ def probe_media(path: Path) -> MediaInfo:
         "-i",
         str(path),
     ]
-    proc = subprocess.run(cmd, capture_output=True, check=False)
+    try:
+        proc = subprocess.run(cmd, capture_output=True, check=False, timeout=PROBE_TIMEOUT_SECONDS)
+    except subprocess.TimeoutExpired as exc:
+        raise AudioDecodeError(f"讀取檔案資訊超過 {PROBE_TIMEOUT_SECONDS} 秒，檔案可能損壞") from exc
     output = proc.stderr.decode("utf-8", errors="replace")
     found = re.search(r"Duration: (\d+):(\d{2}):(\d{2}(?:\.\d+)?)", output)
     seconds = int(found[1]) * 3600 + int(found[2]) * 60 + float(found[3]) if found else None
-    return MediaInfo(seconds=seconds, video_size=video_size(output))
+    return MediaInfo(seconds=seconds, video_size=video_size(output), frame_rate=frame_rate(output))
 
 
 def decode_to_file(path: Path, max_seconds: int, target: Path) -> tuple[float, list[str]]:
@@ -121,13 +141,21 @@ def decode_to_file(path: Path, max_seconds: int, target: Path) -> tuple[float, l
         "-y",
         str(target),
     ]
-    proc = subprocess.run(cmd, capture_output=True, check=False)
+    timeout = PROBE_TIMEOUT_SECONDS + max_seconds
+    try:
+        proc = subprocess.run(cmd, capture_output=True, check=False, timeout=timeout)
+    except subprocess.TimeoutExpired as exc:
+        target.unlink(missing_ok=True)
+        raise AudioDecodeError(f"解碼超過 {timeout} 秒還沒完成，檔案可能損壞") from exc
     samples = target.stat().st_size // _SAMPLE_BYTES if target.exists() else 0
     if proc.returncode != 0 or samples == 0 or samples > max_seconds * SAMPLE_RATE:
         target.unlink(missing_ok=True)
     problems = [line for line in proc.stderr.decode("utf-8", errors="replace").splitlines() if line.strip()]
     if proc.returncode != 0:
-        raise AudioDecodeError("無法解析這個檔案的音訊" + (f"：{problems[-1].strip()}" if problems else ""))
+        reason = (
+            problems[-1].strip().replace(str(path), path.name).replace(str(target), target.name) if problems else ""
+        )
+        raise AudioDecodeError("無法解析這個檔案的音訊" + (f"：{reason}" if reason else ""))
     if samples == 0:
         raise AudioDecodeError("檔案裡沒有可辨識的音訊")
     if samples > max_seconds * SAMPLE_RATE:

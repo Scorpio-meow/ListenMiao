@@ -4,7 +4,7 @@
 
 安裝、啟動、更新與日常維運。每個環境變數的說明見[設定](configuration.md)。
 
-**本頁**：[Windows](#windows-安裝腳本) · [Linux](#linux-安裝腳本) · [macOS](#macos-安裝腳本) · [Docker](#docker) · [第一次啟動](#第一次啟動) · [更新版本](#更新版本) · [讓其他電腦連線](#讓其他電腦連線) · [從手機或平板使用](#從手機或平板使用) · [監看資料夾](#監看資料夾) · [日誌](#日誌) · [字幕字型](#字幕字型) · [資源限制與轉呼叫](#資源限制與轉呼叫) · [限制](#限制) · [GPU 支援](#gpu-支援) · [不支援或未實測的硬體](#不支援或未實測的硬體)
+**本頁**：[Windows](#windows-安裝腳本) · [Linux](#linux-安裝腳本) · [macOS](#macos-安裝腳本) · [Docker](#docker) · [第一次啟動](#第一次啟動) · [更新版本](#更新版本) · [讓其他電腦連線](#讓其他電腦連線) · [從手機或平板使用](#從手機或平板使用) · [監看資料夾](#監看資料夾) · [檔案權限](#檔案權限) · [日誌](#日誌) · [字幕字型](#字幕字型) · [資源限制與轉呼叫](#資源限制與轉呼叫) · [限制](#限制) · [GPU 支援](#gpu-支援) · [不支援或未實測的硬體](#不支援或未實測的硬體)
 
 | 方式 | 適用 | GPU |
 | --- | --- | --- |
@@ -84,7 +84,14 @@ bash scripts/start.sh
 
 ### CPU
 
-Docker Desktop（WSL2）的容器拿不到 Intel 內顯，所以 Docker 版在這種環境只用 CPU，適合沒有 Intel 內顯的 Linux 伺服器。容器內一律監聽 `0.0.0.0`，複製 `.env` 後要先把 `ASR_ACCESS_TOKEN` 設成一組權杖（見[設定](configuration.md#存取權杖)），否則服務會拒絕啟動：
+Docker Desktop（WSL2）的容器拿不到 Intel 內顯，所以 Docker 版在這種環境只用 CPU，適合沒有 Intel 內顯的 Linux 伺服器。容器內一律監聽 `0.0.0.0`，建立 `.env` 後要先把 `ASR_ACCESS_TOKEN` 設成一組權杖（見[設定](configuration.md#存取權杖)），否則服務會拒絕啟動。Linux 與 macOS：
+
+```bash
+install -m 600 .env.example .env
+docker compose up -d --build
+```
+
+`install -m 600` 讓 `.env` 一建立就只有你的帳號能讀寫。Windows 的 Docker Desktop 沒有 `install`，改用下面的指令，再照[檔案權限](#檔案權限)收緊 `.env`：
 
 ```powershell
 Copy-Item .env.example .env
@@ -146,6 +153,47 @@ docker compose pull
 docker compose up -d --no-build
 ```
 
+### 驗證下載的檔案與映像檔
+
+每次推送 `v*` 標籤時，GitHub Actions 會替 Release 附的 `listenmiao-<版本>.zip`、`update.py`、`update.ps1`、`update.sh`，以及推到 GHCR 的三種映像檔產生[來源證明（build provenance）](https://docs.github.com/en/actions/how-tos/secure-your-work/use-artifact-attestations/use-artifact-attestations)，證明檔案確實由本專案的發布流程建置。這個機制從 0.7.28 開始生效，更早的版本沒有證明。
+
+從 0.7.28 起，更新程式會自己驗證，不用另外操作：
+
+- `scripts/update.ps1`、`scripts/update.sh` 先用已經裝好的版本下載最新的 `update.py`，驗證通過才執行它。
+- 換上新版的檔案前，除了核對 zip 的 SHA-256，也驗證 zip 的來源證明；在網頁上按「立即更新」也一樣。
+- 驗證用 [sigstore-python](https://github.com/sigstore/sigstore-python)：向 GitHub 取得檔案的證明，確認它由 GitHub Actions 簽發、簽發者是本專案的 `.github/workflows/release.yml` 在這個版本的標籤上（例如 `refs/tags/v0.7.29`），而且證明裡的檔案雜湊和下載到的檔案相同。
+- 找不到證明、簽發者或雜湊不符，或連不上 GitHub、Sigstore 時，更新會停下，不動任何檔案。
+
+從 0.7.27 以前的版本更新到 0.7.28 的那一次還沒辦法驗證：用更新腳本會顯示「這次沒辦法驗證」的警告後照常更新，在網頁上更新則由舊版的程式執行，不會驗證也不會提醒。之後的每次更新都會驗證。在意這一次的話，可以先照下面的指令手動驗證 0.7.28 的 zip 再更新。
+
+手動驗證需要安裝 [GitHub CLI](https://cli.github.com/)，指令照 [`gh attestation verify`](https://cli.github.com/manual/gh_attestation_verify) 的說明：
+
+```bash
+gh attestation verify listenmiao-<版本>.zip --repo <owner>/<repo>
+gh attestation verify oci://ghcr.io/<owner>/<repo>:cpu --repo <owner>/<repo>
+```
+
+驗證通過會列出證明對應的工作流程與提交；失敗時不要使用該檔案。映像檔的標籤可以被改指，要固定在驗證過的內容，可以改用 `ghcr.io/<owner>/<repo>@sha256:<digest>` 這種寫法設定 `ASR_IMAGE`。
+
+### 容器加固
+
+`compose.yaml` 的服務設定了下列限制，GPU 的疊加檔（`compose.cuda.yaml`、`compose.rocm.yaml`）不會取消它們：
+
+- `cap_drop: [ALL]`：容器以非 root 的 `asr`（UID 10001）執行，只聽 7860 以上的埠，不需要任何 Linux capability。
+- `security_opt: ["no-new-privileges:true"]`：行程不能靠 setuid 之類的方式取得更多權限。
+- `logging: {driver: local}`：容器的終端機輸出改用 Docker 的 [`local` 日誌驅動程式](https://docs.docker.com/engine/logging/drivers/local/)保存，自動輪替並壓縮，預設每個容器保留約 100 MB。Docker 預設的 `json-file` 不輪替，不帶權杖也送得到的請求（例如被拒絕的請求，每次都會記一行日誌）可能慢慢塞滿主機磁碟。
+- 基底映像與 uv 映像在 `Dockerfile` 的 `FROM` 以 `標籤@sha256:…` 固定，Dependabot 的 `docker` 項目會定期提出更新 digest 的 pull request，Python 基底映像的更新不受 7 天冷卻期延後；Python 只跟著 3.12 的更新，不會自動升到 3.13 以上。
+
+這次沒有加 `read_only: true`。推論子行程會把 OpenVINO 的用量回報設定寫進家目錄（見 [PRIVACY.md](../PRIVACY.md)），唯讀根目錄會有哪些寫入失敗還沒實測，所以先不加；要自行嘗試的話，需要另外把家目錄與 `/tmp` 掛成可寫的 `tmpfs`，並先確認辨識、轉換模型與燒錄字幕都能完成。
+
+`compose` 疊加多個檔案時，列表型的欄位是「附加」而不是取代（見 Docker 官方的[合併規則](https://docs.docker.com/reference/compose-file/merge/)：「A YAML `sequence` is merged by appending values from the overriding Compose file to the previous one」）。所以 `compose.rocm.yaml` 的 `seccomp=unconfined` 疊上去後，容器同時有 `no-new-privileges:true` 與 `seccomp=unconfined`，兩者不衝突。
+
+`compose.rocm.yaml` 的 `seccomp=unconfined` 是跟著 AMD 官方 Docker 文件的做法。[ROCm 的 Docker 說明](https://rocm.docs.amd.com/projects/install-on-linux/en/latest/how-to/docker.html)把它列為可選的旗標，用途是讓記憶體映射可以運作，並建議用在以 `numactl` 設定 GPU 與 CPU 親和性的高效能運算工作。ListenMiao 沒有在沒有這個旗標的 ROCm 主機上實測過，所以保留它；它會關掉 Docker 預設的 seccomp 系統呼叫過濾，是這份設定中比較寬鬆的地方，在多人共用的主機上請留意。
+
+### 權杖與 Docker secrets
+
+`.env` 透過 `env_file` 讀進容器後，`ASR_ACCESS_TOKEN` 會出現在容器的環境變數裡，能執行 `docker inspect listenmiao` 的人都看得到。多人共用的主機上，請限制誰能使用 Docker（加入 `docker` 群組等同於 root），或改用 [Docker secrets](https://docs.docker.com/compose/how-tos/use-secrets/) 把權杖掛成 `/run/secrets/` 底下的檔案。目前服務只從環境變數讀權杖，不會讀 secrets 檔案，所以這次沒有提供現成的設定；單人使用的主機上影響不大。
+
 ## 第一次啟動
 
 不論用哪種方式部署，第一次啟動都會：
@@ -165,7 +213,7 @@ docker compose up -d --no-build
 
 **在網頁上更新**：用桌面捷徑或 `scripts/start` 啟動時，按右下角的版本號，再按「檢查更新」。有新版會出現「立即更新」，按下後：
 
-1. 服務關閉，啟動腳本從 GitHub 下載新版的 zip，核對 SHA-256 檢查碼；不符就停下，不動任何檔案。
+1. 服務關閉，啟動腳本從 GitHub 下載新版的 zip，核對 SHA-256 檢查碼與 GitHub 的來源證明（見[驗證下載的檔案與映像檔](#驗證下載的檔案與映像檔)）；不符或沒辦法驗證就停下，不動任何檔案。
 2. 把要換掉或刪掉的檔案備份到 `.update/backup/`，換上新版，再依你原本的顯示卡重裝套件（`uv sync`）。
 3. 重新啟動服務，網頁自動重新載入。套件裝不起來時還原成更新前的檔案，用原本的版本啟動，原因顯示在啟動視窗。套件裝到一半視窗被關掉的話，下次用啟動腳本啟動會先顯示「安裝更新後的套件…」把套件裝完，再啟動服務。
 
@@ -205,7 +253,9 @@ NVIDIA 顯示卡改用 `uv sync --frozen --no-default-groups --group cu130`（AM
 > 連得到服務、又有存取權杖的人，都能讀取、修改所有辨識結果與語者庫。開放前請先看 [SECURITY.md](../SECURITY.md)。
 
 1. 產生一組存取權杖，填入 `.env` 的 `ASR_ACCESS_TOKEN`（見[設定](configuration.md#存取權杖)）。`ASR_HOST` 不是本機位址時，沒有權杖服務會拒絕啟動。
-2. 原生執行：把 `.env` 的 `ASR_HOST` 改成 `0.0.0.0`，並確認防火牆允許該埠。Docker：把 `ASR_PUBLISH_ADDRESS` 改成 `0.0.0.0`。
+2. 原生執行：把 `.env` 的 `ASR_HOST` 改成 `0.0.0.0`，並確認防火牆允許該埠。Docker：把 `ASR_PUBLISH_ADDRESS` 改成這台主機的區網 IP（例如 `192.168.1.10`），只在那張網卡開放。
+   - 不建議改成 `0.0.0.0`（所有網路介面）：Linux 主機上，Docker 發布的埠在 UFW 的規則之前就轉給容器，UFW 擋不住；用 firewalld 時，Docker 的網路放在預設全部放行（target `ACCEPT`）的 `docker` 區域，見 Docker 的[封包過濾與防火牆](https://docs.docker.com/engine/network/packet-filtering-firewalls/)。開放範圍要靠 `ASR_PUBLISH_ADDRESS` 限制，不要指望主機防火牆。
+   - 改成區網 IP 後，這台主機也要用 `http://<區網 IP>:7860` 開啟，`127.0.0.1` 連不到；這個 IP 要固定（路由器的 DHCP 保留或手動設定），變了要跟著改 `.env`。
 3. 把其他電腦要用的 IP 或名稱加進 `ASR_ALLOWED_HOSTS`，例如 `ASR_ALLOWED_HOSTS=127.0.0.1,localhost,192.168.1.10`（見[設定](configuration.md#接受的主機名稱)）；沒列入的名稱會回 400。
 4. 其他電腦開啟 `http://<這台電腦的 IP>:7860`，輸入權杖；同一個瀏覽器之後不必再輸入。
 
@@ -215,11 +265,20 @@ NVIDIA 顯示卡改用 `uv sync --frozen --no-default-groups --group cu130`（AM
 
 只想在區網某台桌機的 Chrome 或 Edge 測試錄音，可以在那台電腦開 `chrome://flags/#unsafely-treat-insecure-origin-as-secure`（Edge 是 `edge://flags/#unsafely-treat-insecure-origin-as-secure`），把「Insecure origins treated as secure」改成 Enabled，填入服務的完整網址（含 `http://` 與埠號，例如 `http://192.168.1.10:7860`，多個用逗號分隔），再按 Relaunch。這個設定只對那台電腦的瀏覽器有效，手機瀏覽器沒有這個選項。
 
+### 反向代理與 HSTS
+
+HTTPS 反向代理放在另一個容器（或另一台主機）時，要注意兩件事。
+
+- 來源位址：uvicorn 預設只信任 `127.0.0.1` 與 `::1` 送來的 `X-Forwarded-For`、`X-Forwarded-Proto`（見 uvicorn 的[設定說明](https://www.uvicorn.org/settings/)：`--forwarded-allow-ips` 預設讀 `$FORWARDED_ALLOW_IPS`，沒設定才用這兩個位址）。代理在別的容器時，日誌的來源位址會是代理的位址，HTTPS 的判斷也不準；權杖錯誤次數也依來源位址計算，所有人共用代理的位址，一個人連錯 10 次，所有人都要等一分鐘。在 `.env` 設定 `FORWARDED_ALLOW_IPS=<代理容器的位址>`（可以是 IP 或網段，多個用逗號分隔；代理容器的位址要固定，例如在 `ASR_DOCKER_SUBNET` 內指定）。不要設成 `*`，除非服務只有代理連得到：任何能直接連到服務的人都能偽造來源位址。
+- HSTS：`Strict-Transport-Security` 交給 HTTPS 反向代理送，ListenMiao 本身不送。HSTS 會套用到整個主機名稱的所有埠，ListenMiao 不知道同一個名稱下還有哪些 http 服務，送出去可能讓同一台電腦上其他只提供 http 的服務打不開。在代理設定時先用較短的 `max-age` 試，確認沒問題再拉長，不要加 `preload`（加入瀏覽器的預載清單後很難撤回）。
+
 ## 從手機或平板使用
 
 辨識照樣在這台電腦上跑，手機與平板只用瀏覽器開網頁：上傳或錄音、播放、校對、匯出。iPhone、iPad 的 Safari 只在 HTTPS 網頁開放麥克風，所以要用 HTTPS 連線。
 
 下面兩種做法，ListenMiao 都維持只監聽 `127.0.0.1:7860`，轉來的請求在服務看來都來自本機，服務不會強制要求權杖。請一定設定 `ASR_ACCESS_TOKEN`：網路裡有別人的裝置、或手機遺失時，權杖是最後一道防線。手機網址裡的名稱或 IP 也要以逗號接在 `ASR_ALLOWED_HOSTS` 的 `127.0.0.1,localhost` 後面，沒列入會回 400（見[設定](configuration.md#接受的主機名稱)）。
+
+HTTPS 由 `tailscale serve` 或反向代理負責：ListenMiao 不送 `Strict-Transport-Security`（HSTS），代理沒送就沒有（見[反向代理與 HSTS](#反向代理與-hsts)），自己架的反向代理也請只允許 TLS 1.2 以上。
 
 ### 用 tailscale serve（建議）
 
@@ -284,6 +343,18 @@ ASR_WATCH_SOURCE=/srv/recordings
 
 這時 `ASR_WATCH_DIR` 會被改成容器內的 `/watch`，即使 `.env` 填 `off` 也會啟用監看。容器以 UID 10001 執行，主機資料夾要讓它能讀寫。
 
+## 檔案權限
+
+`.env` 裡有存取權杖與金鑰，資料目錄（`ASR_DATA_DIR`）裡有錄音、逐字稿、語者庫的聲紋與日誌，都只該讓執行服務的帳號讀寫。用啟動腳本啟動時，每次都會檢查這兩者的權限：Windows 只要和下面不同、Linux 與 macOS 只要群組或其他人有任何權限，就改掉並印出一行「已把 … 改成只有你的帳號…」；資料目錄還不存在時會先建立。手動放寬的權限，下次啟動會被改回來。
+
+- **Windows**（`scripts\start.ps1`）：用 `icacls` 讓 `.env` 與資料目錄不再繼承上層資料夾的權限，只給目前的帳號、`SYSTEM` 與 `Administrators` 完全控制，資料目錄裡的檔案與子資料夾跟著繼承。直接建在 `C:\` 底下的資料夾（例如 `C:\code`）預設讓所有登入的使用者都能修改裡面的檔案，同一台電腦的其他帳號就讀寫得到權杖、逐字稿與聲紋。安裝腳本建立 `.env` 後也會先收緊一次。改不成時（例如磁碟不支援權限設定）只顯示警告，服務照樣啟動。
+- **Linux、macOS**（`scripts/start.sh`）：`.env` 改成 `600`、資料目錄改成 `700`。安裝與啟動腳本檢查 `.env` 時（`python -m app.envfile`），群組或其他人讀寫得到的 `.env` 也會改成 `600`。
+- **Docker**：照 [CPU](#cpu) 一節用 `install -m 600` 建立 `.env`；資料在 Docker 的 volume 裡，主機上只有 root 與能使用 Docker 的人存取得到。Windows 的 Docker Desktop 不經過啟動腳本，在專案根目錄的 PowerShell 執行一次：
+
+  ```powershell
+  icacls .env /inheritance:r /grant:r "${env:USERDOMAIN}\${env:USERNAME}:F" "*S-1-5-18:F" "*S-1-5-32-544:F"
+  ```
+
 ## 日誌
 
 日誌同時印在終端機（Docker 版用 `docker compose logs`；Windows 用系統匣啟動時改寫到 `console.log`），並寫進 `ASR_DATA_DIR/logs/`，關掉視窗後仍可查看：
@@ -307,6 +378,8 @@ ASR_WATCH_SOURCE=/srv/recordings
 - Docker 版的 `compose.yaml` 設了 `stop_grace_period: 15s`：`docker compose stop` 或 `down` 時，辨識中的推論子行程最多等 10 秒結束，日誌會記到「推論行程已結束」。直接用 `docker stop` 時請加 `-t 15`（`docker stop -t 15 listenmiao`），否則 Docker 的預設寬限時間過短，服務會在關閉途中被強制結束。
 
 日誌會記上傳的檔名、工作編號與說話者編號，不記字幕內容、熱詞內容與人名。被拒絕的請求：欄位格式不符時只記欄位名稱；其他情況記錯誤訊息，可能帶有送來的模型名稱、說話者編號、語者庫編號這類識別碼。瀏覽器回報的錯誤照錯誤訊息記下（移除控制字元、每欄最多 1000 字，整個服務每分鐘最多 30 則）。MCP server 的日誌在 MCP 用戶端那邊（標準錯誤）。
+
+日誌檔放在資料目錄裡，沿用它的權限（見[檔案權限](#檔案權限)）：讀得到資料目錄的帳號就讀得到日誌。Docker 版的終端機輸出由 Docker 保存，能執行 `docker compose logs` 的人都看得到。要把日誌另外送到集中保存或查看的系統：Docker 版把 `compose.yaml` 的 `logging` 換成其他[日誌驅動程式](https://docs.docker.com/engine/logging/configure/)（例如 `journald`、`syslog`、`fluentd`）；Linux 原生執行時，用 systemd 服務執行 `scripts/start.sh`，終端機輸出就會進 journald（`journalctl -u <服務名稱>`），再由 journald 轉送。
 
 ## 字幕字型
 

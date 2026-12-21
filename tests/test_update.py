@@ -6,7 +6,11 @@ import zipfile
 from pathlib import Path
 
 import pytest
+from cryptography import x509
 from fastapi.testclient import TestClient
+from sigstore.errors import TUFError
+from sigstore.models import Bundle, InvalidBundle
+from sigstore.verify import Verifier
 
 from app import update
 from app.config import Settings
@@ -15,6 +19,10 @@ from app.main import create_app
 ROOT = Path(__file__).resolve().parent.parent
 PYPROJECT = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
 REPO = "Scorpio-meow/ListenMiao"
+GITHUB_ACTIONS = "https://token.actions.githubusercontent.com"
+OIDC_ISSUER = x509.ObjectIdentifier("1.3.6.1.4.1.57264.1.1")
+SIGNED: dict[str, list[dict]] = {}
+NEW_ZIP = "dist/v0.6.0/listenmiao-0.6.0.zip"
 
 OLD = {
     "app/a.py": "a1",
@@ -30,6 +38,76 @@ NEW = {
     "models.json": "m2",
     "skills/listenmiao/SKILL.md": "skill 2",
 }
+
+
+def _workflow(tag: str, repo: str = REPO, workflow: str = ".github/workflows/release.yml") -> str:
+    return f"https://github.com/{repo}/{workflow}@refs/tags/{tag}"
+
+
+def _sign(path: Path, tag: str) -> None:
+    SIGNED[update.digest(path)] = [
+        {
+            "identity": _workflow(tag),
+            "issuer": GITHUB_ACTIONS,
+            "type": "application/vnd.in-toto+json",
+            "statement": {
+                "_type": "https://in-toto.io/Statement/v1",
+                "subject": [{"name": path.name, "digest": {"sha256": update.digest(path)}}],
+                "predicateType": "https://slsa.dev/provenance/v1",
+            },
+        }
+    ]
+
+
+class _Certificate:
+    def __init__(self, identity: str, issuer: str) -> None:
+        self.extensions = x509.Extensions(
+            [
+                x509.Extension(
+                    x509.SubjectAlternativeName.oid,
+                    False,
+                    x509.SubjectAlternativeName([x509.UniformResourceIdentifier(identity)]),
+                ),
+                x509.Extension(OIDC_ISSUER, False, x509.UnrecognizedExtension(OIDC_ISSUER, issuer.encode())),
+            ]
+        )
+
+
+class _Verifier:
+    def verify_dsse(self, bundle: dict, policy) -> tuple[str, bytes]:
+        policy.verify(_Certificate(bundle["identity"], bundle["issuer"]))
+        return bundle["type"], json.dumps(bundle["statement"]).encode()
+
+
+def _bundle(raw: bytes) -> dict:
+    found = json.loads(raw)
+    if "identity" not in found:
+        raise InvalidBundle("not a bundle this verifier understands")
+    return found
+
+
+@pytest.fixture(autouse=True)
+def attestations(monkeypatch):
+    SIGNED.clear()
+    api = update._api
+    opener = update._open
+    prefix = f"/repos/{REPO}/attestations/sha256:"
+
+    def offline(url: str, accept: str):
+        assert url.startswith("file:"), f"測試不能連網：{url}"
+        return opener(url, accept)
+
+    def github(path: str):
+        if not path.startswith(prefix):
+            return api(path)
+        if path.removeprefix(prefix) not in SIGNED:
+            raise update._NotFound(f"GitHub 回應 HTTP 404：{path}")
+        return {"attestations": [{"bundle": bundle} for bundle in SIGNED[path.removeprefix(prefix)]]}
+
+    monkeypatch.setattr(update, "_open", offline)
+    monkeypatch.setattr(update, "_api", github)
+    monkeypatch.setattr(Verifier, "production", classmethod(lambda cls, offline=False: _Verifier()))
+    monkeypatch.setattr(Bundle, "from_json", classmethod(lambda cls, raw: _bundle(raw)))
 
 
 def _tree(base: Path, files: dict[str, str], version: str) -> None:
@@ -59,6 +137,7 @@ def _publish(tmp_path: Path, tag: str, files: dict[str, str], version: str | Non
                 bundle.write(path, f"listenmiao-{tag.removeprefix('v')}/{path.relative_to(source).as_posix()}")
     (dist / f"{archive.name}.sha256").write_text(f"{update.digest(archive)}  {archive.name}\n", encoding="utf-8")
     (dist / update.MANIFEST).write_text(json.dumps(manifest), encoding="utf-8")
+    _sign(archive, tag)
     return {
         "tag": tag,
         "version": tag.removeprefix("v"),
@@ -328,6 +407,183 @@ def test_a_bad_checksum_changes_nothing(tmp_path, monkeypatch):
     assert {k: v for k, v in _snapshot(root).items() if not k.startswith(update.WORK)} == before
 
 
+def test_an_attestation_from_this_repos_release_workflow_lets_the_update_through(tmp_path, monkeypatch):
+    old = _publish(tmp_path, "v0.5.0", OLD)
+    new = _publish(tmp_path, "v0.6.0", NEW)
+    _offer(monkeypatch, new, [new, old])
+    root = _install(tmp_path, "v0.5.0")
+    SIGNED[update.digest(tmp_path / NEW_ZIP)].insert(0, {"kind": "release"})
+    assert update.apply(root, tmp_path / "home", _yes)["version"] == "0.6.0"
+
+
+def _snappy(data: bytes) -> bytes:
+    out, size = bytearray(), len(data)
+    while size >= 0x80:
+        out.append(size & 0x7F | 0x80)
+        size >>= 7
+    out.append(size)
+    for start in range(0, len(data), 256):
+        chunk = data[start : start + 256]
+        out += bytes([60 << 2, len(chunk) - 1]) + chunk
+    return bytes(out)
+
+
+def test_attestations_github_stores_apart_are_downloaded_and_unpacked(tmp_path, monkeypatch):
+    old = _publish(tmp_path, "v0.5.0", OLD)
+    new = _publish(tmp_path, "v0.6.0", NEW)
+    _offer(monkeypatch, new, [new, old])
+    root = _install(tmp_path, "v0.5.0")
+    stored = tmp_path / "bundle.json.sn"
+    stored.write_bytes(_snappy(json.dumps(SIGNED[update.digest(tmp_path / NEW_ZIP)][0]).encode()))
+    found = {"attestations": [{"bundle": None, "bundle_url": stored.as_uri()}]}
+    monkeypatch.setattr(update, "_api", lambda path: found)
+    assert update.apply(root, tmp_path / "home", _yes)["updated"]
+
+
+def test_snappy_copies_are_unpacked_and_broken_data_is_refused():
+    assert update._unsnappy(b"\x0f\x08abc\x15\x03\x0a\x0c\x00") == b"abcabcabcabcabc"
+    for broken in (b"", b"\x80", b"\x05\x08abc", b"\x0c\x08abc\x15\x09"):
+        with pytest.raises(update.UpdateError, match="格式不對"):
+            update._unsnappy(broken)
+
+
+def _altered(**changes):
+    def alter(monkeypatch, sha256: str) -> None:
+        SIGNED[sha256] = [SIGNED[sha256][0] | changes]
+
+    return alter
+
+
+def _unreachable(path: str):
+    raise update.UpdateError("連不上 GitHub：timed out")
+
+
+def _sigstore_down(cls, offline=False):
+    raise TUFError("Failed to refresh TUF metadata")
+
+
+REFUSED = {
+    "older-tag": _altered(identity=_workflow("v0.5.0")),
+    "other-workflow": _altered(identity=_workflow("v0.6.0", workflow=".github/workflows/ci.yml")),
+    "fork": _altered(identity=_workflow("v0.6.0", repo="someone/ListenMiao")),
+    "other-issuer": _altered(issuer="https://accounts.google.com"),
+    "other-file": _altered(statement={"subject": [{"name": "listenmiao-0.6.0.zip", "digest": {"sha256": "0" * 64}}]}),
+    "not-in-toto": _altered(type="application/json"),
+    "missing": lambda monkeypatch, sha256: SIGNED.pop(sha256),
+    "empty": lambda monkeypatch, sha256: SIGNED.update({sha256: []}),
+    "github-unreachable": lambda monkeypatch, sha256: monkeypatch.setattr(update, "_api", _unreachable),
+    "bundle-unreachable": lambda monkeypatch, sha256: monkeypatch.setattr(
+        update,
+        "_api",
+        lambda path: {"attestations": [{"bundle": None, "bundle_url": "file:///missing/bundle.json.sn"}]},
+    ),
+    "sigstore-unreachable": lambda monkeypatch, sha256: monkeypatch.setattr(
+        Verifier, "production", classmethod(_sigstore_down)
+    ),
+}
+
+
+@pytest.mark.parametrize("sabotage", REFUSED.values(), ids=REFUSED.keys())
+def test_an_update_without_a_matching_attestation_changes_nothing(tmp_path, monkeypatch, sabotage):
+    old = _publish(tmp_path, "v0.5.0", OLD)
+    new = _publish(tmp_path, "v0.6.0", NEW)
+    _offer(monkeypatch, new, [new, old])
+    root = _install(tmp_path, "v0.5.0")
+    before = _snapshot(root)
+    sabotage(monkeypatch, update.digest(tmp_path / NEW_ZIP))
+    with pytest.raises(update.UpdateError, match=r"沒辦法確認 listenmiao-0\.6\.0\.zip 是 .*，沒有更動任何檔案"):
+        update.apply(root, tmp_path / "home", _yes)
+    assert _snapshot(root) == before
+
+
+def _without_sigstore(root: Path) -> None:
+    pyproject = root / "pyproject.toml"
+    text = re.sub(r'^    "sigstore==.*",\n', "", pyproject.read_text(encoding="utf-8"), flags=re.MULTILINE)
+    assert "sigstore" not in text
+    pyproject.write_text(text, encoding="utf-8")
+
+
+def test_an_install_from_before_sigstore_warns_once_and_updates_unverified(tmp_path, monkeypatch, capsys):
+    old = _publish(tmp_path, "v0.5.0", OLD)
+    new = _publish(tmp_path, "v0.6.0", NEW)
+    _offer(monkeypatch, new, [new, old])
+    root = _install(tmp_path, "v0.5.0")
+    _without_sigstore(root)
+    SIGNED.clear()
+    monkeypatch.setitem(sys.modules, "sigstore", None)
+    assert update.apply(root, tmp_path / "home", _yes)["updated"]
+    assert capsys.readouterr().err.count("這次沒辦法驗證 listenmiao-0.6.0.zip 的來源證明") == 1
+
+
+def test_an_install_that_lists_sigstore_but_cannot_load_it_does_not_update(tmp_path, monkeypatch):
+    old = _publish(tmp_path, "v0.5.0", OLD)
+    new = _publish(tmp_path, "v0.6.0", NEW)
+    _offer(monkeypatch, new, [new, old])
+    root = _install(tmp_path, "v0.5.0")
+    before = _snapshot(root)
+    monkeypatch.setitem(sys.modules, "sigstore", None)
+    with pytest.raises(update.UpdateError, match="找不到 sigstore，請重跑安裝腳本"):
+        update.apply(root, tmp_path / "home", _yes)
+    assert _snapshot(root) == before
+
+
+def _release_with_updater(tmp_path: Path, monkeypatch) -> tuple[Path, Path]:
+    release = _publish(tmp_path, "v0.6.0", NEW)
+    updater = tmp_path / "dist/v0.6.0/update.py"
+    updater.write_bytes(b"print('new updater')")
+    release["assets"][updater.name] = updater.as_uri()
+    _offer(monkeypatch, release, [release])
+    return _install(tmp_path, "v0.6.0"), updater
+
+
+def test_fetch_puts_the_attested_updater_where_the_update_script_runs_it(tmp_path, monkeypatch):
+    root, updater = _release_with_updater(tmp_path, monkeypatch)
+    _sign(updater, "v0.6.0")
+    update.fetch_updater(root)
+    assert _snapshot(root / update.WORK) == {"update.py": b"print('new updater')"}
+
+
+@pytest.mark.parametrize("tag", ["v0.5.0", None])
+def test_fetch_leaves_no_updater_to_run_when_its_attestation_does_not_match(tmp_path, monkeypatch, tag):
+    root, updater = _release_with_updater(tmp_path, monkeypatch)
+    if tag:
+        _sign(updater, tag)
+    (root / update.WORK).mkdir()
+    (root / update.WORK / "update.py").write_bytes(b"print('older download')")
+    with pytest.raises(update.UpdateError, match="沒辦法確認 update.py 是"):
+        update.fetch_updater(root)
+    assert _snapshot(root / update.WORK) == {}
+
+
+@pytest.mark.parametrize(
+    "relative",
+    [
+        "..\\..\\x",
+        "C:\\Windows\\x",
+        "C:x",
+        "C:/Windows/x",
+        "//server/share/x",
+        "/etc/passwd",
+        "../x",
+        "a/../../x",
+        "a\\b",
+        "",
+    ],
+)
+def test_paths_that_could_leave_the_folder_are_refused(tmp_path, relative):
+    with pytest.raises(update.UpdateError, match="不合法的路徑"):
+        update._inside(tmp_path, relative)
+
+
+def test_a_link_inside_the_folder_cannot_lead_out_of_it(tmp_path):
+    base = tmp_path / "install"
+    (tmp_path / "elsewhere").mkdir()
+    _link(tmp_path / "elsewhere", base / "linked")
+    assert update._inside(base, "app/a.py") == base / "app" / "a.py"
+    with pytest.raises(update.UpdateError, match="不合法的路徑"):
+        update._inside(base, "linked/x")
+
+
 def test_declining_or_being_current_changes_nothing(tmp_path, monkeypatch):
     old = _publish(tmp_path, "v0.5.0", OLD)
     new = _publish(tmp_path, "v0.6.0", NEW)
@@ -368,6 +624,28 @@ def test_skill_copies_are_refreshed_only_when_untouched(tmp_path, monkeypatch):
     assert len(notes) == 2
 
 
+def _bytecode_in(skill: Path) -> None:
+    (skill / "scripts" / "__pycache__").mkdir(parents=True)
+    (skill / "scripts" / "__pycache__" / "listenmiao.cpython-312.pyc").write_bytes(b"compiled")
+    (skill / "stray.pyc").write_bytes(b"compiled")
+
+
+def test_bytecode_left_by_running_the_script_does_not_block_skill_updates(tmp_path, monkeypatch):
+    old = _publish(tmp_path, "v0.5.0", OLD)
+    new = _publish(tmp_path, "v0.6.0", NEW)
+    _offer(monkeypatch, new, [new, old])
+    root = _install(tmp_path, "v0.5.0")
+    skill = tmp_path / "home" / ".claude/skills/listenmiao"
+    shutil.copytree(root / "skills/listenmiao", skill)
+    _bytecode_in(skill)
+
+    notes = update.apply(root, tmp_path / "home", _yes)["skills"]
+
+    assert notes == [f"已更新 Skill：{skill}"]
+    assert (skill / "SKILL.md").read_bytes() == b"skill 2"
+    assert not (skill / "scripts" / "__pycache__").exists()
+
+
 def _link(target: Path, link: Path) -> None:
     link.parent.mkdir(parents=True, exist_ok=True)
     if sys.platform == "win32":
@@ -402,6 +680,25 @@ def test_new_skill_installs_go_to_the_folders_that_do_not_have_it_yet(tmp_path):
     assert targets == [home / ".claude/skills/listenmiao"]
     update.install_skills(ROOT, targets)
     assert all((target / "SKILL.md").is_file() for target in targets)
+
+
+def test_new_skill_installs_leave_bytecode_behind(tmp_path):
+    root = tmp_path / "root"
+    (root / "skills/listenmiao").mkdir(parents=True)
+    (root / "skills/listenmiao/SKILL.md").write_bytes(b"skill")
+    _bytecode_in(root / "skills/listenmiao")
+    target = tmp_path / "home" / ".claude/skills/listenmiao"
+    update.install_skills(root, [target])
+    assert _snapshot(target) == {"SKILL.md": b"skill"}
+
+
+def test_without_a_terminal_every_question_is_answered_no(monkeypatch):
+    def closed(prompt):
+        raise EOFError
+
+    monkeypatch.setattr("builtins.input", closed)
+    assert not update._confirm("要安裝 Agent Skill 嗎？", True)
+    assert not update._confirm("要更新嗎？", False)
 
 
 def test_pressing_enter_takes_the_default_answer(monkeypatch):
@@ -459,6 +756,7 @@ def _service(tmp_path: Path) -> TestClient:
         port=7860,
         allowed_hosts=frozenset({"testserver"}),
         access_token=None,
+        agent_token=None,
         models_file=ROOT / "models.json",
         data_dir=tmp_path / "data",
         hardware_profile=tmp_path / "data" / "hardware-profile.json",
@@ -466,6 +764,8 @@ def _service(tmp_path: Path) -> TestClient:
         max_audio_seconds=60,
         max_queue=1,
         job_ttl_seconds=60,
+        max_render_pixels=600_000_000,
+        render_timeout_ratio=10.0,
         subtitle_font="Font",
         subtitle_fonts_dir=tmp_path,
         log_level="INFO",

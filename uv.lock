@@ -290,43 +290,65 @@ wheels = [
 
 [package.optional-dependencies]
 cublas = [
-    { name = "nvidia-cublas", marker = "(platform_machine == 'aarch64' and sys_platform == 'linux' and extra != 'group-10-listenmiao-cpu' and extra != 'group-10-listenmiao-rocm72') or (platform_machine == 'x86_64' and sys_platform == 'linux' and extra != 'group-10-listenmiao-cpu' and extra != 'group-10-listenmiao-rocm72') or (platform_machine == 'AMD64' and sys_platform == 'win32' and extra != 'group-10-listenmiao-cpu' and extra != 'group-10-listenmiao-rocm72') or (extra == 'group-10-listenmiao-cpu' and extra == 'group-10-listenmiao-cu130') or (extra == 'group-10-listenmiao-cpu' and extra == 'group-10-listenmiao-rocm72') or (extra == 'group-10-listenmiao-cu130' and extra == 'group-10-listenmiao-rocm72')" },
-    { name = "nvidia-cuda-nvrtc", marker = "(platform_machine == 'aarch64' and sys_platform == 'linux' and extra != 'group-10-listenmiao-cpu' and extra != 'group-10-listenmiao-rocm72') or (platform_machine == 'x86_64' and sys_platform == 'linux' and extra != 'group-10-listenmiao-cpu' and extra != 'group-10-listenmiao-rocm72') or (platform_machine == 'AMD64' and sys_platform == 'win32' and extra != 'group-10-listenmiao-cpu' and extra != 'group-10-listenmiao-rocm72') or (extra == 'group-10-listenmiao-cpu' and extra == 'group-10-listenmiao-cu130') or (extra == 'group-10-listenmiao-cpu' and extra == 'group-10-listenmiao-rocm72') or (extra == 'group-10-listenmiao-cu130' and extra == 'group-10-listenmiao-rocm72')" },
+    { name = "nvidia-cublas", marker = "(platform_machine == 'aarch64' or platform_machine == 'x86_64') and sys_platform == 'linux' and extra != 'group-10-listenmiao-cpu' and extra != 'group-10-listenmiao-rocm72' or platform_machine == 'AMD64' and sys_platform == 'win32' and extra != 'group-10-listenmiao-cpu' and extra != 'group-10-listenmiao-rocm72' or extra == 'group-10-listenmiao-cpu' and (extra == 'group-10-listenmiao-cu130' or extra == 'group-10-listenmiao-rocm72') or extra == 'group-10-listenmiao-cu130' and extra == 'group-10-listenmiao-rocm72'" },
+    { name = "nvidia-cuda-nvrtc", marker = "(platform_machine == 'aarch64' or platform_machine == 'x86_64') and sys_platform == 'linux' and extra != 'group-10-listenmiao-cpu' and extra != 'group-10-listenmiao-rocm72' or platform_machine == 'AMD64' and sys_platform == 'win32' and extra != 'group-10-listenmiao-cpu' and extra != 'group-10-listenmiao-rocm72' or extra == 'group-10-listenmiao-cpu' and (extra == 'group-10-listenmiao-cu130' or extra == 'group-10-listenmiao-rocm72') or extra == 'group-10-listenmiao-cu130' and extra == 'group-10-listenmiao-rocm72'" },
 ]
 cudart = [
-    { name = "nvidia-cuda-runtime", marker = "(platform_machine == 'aarch64' and sys_platform == 'linux' and extra != 'group-10-listenmiao-cpu' and extra != 'group-10-listenmiao-rocm72') or (platform_machine == 'x86_64' and sys_platform == 'linux' and extra != 'group-10-listenmiao-cpu' and extra != 'group-10-listenmiao-rocm72') or (platform_machine == 'AMD64' and sys_platform == 'win32' and extra != 'group-10-listenmiao-cpu' and extra != 'group-10-listenmiao-rocm72') or (extra == 'group-10-listenmiao-cpu' and extra == 'group-10-listenmiao-cu130') or (extra == 'group-10-listenmiao-cpu' and extra == 'group-10-listenmiao-rocm72') or (extra == 'group-10-listenmiao-cu130' and extra == 'group-10-listenmiao-rocm72')" },
+    { name = "nvidia-cuda-runtime", marker = "(platform_machine == 'aarch64' or platform_machine == 'x86_64') and sys_platform == 'linux' and extra != 'group-10-listenmiao-cpu' and extra != 'group-10-listenmiao-rocm72' or platform_machine == 'AMD64' and sys_platform == 'win32' and extra != 'group-10-listenmiao-cpu' and extra != 'group-10-listenmiao-rocm72' or extra == 'group-10-listenmiao-cpu' and (extra == 'group-10-listenmiao-cu130' or extra == 'group-10-listenmiao-rocm72') or extra == 'group-10-listenmiao-cu130' and extra == 'group-10-listenmiao-rocm72'" },
 ]
 cufft = [
-    { name = "nvidia-cufft", marker = "(platform_machine == 'aarch64' and sys_platform == 'linux' and extra != 'group-10-listenmiao-cpu' and extra != 'group-10-listenmiao-rocm72') or (platform_machine == 'x86_64' and sys_platform == 'linux' and extra != 'group-10-listenmiao-cpu' and extra != 'group-10-listenmiao-rocm72') or (platform_machine == 'AMD64' and sys_platform == 'win32' and extra != 'group-10-listenmiao-cpu' and extra != 'group-10-listenmiao-rocm72') or (extra == 'group-10-listenmiao-cpu' and extra == 'group-10-listenmiao-cu130') or (extra == 'group-10-listenmiao-cpu' and extra == 'group-10-listenmiao-rocm72') or (extra == 'group-10-listenmiao-cu130' and extra == 'group-10-listenmiao-rocm72')" },
-    { name = "nvidia-nvjitlink", marker = "(platform_machine == 'aarch64' and sys_platform == 'linux' and extra != 'group-10-listenmiao-cpu' and extra != 'group-10-listenmiao-rocm72') or (platform_machine == 'x86_64' and sys_platform == 'linux' and extra != 'group-10-listenmiao-cpu' and extra != 'group-10-listenmiao-rocm72') or (platform_machine == 'AMD64' and sys_platform == 'win32' and extra != 'group-10-listenmiao-cpu' and extra != 'group-10-listenmiao-rocm72') or (extra == 'group-10-listenmiao-cpu' and extra == 'group-10-listenmiao-cu130') or (extra == 'group-10-listenmiao-cpu' and extra == 'group-10-listenmiao-rocm72') or (extra == 'group-10-listenmiao-cu130' and extra == 'group-10-listenmiao-rocm72')" },
+    { name = "nvidia-cufft", marker = "(platform_machine == 'aarch64' or platform_machine == 'x86_64') and sys_platform == 'linux' and extra != 'group-10-listenmiao-cpu' and extra != 'group-10-listenmiao-rocm72' or platform_machine == 'AMD64' and sys_platform == 'win32' and extra != 'group-10-listenmiao-cpu' and extra != 'group-10-listenmiao-rocm72' or extra == 'group-10-listenmiao-cpu' and (extra == 'group-10-listenmiao-cu130' or extra == 'group-10-listenmiao-rocm72') or extra == 'group-10-listenmiao-cu130' and extra == 'group-10-listenmiao-rocm72'" },
+    { name = "nvidia-nvjitlink", marker = "(platform_machine == 'aarch64' or platform_machine == 'x86_64') and sys_platform == 'linux' and extra != 'group-10-listenmiao-cpu' and extra != 'group-10-listenmiao-rocm72' or platform_machine == 'AMD64' and sys_platform == 'win32' and extra != 'group-10-listenmiao-cpu' and extra != 'group-10-listenmiao-rocm72' or extra == 'group-10-listenmiao-cpu' and (extra == 'group-10-listenmiao-cu130' or extra == 'group-10-listenmiao-rocm72') or extra == 'group-10-listenmiao-cu130' and extra == 'group-10-listenmiao-rocm72'" },
 ]
 cufile = [
-    { name = "nvidia-cufile", marker = "(platform_machine == 'aarch64' and sys_platform == 'linux' and extra != 'group-10-listenmiao-cpu' and extra != 'group-10-listenmiao-rocm72') or (platform_machine == 'x86_64' and sys_platform == 'linux' and extra != 'group-10-listenmiao-cpu' and extra != 'group-10-listenmiao-rocm72') or (extra == 'group-10-listenmiao-cpu' and extra == 'group-10-listenmiao-cu130') or (extra == 'group-10-listenmiao-cpu' and extra == 'group-10-listenmiao-rocm72') or (extra == 'group-10-listenmiao-cu130' and extra == 'group-10-listenmiao-rocm72')" },
+    { name = "nvidia-cufile", marker = "(platform_machine == 'aarch64' or platform_machine == 'x86_64') and sys_platform == 'linux' and extra != 'group-10-listenmiao-cpu' and extra != 'group-10-listenmiao-rocm72' or extra == 'group-10-listenmiao-cpu' and (extra == 'group-10-listenmiao-cu130' or extra == 'group-10-listenmiao-rocm72') or extra == 'group-10-listenmiao-cu130' and extra == 'group-10-listenmiao-rocm72'" },
 ]
 cupti = [
-    { name = "nvidia-cuda-cupti", marker = "(platform_machine == 'aarch64' and sys_platform == 'linux' and extra != 'group-10-listenmiao-cpu' and extra != 'group-10-listenmiao-rocm72') or (platform_machine == 'x86_64' and sys_platform == 'linux' and extra != 'group-10-listenmiao-cpu' and extra != 'group-10-listenmiao-rocm72') or (platform_machine == 'AMD64' and sys_platform == 'win32' and extra != 'group-10-listenmiao-cpu' and extra != 'group-10-listenmiao-rocm72') or (extra == 'group-10-listenmiao-cpu' and extra == 'group-10-listenmiao-cu130') or (extra == 'group-10-listenmiao-cpu' and extra == 'group-10-listenmiao-rocm72') or (extra == 'group-10-listenmiao-cu130' and extra == 'group-10-listenmiao-rocm72')" },
+    { name = "nvidia-cuda-cupti", marker = "(platform_machine == 'aarch64' or platform_machine == 'x86_64') and sys_platform == 'linux' and extra != 'group-10-listenmiao-cpu' and extra != 'group-10-listenmiao-rocm72' or platform_machine == 'AMD64' and sys_platform == 'win32' and extra != 'group-10-listenmiao-cpu' and extra != 'group-10-listenmiao-rocm72' or extra == 'group-10-listenmiao-cpu' and (extra == 'group-10-listenmiao-cu130' or extra == 'group-10-listenmiao-rocm72') or extra == 'group-10-listenmiao-cu130' and extra == 'group-10-listenmiao-rocm72'" },
 ]
 curand = [
-    { name = "nvidia-curand", marker = "(platform_machine == 'aarch64' and sys_platform == 'linux' and extra != 'group-10-listenmiao-cpu' and extra != 'group-10-listenmiao-rocm72') or (platform_machine == 'x86_64' and sys_platform == 'linux' and extra != 'group-10-listenmiao-cpu' and extra != 'group-10-listenmiao-rocm72') or (platform_machine == 'AMD64' and sys_platform == 'win32' and extra != 'group-10-listenmiao-cpu' and extra != 'group-10-listenmiao-rocm72') or (extra == 'group-10-listenmiao-cpu' and extra == 'group-10-listenmiao-cu130') or (extra == 'group-10-listenmiao-cpu' and extra == 'group-10-listenmiao-rocm72') or (extra == 'group-10-listenmiao-cu130' and extra == 'group-10-listenmiao-rocm72')" },
+    { name = "nvidia-curand", marker = "(platform_machine == 'aarch64' or platform_machine == 'x86_64') and sys_platform == 'linux' and extra != 'group-10-listenmiao-cpu' and extra != 'group-10-listenmiao-rocm72' or platform_machine == 'AMD64' and sys_platform == 'win32' and extra != 'group-10-listenmiao-cpu' and extra != 'group-10-listenmiao-rocm72' or extra == 'group-10-listenmiao-cpu' and (extra == 'group-10-listenmiao-cu130' or extra == 'group-10-listenmiao-rocm72') or extra == 'group-10-listenmiao-cu130' and extra == 'group-10-listenmiao-rocm72'" },
 ]
 cusolver = [
-    { name = "nvidia-cublas", marker = "(platform_machine == 'aarch64' and sys_platform == 'linux' and extra != 'group-10-listenmiao-cpu' and extra != 'group-10-listenmiao-rocm72') or (platform_machine == 'x86_64' and sys_platform == 'linux' and extra != 'group-10-listenmiao-cpu' and extra != 'group-10-listenmiao-rocm72') or (platform_machine == 'AMD64' and sys_platform == 'win32' and extra != 'group-10-listenmiao-cpu' and extra != 'group-10-listenmiao-rocm72') or (extra == 'group-10-listenmiao-cpu' and extra == 'group-10-listenmiao-cu130') or (extra == 'group-10-listenmiao-cpu' and extra == 'group-10-listenmiao-rocm72') or (extra == 'group-10-listenmiao-cu130' and extra == 'group-10-listenmiao-rocm72')" },
-    { name = "nvidia-cusolver", marker = "(platform_machine == 'aarch64' and sys_platform == 'linux' and extra != 'group-10-listenmiao-cpu' and extra != 'group-10-listenmiao-rocm72') or (platform_machine == 'x86_64' and sys_platform == 'linux' and extra != 'group-10-listenmiao-cpu' and extra != 'group-10-listenmiao-rocm72') or (platform_machine == 'AMD64' and sys_platform == 'win32' and extra != 'group-10-listenmiao-cpu' and extra != 'group-10-listenmiao-rocm72') or (extra == 'group-10-listenmiao-cpu' and extra == 'group-10-listenmiao-cu130') or (extra == 'group-10-listenmiao-cpu' and extra == 'group-10-listenmiao-rocm72') or (extra == 'group-10-listenmiao-cu130' and extra == 'group-10-listenmiao-rocm72')" },
-    { name = "nvidia-cusparse", marker = "(platform_machine == 'aarch64' and sys_platform == 'linux' and extra != 'group-10-listenmiao-cpu' and extra != 'group-10-listenmiao-rocm72') or (platform_machine == 'x86_64' and sys_platform == 'linux' and extra != 'group-10-listenmiao-cpu' and extra != 'group-10-listenmiao-rocm72') or (platform_machine == 'AMD64' and sys_platform == 'win32' and extra != 'group-10-listenmiao-cpu' and extra != 'group-10-listenmiao-rocm72') or (extra == 'group-10-listenmiao-cpu' and extra == 'group-10-listenmiao-cu130') or (extra == 'group-10-listenmiao-cpu' and extra == 'group-10-listenmiao-rocm72') or (extra == 'group-10-listenmiao-cu130' and extra == 'group-10-listenmiao-rocm72')" },
-    { name = "nvidia-nvjitlink", marker = "(platform_machine == 'aarch64' and sys_platform == 'linux' and extra != 'group-10-listenmiao-cpu' and extra != 'group-10-listenmiao-rocm72') or (platform_machine == 'x86_64' and sys_platform == 'linux' and extra != 'group-10-listenmiao-cpu' and extra != 'group-10-listenmiao-rocm72') or (platform_machine == 'AMD64' and sys_platform == 'win32' and extra != 'group-10-listenmiao-cpu' and extra != 'group-10-listenmiao-rocm72') or (extra == 'group-10-listenmiao-cpu' and extra == 'group-10-listenmiao-cu130') or (extra == 'group-10-listenmiao-cpu' and extra == 'group-10-listenmiao-rocm72') or (extra == 'group-10-listenmiao-cu130' and extra == 'group-10-listenmiao-rocm72')" },
+    { name = "nvidia-cublas", marker = "(platform_machine == 'aarch64' or platform_machine == 'x86_64') and sys_platform == 'linux' and extra != 'group-10-listenmiao-cpu' and extra != 'group-10-listenmiao-rocm72' or platform_machine == 'AMD64' and sys_platform == 'win32' and extra != 'group-10-listenmiao-cpu' and extra != 'group-10-listenmiao-rocm72' or extra == 'group-10-listenmiao-cpu' and (extra == 'group-10-listenmiao-cu130' or extra == 'group-10-listenmiao-rocm72') or extra == 'group-10-listenmiao-cu130' and extra == 'group-10-listenmiao-rocm72'" },
+    { name = "nvidia-cusolver", marker = "(platform_machine == 'aarch64' or platform_machine == 'x86_64') and sys_platform == 'linux' and extra != 'group-10-listenmiao-cpu' and extra != 'group-10-listenmiao-rocm72' or platform_machine == 'AMD64' and sys_platform == 'win32' and extra != 'group-10-listenmiao-cpu' and extra != 'group-10-listenmiao-rocm72' or extra == 'group-10-listenmiao-cpu' and (extra == 'group-10-listenmiao-cu130' or extra == 'group-10-listenmiao-rocm72') or extra == 'group-10-listenmiao-cu130' and extra == 'group-10-listenmiao-rocm72'" },
+    { name = "nvidia-cusparse", marker = "(platform_machine == 'aarch64' or platform_machine == 'x86_64') and sys_platform == 'linux' and extra != 'group-10-listenmiao-cpu' and extra != 'group-10-listenmiao-rocm72' or platform_machine == 'AMD64' and sys_platform == 'win32' and extra != 'group-10-listenmiao-cpu' and extra != 'group-10-listenmiao-rocm72' or extra == 'group-10-listenmiao-cpu' and (extra == 'group-10-listenmiao-cu130' or extra == 'group-10-listenmiao-rocm72') or extra == 'group-10-listenmiao-cu130' and extra == 'group-10-listenmiao-rocm72'" },
+    { name = "nvidia-nvjitlink", marker = "(platform_machine == 'aarch64' or platform_machine == 'x86_64') and sys_platform == 'linux' and extra != 'group-10-listenmiao-cpu' and extra != 'group-10-listenmiao-rocm72' or platform_machine == 'AMD64' and sys_platform == 'win32' and extra != 'group-10-listenmiao-cpu' and extra != 'group-10-listenmiao-rocm72' or extra == 'group-10-listenmiao-cpu' and (extra == 'group-10-listenmiao-cu130' or extra == 'group-10-listenmiao-rocm72') or extra == 'group-10-listenmiao-cu130' and extra == 'group-10-listenmiao-rocm72'" },
 ]
 cusparse = [
-    { name = "nvidia-cusparse", marker = "(platform_machine == 'aarch64' and sys_platform == 'linux' and extra != 'group-10-listenmiao-cpu' and extra != 'group-10-listenmiao-rocm72') or (platform_machine == 'x86_64' and sys_platform == 'linux' and extra != 'group-10-listenmiao-cpu' and extra != 'group-10-listenmiao-rocm72') or (platform_machine == 'AMD64' and sys_platform == 'win32' and extra != 'group-10-listenmiao-cpu' and extra != 'group-10-listenmiao-rocm72') or (extra == 'group-10-listenmiao-cpu' and extra == 'group-10-listenmiao-cu130') or (extra == 'group-10-listenmiao-cpu' and extra == 'group-10-listenmiao-rocm72') or (extra == 'group-10-listenmiao-cu130' and extra == 'group-10-listenmiao-rocm72')" },
-    { name = "nvidia-nvjitlink", marker = "(platform_machine == 'aarch64' and sys_platform == 'linux' and extra != 'group-10-listenmiao-cpu' and extra != 'group-10-listenmiao-rocm72') or (platform_machine == 'x86_64' and sys_platform == 'linux' and extra != 'group-10-listenmiao-cpu' and extra != 'group-10-listenmiao-rocm72') or (platform_machine == 'AMD64' and sys_platform == 'win32' and extra != 'group-10-listenmiao-cpu' and extra != 'group-10-listenmiao-rocm72') or (extra == 'group-10-listenmiao-cpu' and extra == 'group-10-listenmiao-cu130') or (extra == 'group-10-listenmiao-cpu' and extra == 'group-10-listenmiao-rocm72') or (extra == 'group-10-listenmiao-cu130' and extra == 'group-10-listenmiao-rocm72')" },
+    { name = "nvidia-cusparse", marker = "(platform_machine == 'aarch64' or platform_machine == 'x86_64') and sys_platform == 'linux' and extra != 'group-10-listenmiao-cpu' and extra != 'group-10-listenmiao-rocm72' or platform_machine == 'AMD64' and sys_platform == 'win32' and extra != 'group-10-listenmiao-cpu' and extra != 'group-10-listenmiao-rocm72' or extra == 'group-10-listenmiao-cpu' and (extra == 'group-10-listenmiao-cu130' or extra == 'group-10-listenmiao-rocm72') or extra == 'group-10-listenmiao-cu130' and extra == 'group-10-listenmiao-rocm72'" },
+    { name = "nvidia-nvjitlink", marker = "(platform_machine == 'aarch64' or platform_machine == 'x86_64') and sys_platform == 'linux' and extra != 'group-10-listenmiao-cpu' and extra != 'group-10-listenmiao-rocm72' or platform_machine == 'AMD64' and sys_platform == 'win32' and extra != 'group-10-listenmiao-cpu' and extra != 'group-10-listenmiao-rocm72' or extra == 'group-10-listenmiao-cpu' and (extra == 'group-10-listenmiao-cu130' or extra == 'group-10-listenmiao-rocm72') or extra == 'group-10-listenmiao-cu130' and extra == 'group-10-listenmiao-rocm72'" },
 ]
 nvjitlink = [
-    { name = "nvidia-nvjitlink", marker = "(platform_machine == 'aarch64' and sys_platform == 'linux' and extra != 'group-10-listenmiao-cpu' and extra != 'group-10-listenmiao-rocm72') or (platform_machine == 'x86_64' and sys_platform == 'linux' and extra != 'group-10-listenmiao-cpu' and extra != 'group-10-listenmiao-rocm72') or (platform_machine == 'AMD64' and sys_platform == 'win32' and extra != 'group-10-listenmiao-cpu' and extra != 'group-10-listenmiao-rocm72') or (extra == 'group-10-listenmiao-cpu' and extra == 'group-10-listenmiao-cu130') or (extra == 'group-10-listenmiao-cpu' and extra == 'group-10-listenmiao-rocm72') or (extra == 'group-10-listenmiao-cu130' and extra == 'group-10-listenmiao-rocm72')" },
+    { name = "nvidia-nvjitlink", marker = "(platform_machine == 'aarch64' or platform_machine == 'x86_64') and sys_platform == 'linux' and extra != 'group-10-listenmiao-cpu' and extra != 'group-10-listenmiao-rocm72' or platform_machine == 'AMD64' and sys_platform == 'win32' and extra != 'group-10-listenmiao-cpu' and extra != 'group-10-listenmiao-rocm72' or extra == 'group-10-listenmiao-cpu' and (extra == 'group-10-listenmiao-cu130' or extra == 'group-10-listenmiao-rocm72') or extra == 'group-10-listenmiao-cu130' and extra == 'group-10-listenmiao-rocm72'" },
 ]
 nvrtc = [
-    { name = "nvidia-cuda-nvrtc", marker = "(platform_machine == 'aarch64' and sys_platform == 'linux' and extra != 'group-10-listenmiao-cpu' and extra != 'group-10-listenmiao-rocm72') or (platform_machine == 'x86_64' and sys_platform == 'linux' and extra != 'group-10-listenmiao-cpu' and extra != 'group-10-listenmiao-rocm72') or (platform_machine == 'AMD64' and sys_platform == 'win32' and extra != 'group-10-listenmiao-cpu' and extra != 'group-10-listenmiao-rocm72') or (extra == 'group-10-listenmiao-cpu' and extra == 'group-10-listenmiao-cu130') or (extra == 'group-10-listenmiao-cpu' and extra == 'group-10-listenmiao-rocm72') or (extra == 'group-10-listenmiao-cu130' and extra == 'group-10-listenmiao-rocm72')" },
+    { name = "nvidia-cuda-nvrtc", marker = "(platform_machine == 'aarch64' or platform_machine == 'x86_64') and sys_platform == 'linux' and extra != 'group-10-listenmiao-cpu' and extra != 'group-10-listenmiao-rocm72' or platform_machine == 'AMD64' and sys_platform == 'win32' and extra != 'group-10-listenmiao-cpu' and extra != 'group-10-listenmiao-rocm72' or extra == 'group-10-listenmiao-cpu' and (extra == 'group-10-listenmiao-cu130' or extra == 'group-10-listenmiao-rocm72') or extra == 'group-10-listenmiao-cu130' and extra == 'group-10-listenmiao-rocm72'" },
 ]
 nvtx = [
-    { name = "nvidia-nvtx", marker = "(platform_machine == 'aarch64' and sys_platform == 'linux' and extra != 'group-10-listenmiao-cpu' and extra != 'group-10-listenmiao-rocm72') or (platform_machine == 'x86_64' and sys_platform == 'linux' and extra != 'group-10-listenmiao-cpu' and extra != 'group-10-listenmiao-rocm72') or (platform_machine == 'AMD64' and sys_platform == 'win32' and extra != 'group-10-listenmiao-cpu' and extra != 'group-10-listenmiao-rocm72') or (extra == 'group-10-listenmiao-cpu' and extra == 'group-10-listenmiao-cu130') or (extra == 'group-10-listenmiao-cpu' and extra == 'group-10-listenmiao-rocm72') or (extra == 'group-10-listenmiao-cu130' and extra == 'group-10-listenmiao-rocm72')" },
+    { name = "nvidia-nvtx", marker = "(platform_machine == 'aarch64' or platform_machine == 'x86_64') and sys_platform == 'linux' and extra != 'group-10-listenmiao-cpu' and extra != 'group-10-listenmiao-rocm72' or platform_machine == 'AMD64' and sys_platform == 'win32' and extra != 'group-10-listenmiao-cpu' and extra != 'group-10-listenmiao-rocm72' or extra == 'group-10-listenmiao-cpu' and (extra == 'group-10-listenmiao-cu130' or extra == 'group-10-listenmiao-rocm72') or extra == 'group-10-listenmiao-cu130' and extra == 'group-10-listenmiao-rocm72'" },
+]
+
+[[package]]
+name = "dnspython"
+version = "2.9.2"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/76/49/900383b471c645a3c397f47b3211d1fcecb3a540c98f683494cdf86b33de/dnspython-2.9.2.tar.gz", hash = "sha256:8d4d39a513e649d634004ce4d39ade2352efcea472a0247535a5c2d18a9d7ba9", size = 455484, upload-time = "2026-11-03T23:56:53.601Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/1e/0c/5346358b3a20275d256978c35203ddc2c8617f78c1b23795b79ba22ced6d/dnspython-2.9.2-py3-none-any.whl", hash = "sha256:af15f7d385a6ae2fb35a796fde2138004c8c42c7389090e2addc83e3b3340fd8", size = 360455, upload-time = "2026-11-03T23:56:52.088Z" },
+]
+
+[[package]]
+name = "email-validator"
+version = "2.4.0"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "dnspython" },
+    { name = "idna" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/c0/4d/f5e9d9de19f4b8f9e33d802fe3efb0ef96e88d4d6d45d604f335bef2f1ef/email_validator-2.4.0.tar.gz", hash = "sha256:be487bc50bc3bd832a98515a55a15649d9bec06d954fa178663190714b6c4ee1", size = 55168, upload-time = "2026-11-14T20:21:28.125Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/b8/8b/99e715c59560afa0bf68f21ed16eec794d94293945f57934b70c5255d741/email_validator-2.4.0-py3-none-any.whl", hash = "sha256:4454e41c4e1c6b6caee34a1dc71d5e736791562be8fd179b02e298f796522684", size = 36810, upload-time = "2026-11-14T20:21:27.14Z" },
 ]
 
 [[package]]
@@ -503,6 +525,18 @@ wheels = [
 ]
 
 [[package]]
+name = "id"
+version = "1.6.1"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "urllib3" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/6d/04/c2156091427636080787aac190019dc64096e56a23b7364d3c1764ee3a06/id-1.6.1.tar.gz", hash = "sha256:d0732d624fb46fd4e7bc4e5152f00214450953b9e772c182c1c22964def1a069", size = 18088, upload-time = "2026-02-04T16:19:41.26Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/42/77/de194443bf38daed9452139e960c632b0ef9f9a5dd9ce605fdf18ca9f1b1/id-1.6.1-py3-none-any.whl", hash = "sha256:f5ec41ed2629a508f5d0988eda142e190c9c6da971100612c4de9ad9f9b237ca", size = 14689, upload-time = "2026-02-04T16:19:40.051Z" },
+]
+
+[[package]]
 name = "idna"
 version = "3.22"
 source = { registry = "https://pypi.org/simple" }
@@ -588,7 +622,7 @@ wheels = [
 
 [[package]]
 name = "listenmiao"
-version = "0.7.27"
+version = "0.7.28"
 source = { virtual = "." }
 default-groups = ["cpu"]
 dependencies = [
@@ -609,16 +643,17 @@ dependencies = [
     { name = "python-multipart" },
     { name = "sherpa-onnx" },
     { name = "sherpa-onnx-core" },
+    { name = "sigstore" },
     { name = "transformers" },
     { name = "uvicorn" },
 ]
 
 [package.dev-dependencies]
 cpu = [
-    { name = "torch", version = "2.14.1", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(sys_platform == 'darwin' and extra == 'group-10-listenmiao-cpu') or (extra == 'group-10-listenmiao-cpu' and extra == 'group-10-listenmiao-cu130') or (extra == 'group-10-listenmiao-cpu' and extra == 'group-10-listenmiao-rocm72') or (extra == 'group-10-listenmiao-cu130' and extra == 'group-10-listenmiao-rocm72')" },
-    { name = "torch", version = "2.14.1+cpu", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(sys_platform != 'darwin' and extra == 'group-10-listenmiao-cpu') or (extra == 'group-10-listenmiao-cpu' and extra == 'group-10-listenmiao-cu130') or (extra == 'group-10-listenmiao-cpu' and extra == 'group-10-listenmiao-rocm72') or (extra == 'group-10-listenmiao-cu130' and extra == 'group-10-listenmiao-rocm72')" },
-    { name = "torchvision", version = "0.29.1", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(sys_platform == 'darwin' and extra == 'group-10-listenmiao-cpu') or (extra == 'group-10-listenmiao-cpu' and extra == 'group-10-listenmiao-cu130') or (extra == 'group-10-listenmiao-cpu' and extra == 'group-10-listenmiao-rocm72') or (extra == 'group-10-listenmiao-cu130' and extra == 'group-10-listenmiao-rocm72')" },
-    { name = "torchvision", version = "0.29.1+cpu", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(sys_platform != 'darwin' and extra == 'group-10-listenmiao-cpu') or (extra == 'group-10-listenmiao-cpu' and extra == 'group-10-listenmiao-cu130') or (extra == 'group-10-listenmiao-cpu' and extra == 'group-10-listenmiao-rocm72') or (extra == 'group-10-listenmiao-cu130' and extra == 'group-10-listenmiao-rocm72')" },
+    { name = "torch", version = "2.14.1", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "sys_platform == 'darwin' and extra == 'group-10-listenmiao-cpu' or extra == 'group-10-listenmiao-cpu' and (extra == 'group-10-listenmiao-cu130' or extra == 'group-10-listenmiao-rocm72') or extra == 'group-10-listenmiao-cu130' and extra == 'group-10-listenmiao-rocm72'" },
+    { name = "torch", version = "2.14.1+cpu", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "sys_platform != 'darwin' and extra == 'group-10-listenmiao-cpu' or extra == 'group-10-listenmiao-cpu' and (extra == 'group-10-listenmiao-cu130' or extra == 'group-10-listenmiao-rocm72') or extra == 'group-10-listenmiao-cu130' and extra == 'group-10-listenmiao-rocm72'" },
+    { name = "torchvision", version = "0.29.1", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "sys_platform == 'darwin' and extra == 'group-10-listenmiao-cpu' or extra == 'group-10-listenmiao-cpu' and (extra == 'group-10-listenmiao-cu130' or extra == 'group-10-listenmiao-rocm72') or extra == 'group-10-listenmiao-cu130' and extra == 'group-10-listenmiao-rocm72'" },
+    { name = "torchvision", version = "0.29.1+cpu", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "sys_platform != 'darwin' and extra == 'group-10-listenmiao-cpu' or extra == 'group-10-listenmiao-cpu' and (extra == 'group-10-listenmiao-cu130' or extra == 'group-10-listenmiao-rocm72') or extra == 'group-10-listenmiao-cu130' and extra == 'group-10-listenmiao-rocm72'" },
 ]
 cu130 = [
     { name = "torch", version = "2.14.1+cu130", source = { registry = "https://download.pytorch.org/whl/cu130" } },
@@ -657,6 +692,7 @@ requires-dist = [
     { name = "python-multipart", specifier = "==0.0.36" },
     { name = "sherpa-onnx", specifier = "==2.0.4" },
     { name = "sherpa-onnx-core", specifier = "==2.0.4" },
+    { name = "sigstore", specifier = "==4.6.0" },
     { name = "transformers", specifier = "==5.15.1" },
     { name = "uvicorn", specifier = "==0.58.0" },
 ]
@@ -1095,9 +1131,9 @@ dependencies = [
     { name = "huggingface-hub" },
     { name = "numpy" },
     { name = "packaging" },
-    { name = "torch", version = "2.14.1", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(sys_platform == 'darwin' and extra == 'group-10-listenmiao-cpu') or (extra == 'group-10-listenmiao-cpu' and extra == 'group-10-listenmiao-cu130') or (extra == 'group-10-listenmiao-cpu' and extra == 'group-10-listenmiao-rocm72') or (extra == 'group-10-listenmiao-cu130' and extra == 'group-10-listenmiao-rocm72')" },
-    { name = "torch", version = "2.14.1", source = { registry = "https://pypi.org/simple" }, marker = "(extra == 'group-10-listenmiao-cpu' and extra == 'group-10-listenmiao-cu130') or (extra == 'group-10-listenmiao-cpu' and extra == 'group-10-listenmiao-rocm72') or (extra == 'group-10-listenmiao-cu130' and extra == 'group-10-listenmiao-rocm72') or (extra != 'group-10-listenmiao-cpu' and extra != 'group-10-listenmiao-cu130' and extra != 'group-10-listenmiao-rocm72')" },
-    { name = "torch", version = "2.14.1+cpu", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(sys_platform != 'darwin' and extra == 'group-10-listenmiao-cpu') or (extra == 'group-10-listenmiao-cpu' and extra == 'group-10-listenmiao-cu130') or (extra == 'group-10-listenmiao-cpu' and extra == 'group-10-listenmiao-rocm72') or (extra == 'group-10-listenmiao-cu130' and extra == 'group-10-listenmiao-rocm72')" },
+    { name = "torch", version = "2.14.1", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "sys_platform == 'darwin' and extra == 'group-10-listenmiao-cpu' or extra == 'group-10-listenmiao-cpu' and (extra == 'group-10-listenmiao-cu130' or extra == 'group-10-listenmiao-rocm72') or extra == 'group-10-listenmiao-cu130' and extra == 'group-10-listenmiao-rocm72'" },
+    { name = "torch", version = "2.14.1", source = { registry = "https://pypi.org/simple" }, marker = "extra == 'group-10-listenmiao-cpu' and (extra == 'group-10-listenmiao-cu130' or extra == 'group-10-listenmiao-rocm72') or extra == 'group-10-listenmiao-cu130' and extra == 'group-10-listenmiao-rocm72' or extra != 'group-10-listenmiao-cpu' and extra != 'group-10-listenmiao-cu130' and extra != 'group-10-listenmiao-rocm72'" },
+    { name = "torch", version = "2.14.1+cpu", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "sys_platform != 'darwin' and extra == 'group-10-listenmiao-cpu' or extra == 'group-10-listenmiao-cpu' and (extra == 'group-10-listenmiao-cu130' or extra == 'group-10-listenmiao-rocm72') or extra == 'group-10-listenmiao-cu130' and extra == 'group-10-listenmiao-rocm72'" },
     { name = "torch", version = "2.14.1+cu130", source = { registry = "https://download.pytorch.org/whl/cu130" }, marker = "extra == 'group-10-listenmiao-cu130' or (extra == 'group-10-listenmiao-cpu' and extra == 'group-10-listenmiao-rocm72')" },
     { name = "torch", version = "2.14.1+rocm7.2", source = { registry = "https://download.pytorch.org/whl/rocm7.2" }, marker = "extra == 'group-10-listenmiao-rocm72' or (extra == 'group-10-listenmiao-cpu' and extra == 'group-10-listenmiao-cu130')" },
     { name = "transformers" },
@@ -1119,14 +1155,14 @@ dependencies = [
     { name = "optimum" },
     { name = "requests" },
     { name = "setuptools" },
-    { name = "torch", version = "2.14.1", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(sys_platform == 'darwin' and extra == 'group-10-listenmiao-cpu') or (extra == 'group-10-listenmiao-cpu' and extra == 'group-10-listenmiao-cu130') or (extra == 'group-10-listenmiao-cpu' and extra == 'group-10-listenmiao-rocm72') or (extra == 'group-10-listenmiao-cu130' and extra == 'group-10-listenmiao-rocm72')" },
-    { name = "torch", version = "2.14.1", source = { registry = "https://pypi.org/simple" }, marker = "(extra == 'group-10-listenmiao-cpu' and extra == 'group-10-listenmiao-cu130') or (extra == 'group-10-listenmiao-cpu' and extra == 'group-10-listenmiao-rocm72') or (extra == 'group-10-listenmiao-cu130' and extra == 'group-10-listenmiao-rocm72') or (extra != 'group-10-listenmiao-cpu' and extra != 'group-10-listenmiao-cu130' and extra != 'group-10-listenmiao-rocm72')" },
-    { name = "torch", version = "2.14.1+cpu", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(sys_platform != 'darwin' and extra == 'group-10-listenmiao-cpu') or (extra == 'group-10-listenmiao-cpu' and extra == 'group-10-listenmiao-cu130') or (extra == 'group-10-listenmiao-cpu' and extra == 'group-10-listenmiao-rocm72') or (extra == 'group-10-listenmiao-cu130' and extra == 'group-10-listenmiao-rocm72')" },
+    { name = "torch", version = "2.14.1", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "sys_platform == 'darwin' and extra == 'group-10-listenmiao-cpu' or extra == 'group-10-listenmiao-cpu' and (extra == 'group-10-listenmiao-cu130' or extra == 'group-10-listenmiao-rocm72') or extra == 'group-10-listenmiao-cu130' and extra == 'group-10-listenmiao-rocm72'" },
+    { name = "torch", version = "2.14.1", source = { registry = "https://pypi.org/simple" }, marker = "extra == 'group-10-listenmiao-cpu' and (extra == 'group-10-listenmiao-cu130' or extra == 'group-10-listenmiao-rocm72') or extra == 'group-10-listenmiao-cu130' and extra == 'group-10-listenmiao-rocm72' or extra != 'group-10-listenmiao-cpu' and extra != 'group-10-listenmiao-cu130' and extra != 'group-10-listenmiao-rocm72'" },
+    { name = "torch", version = "2.14.1+cpu", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "sys_platform != 'darwin' and extra == 'group-10-listenmiao-cpu' or extra == 'group-10-listenmiao-cpu' and (extra == 'group-10-listenmiao-cu130' or extra == 'group-10-listenmiao-rocm72') or extra == 'group-10-listenmiao-cu130' and extra == 'group-10-listenmiao-rocm72'" },
     { name = "torch", version = "2.14.1+cu130", source = { registry = "https://download.pytorch.org/whl/cu130" }, marker = "extra == 'group-10-listenmiao-cu130' or (extra == 'group-10-listenmiao-cpu' and extra == 'group-10-listenmiao-rocm72')" },
     { name = "torch", version = "2.14.1+rocm7.2", source = { registry = "https://download.pytorch.org/whl/rocm7.2" }, marker = "extra == 'group-10-listenmiao-rocm72' or (extra == 'group-10-listenmiao-cpu' and extra == 'group-10-listenmiao-cu130')" },
-    { name = "torchvision", version = "0.29.1", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(sys_platform == 'darwin' and extra == 'group-10-listenmiao-cpu') or (extra == 'group-10-listenmiao-cpu' and extra == 'group-10-listenmiao-cu130') or (extra == 'group-10-listenmiao-cpu' and extra == 'group-10-listenmiao-rocm72') or (extra == 'group-10-listenmiao-cu130' and extra == 'group-10-listenmiao-rocm72')" },
-    { name = "torchvision", version = "0.29.1", source = { registry = "https://pypi.org/simple" }, marker = "(extra == 'group-10-listenmiao-cpu' and extra == 'group-10-listenmiao-cu130') or (extra == 'group-10-listenmiao-cpu' and extra == 'group-10-listenmiao-rocm72') or (extra == 'group-10-listenmiao-cu130' and extra == 'group-10-listenmiao-rocm72') or (extra != 'group-10-listenmiao-cpu' and extra != 'group-10-listenmiao-cu130' and extra != 'group-10-listenmiao-rocm72')" },
-    { name = "torchvision", version = "0.29.1+cpu", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(sys_platform != 'darwin' and extra == 'group-10-listenmiao-cpu') or (extra == 'group-10-listenmiao-cpu' and extra == 'group-10-listenmiao-cu130') or (extra == 'group-10-listenmiao-cpu' and extra == 'group-10-listenmiao-rocm72') or (extra == 'group-10-listenmiao-cu130' and extra == 'group-10-listenmiao-rocm72')" },
+    { name = "torchvision", version = "0.29.1", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "sys_platform == 'darwin' and extra == 'group-10-listenmiao-cpu' or extra == 'group-10-listenmiao-cpu' and (extra == 'group-10-listenmiao-cu130' or extra == 'group-10-listenmiao-rocm72') or extra == 'group-10-listenmiao-cu130' and extra == 'group-10-listenmiao-rocm72'" },
+    { name = "torchvision", version = "0.29.1", source = { registry = "https://pypi.org/simple" }, marker = "extra == 'group-10-listenmiao-cpu' and (extra == 'group-10-listenmiao-cu130' or extra == 'group-10-listenmiao-rocm72') or extra == 'group-10-listenmiao-cu130' and extra == 'group-10-listenmiao-rocm72' or extra != 'group-10-listenmiao-cpu' and extra != 'group-10-listenmiao-cu130' and extra != 'group-10-listenmiao-rocm72'" },
+    { name = "torchvision", version = "0.29.1+cpu", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "sys_platform != 'darwin' and extra == 'group-10-listenmiao-cpu' or extra == 'group-10-listenmiao-cpu' and (extra == 'group-10-listenmiao-cu130' or extra == 'group-10-listenmiao-rocm72') or extra == 'group-10-listenmiao-cu130' and extra == 'group-10-listenmiao-rocm72'" },
     { name = "torchvision", version = "0.29.1+cu130", source = { registry = "https://download.pytorch.org/whl/cu130" }, marker = "extra == 'group-10-listenmiao-cu130' or (extra == 'group-10-listenmiao-cpu' and extra == 'group-10-listenmiao-rocm72')" },
     { name = "torchvision", version = "0.29.1+rocm7.2", source = { registry = "https://download.pytorch.org/whl/rocm7.2" }, marker = "extra == 'group-10-listenmiao-rocm72' or (extra == 'group-10-listenmiao-cpu' and extra == 'group-10-listenmiao-cu130')" },
     { name = "transformers" },
@@ -1165,6 +1201,15 @@ wheels = [
     { url = "https://files.pythonhosted.org/packages/8e/ed/d504165ef79af6fafe25c76726cf30f544cc236002f7ed054f1d51adc4ff/pillow-13.0.0-pp312-pypy312_pp80-manylinux_2_27_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:93ff9c9c3663ce23aaa5d0b6b6abac55359e2a0c06c7e30f3771829af816be63", size = 5464358, upload-time = "2026-10-16T22:18:02.779Z" },
     { url = "https://files.pythonhosted.org/packages/7b/fe/a10aba5503ca13e9e009b8bd0a1a4ce5584bdce246245fd6f3a83701369c/pillow-13.0.0-pp312-pypy312_pp80-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:e65dd6e75de67b2362a4fa3e16aa627595f65054dc4ec73d64680c84d592fa61", size = 6043514, upload-time = "2026-10-16T22:18:04.538Z" },
     { url = "https://files.pythonhosted.org/packages/c0/37/66b12dc476041fe523bca29c9d58fbf1ea92a4eaf73acfb9e993948f1191/pillow-13.0.0-pp312-pypy312_pp80-win_amd64.whl", hash = "sha256:567f20f1c75897d7663830da6ea8af719e03d712b1d9ee7f813319f9ece42e5a", size = 7366030, upload-time = "2026-10-16T22:18:06.638Z" },
+]
+
+[[package]]
+name = "platformdirs"
+version = "4.16.0"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/b8/8d/c3b0840a40572d99481fdec63432d5c628be59b9757f1c94252c6196a8b6/platformdirs-4.16.0.tar.gz", hash = "sha256:95b650a05a7ff99a7b1dc618e19ae3fd4711431d0bd42fef3ece7d4014b6a2ef", size = 90767, upload-time = "2026-12-18T00:04:30.806Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/f3/6a/0fa5bfa0587d7d9285b6d07bfbd1b27bd73cfd934119bd58998e77550c4d/platformdirs-4.16.0-py3-none-any.whl", hash = "sha256:b1e850499b77dd0c1d949a34c72f54efa964c59e66eb94bcc9ea05ceeb33dc18", size = 95660, upload-time = "2026-12-18T00:04:29.487Z" },
 ]
 
 [[package]]
@@ -1214,6 +1259,11 @@ dependencies = [
 sdist = { url = "https://files.pythonhosted.org/packages/8e/25/3ec212432a6031b65f043eaca9c820ddf87c0d0aa330023e64f79fcb5db6/pydantic-2.14.4.tar.gz", hash = "sha256:7c19f1d46f8accf55a4617a6116e1ade64840870f397b846a2c53fb9019414ba", size = 927354, upload-time = "2026-11-19T12:57:39.767Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/8a/8c/824a686c4ba815ddb0722f9e66272088bccd4e1ae1d2f7015375e4a4fc7f/pydantic-2.14.4-py3-none-any.whl", hash = "sha256:653a2ad9f6d8858529c77c72717d0ea991d6c6837fe683246b2f4b2bbfc3fadc", size = 494865, upload-time = "2026-11-19T12:57:37.688Z" },
+]
+
+[package.optional-dependencies]
+email = [
+    { name = "email-validator" },
 ]
 
 [[package]]
@@ -1330,7 +1380,7 @@ version = "0.19.5"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "pillow" },
-    { name = "pyobjc-framework-quartz", marker = "(extra == 'group-10-listenmiao-cpu' and extra == 'group-10-listenmiao-cu130') or (extra == 'group-10-listenmiao-cpu' and extra == 'group-10-listenmiao-rocm72') or (extra == 'group-10-listenmiao-cu130' and extra == 'group-10-listenmiao-rocm72')" },
+    { name = "pyobjc-framework-quartz", marker = "extra == 'group-10-listenmiao-cpu' and (extra == 'group-10-listenmiao-cu130' or extra == 'group-10-listenmiao-rocm72') or extra == 'group-10-listenmiao-cu130' and extra == 'group-10-listenmiao-rocm72'" },
     { name = "python-xlib", marker = "python_version < '0'" },
     { name = "six" },
 ]
@@ -1454,6 +1504,38 @@ dependencies = [
 sdist = { url = "https://files.pythonhosted.org/packages/ac/c3/e2a2b89f2d3e2179abd6d00ebd70bff6273f37fb3e0cc209f48b39d00cbf/requests-2.34.2.tar.gz", hash = "sha256:f288924cae4e29463698d6d60bc6a4da69c89185ad1e0bcc4104f584e960b9ed", size = 142856, upload-time = "2026-05-14T19:25:27.735Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/a0/f4/c67b0b3f1b9245e8d266f0f112c500d50e5b4e83cb6f3b71b6528104182a/requests-2.34.2-py3-none-any.whl", hash = "sha256:2a0d60c172f83ac6ab31e4554906c0f3b3588d37b5cb939b1c061f4907e278e0", size = 73075, upload-time = "2026-05-14T19:25:26.443Z" },
+]
+
+[[package]]
+name = "rfc3161-client"
+version = "1.0.9"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "cryptography" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/56/53/e2f526fb6957023180c928448e2dd71b03b35038c315aed2d12d9a77c3af/rfc3161_client-1.0.9.tar.gz", hash = "sha256:66997415086d2c6e5d57a2d315157b32a9c3f4f1312877ca8eb55e2e0ddf8ce4", size = 112825, upload-time = "2026-09-14T19:32:29.113Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/92/2c/b81b822bc067647aa291dc4ea71f052f994344934fc84d499759aec64cf8/rfc3161_client-1.0.9-cp39-abi3-macosx_10_12_x86_64.whl", hash = "sha256:5e619d7e28ffa3a46685923e6d6ba4ce2e74cb09a41c77995a0702cc1a533bc4", size = 2109721, upload-time = "2026-09-14T19:32:08.154Z" },
+    { url = "https://files.pythonhosted.org/packages/88/cf/bcfb66eaeccdc076457451a6213360c840bcacd0e938e8507951be29373f/rfc3161_client-1.0.9-cp39-abi3-macosx_11_0_arm64.whl", hash = "sha256:a7004edfbf1bb7ec7801978a39fa7a7fe385ca59673df90d7578079b6eba3b24", size = 2439706, upload-time = "2026-09-14T19:32:10.339Z" },
+    { url = "https://files.pythonhosted.org/packages/8e/f3/4b69d47fd7f79238bf8db20902a30d28c908efc0d906fb57abcc89ac75e3/rfc3161_client-1.0.9-cp39-abi3-manylinux_2_17_aarch64.manylinux2014_aarch64.whl", hash = "sha256:7b703b233dbee7228d117d5f1c118363c61d523fa6f018c9217c79e3c6684f86", size = 2651455, upload-time = "2026-09-14T19:32:12.025Z" },
+    { url = "https://files.pythonhosted.org/packages/33/49/154c3e80ac94e51b9d1097dab15b95f44aa593c395bd41775e4486a7d0a0/rfc3161_client-1.0.9-cp39-abi3-manylinux_2_17_armv7l.manylinux2014_armv7l.whl", hash = "sha256:d3cbf1991b6f3457efcb25e1d31179cac556112e6d3e65ec9e0fd70c6e9af90d", size = 2051342, upload-time = "2026-09-14T19:32:13.631Z" },
+    { url = "https://files.pythonhosted.org/packages/c8/57/79bf6a67cd4ca729b0b74e6fa79ebef84e6bc8657b85772df01a7d3b7b89/rfc3161_client-1.0.9-cp39-abi3-manylinux_2_17_i686.manylinux2014_i686.whl", hash = "sha256:614da494c6f8850c5d6d98c23bc291a4e4dbf2c3c9082d9907fa156f9e4a75c6", size = 2418228, upload-time = "2026-09-14T19:32:15.451Z" },
+    { url = "https://files.pythonhosted.org/packages/11/ae/19139fee184916065705d660bad203b676dc40b449afff36f79818c59c4f/rfc3161_client-1.0.9-cp39-abi3-manylinux_2_17_x86_64.manylinux2014_x86_64.whl", hash = "sha256:fac3f440a507555e684dc5daba75e33dc08f0f45fdefa48448f19001233a6b21", size = 2415566, upload-time = "2026-09-14T19:32:17.185Z" },
+    { url = "https://files.pythonhosted.org/packages/6e/54/43f89c8e004baade51943261b29f9dd866df3383f4554d5797a2568c2855/rfc3161_client-1.0.9-cp39-abi3-musllinux_1_2_aarch64.whl", hash = "sha256:0ac247d5aa22f3514d1e284bdc547d2ad5f101e1e5d7f6db25db2ab3a0c59f06", size = 2995975, upload-time = "2026-09-14T19:32:19.007Z" },
+    { url = "https://files.pythonhosted.org/packages/2b/b2/938e4df767a2ea6fae2bc8e8e0df52e1d70a32a082a13bdfdd6fac59dc32/rfc3161_client-1.0.9-cp39-abi3-musllinux_1_2_armv7l.whl", hash = "sha256:03be7ac7919c7f4c566076b07773b81b1f1b28d447fa91c6960fb5f82fac5bc1", size = 2358728, upload-time = "2026-09-14T19:32:20.644Z" },
+    { url = "https://files.pythonhosted.org/packages/ff/54/f0193b27f1a635aa336d19b48c296f133719cafb87e950de6eae4638a046/rfc3161_client-1.0.9-cp39-abi3-musllinux_1_2_i686.whl", hash = "sha256:8208999e94e1252e3f5f748f5efe59d3b9c308d04c7626be1becfbf3236c9de4", size = 2565766, upload-time = "2026-09-14T19:32:22.42Z" },
+    { url = "https://files.pythonhosted.org/packages/15/41/6c48b05fc41a424ab3b0cb0515e77046707b498837411633fe7ce77812ee/rfc3161_client-1.0.9-cp39-abi3-musllinux_1_2_x86_64.whl", hash = "sha256:d4cf92f0e784ff02ff5ea1c574f8521f30953dc178092424126dbd8348034f93", size = 2643597, upload-time = "2026-09-14T19:32:24.134Z" },
+    { url = "https://files.pythonhosted.org/packages/d2/18/fcb2f311b0b1754b0476165a4eae2929606007fc0ff0a575a65dbff2c0f6/rfc3161_client-1.0.9-cp39-abi3-win32.whl", hash = "sha256:4d33f5aaec2974239e1c62a79a6fcf32506b09095482377a8b5be3a00fa67dfb", size = 1996018, upload-time = "2026-09-14T19:32:25.972Z" },
+    { url = "https://files.pythonhosted.org/packages/d2/a1/b71d9f2071660a914e039061d3cdcad77b1cbccf7276bff073f95e8b4d1a/rfc3161_client-1.0.9-cp39-abi3-win_amd64.whl", hash = "sha256:908f6a775da4bdce1d39f825a4431f389542696078ef3e4ed911a068bcaf1792", size = 2431351, upload-time = "2026-09-14T19:32:27.621Z" },
+]
+
+[[package]]
+name = "rfc8785"
+version = "0.1.4"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/ef/2f/fa1d2e740c490191b572d33dbca5daa180cb423c24396b856f5886371d8b/rfc8785-0.1.4.tar.gz", hash = "sha256:e545841329fe0eee4f6a3b44e7034343100c12b4ec566dc06ca9735681deb4da", size = 14321, upload-time = "2024-09-27T16:33:31.206Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/4d/78/119878110660b2ad709888c8a1614fce7e2fab39080ab960656dc8605bf6/rfc8785-0.1.4-py3-none-any.whl", hash = "sha256:520d690b448ecf0703691c76e1a34a24ddcd4fc5bc41d589cb7c58ec651bcd48", size = 9240, upload-time = "2024-09-27T16:33:29.683Z" },
 ]
 
 [[package]]
@@ -1596,6 +1678,20 @@ wheels = [
 ]
 
 [[package]]
+name = "securesystemslib"
+version = "1.6.0"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/6c/b7/68ce74b4c3ab753c2de907d035a4102b4510729393184af3c7bdfee04d18/securesystemslib-1.6.0.tar.gz", hash = "sha256:b16e07c32bb41174c2ee2fb18f478ebe0d52e0e7c1fb085ce89c990452a35977", size = 950902, upload-time = "2026-10-20T08:40:19.495Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/50/1e/56bf4531475c32a8503c040ab7f05c34430a0c6b5744bf6c373246dd3c97/securesystemslib-1.6.0-py3-none-any.whl", hash = "sha256:1c1aa00f058f4851f038d409c8ca4a727db854a91f07ec3a0fa047bb93e43e0e", size = 874777, upload-time = "2026-10-20T08:40:17.665Z" },
+]
+
+[package.optional-dependencies]
+crypto = [
+    { name = "cryptography" },
+]
+
+[[package]]
 name = "setuptools"
 version = "84.2.1"
 source = { registry = "https://pypi.org/simple" }
@@ -1650,6 +1746,55 @@ wheels = [
     { url = "https://files.pythonhosted.org/packages/d7/51/e03f00a0202f191d3f28748153bc04cba88991b8b7731e38acecb57fec56/sherpa_onnx_core-2.0.4-py3-none-win32.whl", hash = "sha256:e7c49de6c2124860e3cdc3e37c031d03e85541bbfa7b3d2c8afd9ecc65d711b4", size = 16063451, upload-time = "2026-12-09T10:04:27.092Z" },
     { url = "https://files.pythonhosted.org/packages/17/1c/c257f40d17c228c627961f7d65fbb2aa4397c7393cb6779b99eeb32f9947/sherpa_onnx_core-2.0.4-py3-none-win_amd64.whl", hash = "sha256:c4ae7a06bedc35b52f1278c2dbddd5d33758ae0573a11357bcf87577c8502574", size = 18346926, upload-time = "2026-12-09T10:31:36.427Z" },
     { url = "https://files.pythonhosted.org/packages/3c/de/545af9003993f8e0ba6b282c35dfe3c239e9527a8641ee48c0a28ac8da17/sherpa_onnx_core-2.0.4-py3-none-win_arm64.whl", hash = "sha256:426811f4dccde002b962a422e4baa77e17f4089f3eac018621fc0d8701244d43", size = 17480540, upload-time = "2026-12-09T13:53:21.662Z" },
+]
+
+[[package]]
+name = "sigstore"
+version = "4.6.0"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "cryptography" },
+    { name = "id" },
+    { name = "platformdirs" },
+    { name = "pydantic" },
+    { name = "pyjwt" },
+    { name = "rfc3161-client" },
+    { name = "rfc8785" },
+    { name = "rich" },
+    { name = "securesystemslib", extra = ["crypto"] },
+    { name = "sigstore-models" },
+    { name = "sigstore-rekor-types" },
+    { name = "tuf" },
+    { name = "urllib3" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/11/10/349d460d275dccade8d5aa29e15290a7febb0c0bdeab8f2cd9d0ee61d9db/sigstore-4.6.0.tar.gz", hash = "sha256:dc9a7bd0e35ee381a6f70281f520f858d12b34a997c023f7dec835c0095a5067", size = 96943, upload-time = "2026-11-22T20:19:35.532Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/9f/e7/31bdaf2f99e3a4875c26086a34276012a6f6e64e68690f23e8af47c4ae55/sigstore-4.6.0-py3-none-any.whl", hash = "sha256:df10bc2b87b821df0922405377305b875894e6ce6007175b3eddb3bcc9b23cfa", size = 116700, upload-time = "2026-11-22T20:19:34.144Z" },
+]
+
+[[package]]
+name = "sigstore-models"
+version = "0.0.6"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "pydantic" },
+    { name = "typing-extensions" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/c6/ed/5c0ff809f90b19f4e971e17c1ed11f4df60082c6010b32a82054087e91e0/sigstore_models-0.0.6.tar.gz", hash = "sha256:c766c09470c2a7e8a4a333c893f07e2001c56a3ff1757b1a246119f53169a849", size = 7037, upload-time = "2025-11-26T19:18:12.61Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/12/dc/7a19864a7bc9f43121ab459e12768ab0080590e3e1b60a29b2f2eb01fb85/sigstore_models-0.0.6-py3-none-any.whl", hash = "sha256:5201a68f4d7d0f8bec1e2f4378eb646b084c52609a4e31db8c385095fff68b2e", size = 13213, upload-time = "2025-11-26T19:18:11.365Z" },
+]
+
+[[package]]
+name = "sigstore-rekor-types"
+version = "0.0.18"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "pydantic", extra = ["email"] },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/b4/54/102e772445c5e849b826fbdcd44eb9ad7b3d10fda17b08964658ec7027dc/sigstore_rekor_types-0.0.18.tar.gz", hash = "sha256:19aef25433218ebf9975a1e8b523cc84aaf3cd395ad39a30523b083ea7917ec5", size = 15687, upload-time = "2024-11-22T13:59:54.009Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/45/7c/f0b4e19fd424df4cc964f5d454e1d814fd2dc3b386342e6040441024318f/sigstore_rekor_types-0.0.18-py3-none-any.whl", hash = "sha256:b62bf38c5b1a62bc0d7fe0ee51a0709e49311d137c7880c329882a8f4b2d1d78", size = 20610, upload-time = "2024-11-22T13:59:52.684Z" },
 ]
 
 [[package]]
@@ -1742,13 +1887,13 @@ resolution-markers = [
     "sys_platform == 'darwin'",
 ]
 dependencies = [
-    { name = "filelock", marker = "(sys_platform == 'darwin' and extra == 'group-10-listenmiao-cpu') or (extra == 'group-10-listenmiao-cpu' and extra == 'group-10-listenmiao-cu130') or (extra == 'group-10-listenmiao-cpu' and extra == 'group-10-listenmiao-rocm72') or (extra == 'group-10-listenmiao-cu130' and extra == 'group-10-listenmiao-rocm72')" },
-    { name = "fsspec", marker = "(sys_platform == 'darwin' and extra == 'group-10-listenmiao-cpu') or (extra == 'group-10-listenmiao-cpu' and extra == 'group-10-listenmiao-cu130') or (extra == 'group-10-listenmiao-cpu' and extra == 'group-10-listenmiao-rocm72') or (extra == 'group-10-listenmiao-cu130' and extra == 'group-10-listenmiao-rocm72')" },
-    { name = "jinja2", marker = "(sys_platform == 'darwin' and extra == 'group-10-listenmiao-cpu') or (extra == 'group-10-listenmiao-cpu' and extra == 'group-10-listenmiao-cu130') or (extra == 'group-10-listenmiao-cpu' and extra == 'group-10-listenmiao-rocm72') or (extra == 'group-10-listenmiao-cu130' and extra == 'group-10-listenmiao-rocm72')" },
-    { name = "networkx", marker = "(sys_platform == 'darwin' and extra == 'group-10-listenmiao-cpu') or (extra == 'group-10-listenmiao-cpu' and extra == 'group-10-listenmiao-cu130') or (extra == 'group-10-listenmiao-cpu' and extra == 'group-10-listenmiao-rocm72') or (extra == 'group-10-listenmiao-cu130' and extra == 'group-10-listenmiao-rocm72')" },
-    { name = "setuptools", marker = "(sys_platform == 'darwin' and extra == 'group-10-listenmiao-cpu') or (extra == 'group-10-listenmiao-cpu' and extra == 'group-10-listenmiao-cu130') or (extra == 'group-10-listenmiao-cpu' and extra == 'group-10-listenmiao-rocm72') or (extra == 'group-10-listenmiao-cu130' and extra == 'group-10-listenmiao-rocm72')" },
-    { name = "sympy", marker = "(sys_platform == 'darwin' and extra == 'group-10-listenmiao-cpu') or (extra == 'group-10-listenmiao-cpu' and extra == 'group-10-listenmiao-cu130') or (extra == 'group-10-listenmiao-cpu' and extra == 'group-10-listenmiao-rocm72') or (extra == 'group-10-listenmiao-cu130' and extra == 'group-10-listenmiao-rocm72')" },
-    { name = "typing-extensions", marker = "(sys_platform == 'darwin' and extra == 'group-10-listenmiao-cpu') or (extra == 'group-10-listenmiao-cpu' and extra == 'group-10-listenmiao-cu130') or (extra == 'group-10-listenmiao-cpu' and extra == 'group-10-listenmiao-rocm72') or (extra == 'group-10-listenmiao-cu130' and extra == 'group-10-listenmiao-rocm72')" },
+    { name = "filelock", marker = "sys_platform == 'darwin' and extra == 'group-10-listenmiao-cpu' or extra == 'group-10-listenmiao-cpu' and (extra == 'group-10-listenmiao-cu130' or extra == 'group-10-listenmiao-rocm72') or extra == 'group-10-listenmiao-cu130' and extra == 'group-10-listenmiao-rocm72'" },
+    { name = "fsspec", marker = "sys_platform == 'darwin' and extra == 'group-10-listenmiao-cpu' or extra == 'group-10-listenmiao-cpu' and (extra == 'group-10-listenmiao-cu130' or extra == 'group-10-listenmiao-rocm72') or extra == 'group-10-listenmiao-cu130' and extra == 'group-10-listenmiao-rocm72'" },
+    { name = "jinja2", marker = "sys_platform == 'darwin' and extra == 'group-10-listenmiao-cpu' or extra == 'group-10-listenmiao-cpu' and (extra == 'group-10-listenmiao-cu130' or extra == 'group-10-listenmiao-rocm72') or extra == 'group-10-listenmiao-cu130' and extra == 'group-10-listenmiao-rocm72'" },
+    { name = "networkx", marker = "sys_platform == 'darwin' and extra == 'group-10-listenmiao-cpu' or extra == 'group-10-listenmiao-cpu' and (extra == 'group-10-listenmiao-cu130' or extra == 'group-10-listenmiao-rocm72') or extra == 'group-10-listenmiao-cu130' and extra == 'group-10-listenmiao-rocm72'" },
+    { name = "setuptools", marker = "sys_platform == 'darwin' and extra == 'group-10-listenmiao-cpu' or extra == 'group-10-listenmiao-cpu' and (extra == 'group-10-listenmiao-cu130' or extra == 'group-10-listenmiao-rocm72') or extra == 'group-10-listenmiao-cu130' and extra == 'group-10-listenmiao-rocm72'" },
+    { name = "sympy", marker = "sys_platform == 'darwin' and extra == 'group-10-listenmiao-cpu' or extra == 'group-10-listenmiao-cpu' and (extra == 'group-10-listenmiao-cu130' or extra == 'group-10-listenmiao-rocm72') or extra == 'group-10-listenmiao-cu130' and extra == 'group-10-listenmiao-rocm72'" },
+    { name = "typing-extensions", marker = "sys_platform == 'darwin' and extra == 'group-10-listenmiao-cpu' or extra == 'group-10-listenmiao-cpu' and (extra == 'group-10-listenmiao-cu130' or extra == 'group-10-listenmiao-rocm72') or extra == 'group-10-listenmiao-cu130' and extra == 'group-10-listenmiao-rocm72'" },
 ]
 wheels = [
     { url = "https://download-r2.pytorch.org/whl/cpu/torch-2.14.1-cp312-cp312-macosx_14_0_arm64.whl", hash = "sha256:9cf3082d25560efb1eef921871595227c0cf305abb7761ca45b6b988ef6cdd45", upload-time = "2026-09-30T19:50:32Z" },
@@ -1759,20 +1904,20 @@ name = "torch"
 version = "2.14.1"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "cuda-bindings", marker = "(sys_platform == 'linux' and extra != 'group-10-listenmiao-cpu' and extra != 'group-10-listenmiao-cu130' and extra != 'group-10-listenmiao-rocm72') or (extra == 'group-10-listenmiao-cpu' and extra == 'group-10-listenmiao-cu130') or (extra == 'group-10-listenmiao-cpu' and extra == 'group-10-listenmiao-rocm72') or (extra == 'group-10-listenmiao-cu130' and extra == 'group-10-listenmiao-rocm72')" },
-    { name = "cuda-toolkit", extra = ["cublas", "cudart", "cufft", "cufile", "cupti", "curand", "cusolver", "cusparse", "nvjitlink", "nvrtc", "nvtx"], marker = "(sys_platform == 'linux' and extra != 'group-10-listenmiao-cpu' and extra != 'group-10-listenmiao-cu130' and extra != 'group-10-listenmiao-rocm72') or (extra == 'group-10-listenmiao-cpu' and extra == 'group-10-listenmiao-cu130') or (extra == 'group-10-listenmiao-cpu' and extra == 'group-10-listenmiao-rocm72') or (extra == 'group-10-listenmiao-cu130' and extra == 'group-10-listenmiao-rocm72')" },
-    { name = "filelock", marker = "(extra == 'group-10-listenmiao-cpu' and extra == 'group-10-listenmiao-cu130') or (extra == 'group-10-listenmiao-cpu' and extra == 'group-10-listenmiao-rocm72') or (extra == 'group-10-listenmiao-cu130' and extra == 'group-10-listenmiao-rocm72') or (extra != 'group-10-listenmiao-cpu' and extra != 'group-10-listenmiao-cu130' and extra != 'group-10-listenmiao-rocm72')" },
-    { name = "fsspec", marker = "(extra == 'group-10-listenmiao-cpu' and extra == 'group-10-listenmiao-cu130') or (extra == 'group-10-listenmiao-cpu' and extra == 'group-10-listenmiao-rocm72') or (extra == 'group-10-listenmiao-cu130' and extra == 'group-10-listenmiao-rocm72') or (extra != 'group-10-listenmiao-cpu' and extra != 'group-10-listenmiao-cu130' and extra != 'group-10-listenmiao-rocm72')" },
-    { name = "jinja2", marker = "(extra == 'group-10-listenmiao-cpu' and extra == 'group-10-listenmiao-cu130') or (extra == 'group-10-listenmiao-cpu' and extra == 'group-10-listenmiao-rocm72') or (extra == 'group-10-listenmiao-cu130' and extra == 'group-10-listenmiao-rocm72') or (extra != 'group-10-listenmiao-cpu' and extra != 'group-10-listenmiao-cu130' and extra != 'group-10-listenmiao-rocm72')" },
-    { name = "networkx", marker = "(extra == 'group-10-listenmiao-cpu' and extra == 'group-10-listenmiao-cu130') or (extra == 'group-10-listenmiao-cpu' and extra == 'group-10-listenmiao-rocm72') or (extra == 'group-10-listenmiao-cu130' and extra == 'group-10-listenmiao-rocm72') or (extra != 'group-10-listenmiao-cpu' and extra != 'group-10-listenmiao-cu130' and extra != 'group-10-listenmiao-rocm72')" },
-    { name = "nvidia-cudnn-cu13", marker = "(sys_platform == 'linux' and extra != 'group-10-listenmiao-cpu' and extra != 'group-10-listenmiao-cu130' and extra != 'group-10-listenmiao-rocm72') or (extra == 'group-10-listenmiao-cpu' and extra == 'group-10-listenmiao-cu130') or (extra == 'group-10-listenmiao-cpu' and extra == 'group-10-listenmiao-rocm72') or (extra == 'group-10-listenmiao-cu130' and extra == 'group-10-listenmiao-rocm72')" },
-    { name = "nvidia-cusparselt-cu13", marker = "(sys_platform == 'linux' and extra != 'group-10-listenmiao-cpu' and extra != 'group-10-listenmiao-cu130' and extra != 'group-10-listenmiao-rocm72') or (extra == 'group-10-listenmiao-cpu' and extra == 'group-10-listenmiao-cu130') or (extra == 'group-10-listenmiao-cpu' and extra == 'group-10-listenmiao-rocm72') or (extra == 'group-10-listenmiao-cu130' and extra == 'group-10-listenmiao-rocm72')" },
-    { name = "nvidia-nccl-cu13", marker = "(sys_platform == 'linux' and extra != 'group-10-listenmiao-cpu' and extra != 'group-10-listenmiao-cu130' and extra != 'group-10-listenmiao-rocm72') or (extra == 'group-10-listenmiao-cpu' and extra == 'group-10-listenmiao-cu130') or (extra == 'group-10-listenmiao-cpu' and extra == 'group-10-listenmiao-rocm72') or (extra == 'group-10-listenmiao-cu130' and extra == 'group-10-listenmiao-rocm72')" },
-    { name = "nvidia-nvshmem-cu13", marker = "(sys_platform == 'linux' and extra != 'group-10-listenmiao-cpu' and extra != 'group-10-listenmiao-cu130' and extra != 'group-10-listenmiao-rocm72') or (extra == 'group-10-listenmiao-cpu' and extra == 'group-10-listenmiao-cu130') or (extra == 'group-10-listenmiao-cpu' and extra == 'group-10-listenmiao-rocm72') or (extra == 'group-10-listenmiao-cu130' and extra == 'group-10-listenmiao-rocm72')" },
-    { name = "setuptools", marker = "(extra == 'group-10-listenmiao-cpu' and extra == 'group-10-listenmiao-cu130') or (extra == 'group-10-listenmiao-cpu' and extra == 'group-10-listenmiao-rocm72') or (extra == 'group-10-listenmiao-cu130' and extra == 'group-10-listenmiao-rocm72') or (extra != 'group-10-listenmiao-cpu' and extra != 'group-10-listenmiao-cu130' and extra != 'group-10-listenmiao-rocm72')" },
-    { name = "sympy", marker = "(extra == 'group-10-listenmiao-cpu' and extra == 'group-10-listenmiao-cu130') or (extra == 'group-10-listenmiao-cpu' and extra == 'group-10-listenmiao-rocm72') or (extra == 'group-10-listenmiao-cu130' and extra == 'group-10-listenmiao-rocm72') or (extra != 'group-10-listenmiao-cpu' and extra != 'group-10-listenmiao-cu130' and extra != 'group-10-listenmiao-rocm72')" },
-    { name = "triton", marker = "(sys_platform == 'linux' and extra != 'group-10-listenmiao-cpu' and extra != 'group-10-listenmiao-cu130' and extra != 'group-10-listenmiao-rocm72') or (extra == 'group-10-listenmiao-cpu' and extra == 'group-10-listenmiao-cu130') or (extra == 'group-10-listenmiao-cpu' and extra == 'group-10-listenmiao-rocm72') or (extra == 'group-10-listenmiao-cu130' and extra == 'group-10-listenmiao-rocm72')" },
-    { name = "typing-extensions", marker = "(extra == 'group-10-listenmiao-cpu' and extra == 'group-10-listenmiao-cu130') or (extra == 'group-10-listenmiao-cpu' and extra == 'group-10-listenmiao-rocm72') or (extra == 'group-10-listenmiao-cu130' and extra == 'group-10-listenmiao-rocm72') or (extra != 'group-10-listenmiao-cpu' and extra != 'group-10-listenmiao-cu130' and extra != 'group-10-listenmiao-rocm72')" },
+    { name = "cuda-bindings", marker = "sys_platform == 'linux' and extra != 'group-10-listenmiao-cpu' and extra != 'group-10-listenmiao-cu130' and extra != 'group-10-listenmiao-rocm72' or extra == 'group-10-listenmiao-cpu' and (extra == 'group-10-listenmiao-cu130' or extra == 'group-10-listenmiao-rocm72') or extra == 'group-10-listenmiao-cu130' and extra == 'group-10-listenmiao-rocm72'" },
+    { name = "cuda-toolkit", extra = ["cublas", "cudart", "cufft", "cufile", "cupti", "curand", "cusolver", "cusparse", "nvjitlink", "nvrtc", "nvtx"], marker = "sys_platform == 'linux' and extra != 'group-10-listenmiao-cpu' and extra != 'group-10-listenmiao-cu130' and extra != 'group-10-listenmiao-rocm72' or extra == 'group-10-listenmiao-cpu' and (extra == 'group-10-listenmiao-cu130' or extra == 'group-10-listenmiao-rocm72') or extra == 'group-10-listenmiao-cu130' and extra == 'group-10-listenmiao-rocm72'" },
+    { name = "filelock", marker = "extra == 'group-10-listenmiao-cpu' and (extra == 'group-10-listenmiao-cu130' or extra == 'group-10-listenmiao-rocm72') or extra == 'group-10-listenmiao-cu130' and extra == 'group-10-listenmiao-rocm72' or extra != 'group-10-listenmiao-cpu' and extra != 'group-10-listenmiao-cu130' and extra != 'group-10-listenmiao-rocm72'" },
+    { name = "fsspec", marker = "extra == 'group-10-listenmiao-cpu' and (extra == 'group-10-listenmiao-cu130' or extra == 'group-10-listenmiao-rocm72') or extra == 'group-10-listenmiao-cu130' and extra == 'group-10-listenmiao-rocm72' or extra != 'group-10-listenmiao-cpu' and extra != 'group-10-listenmiao-cu130' and extra != 'group-10-listenmiao-rocm72'" },
+    { name = "jinja2", marker = "extra == 'group-10-listenmiao-cpu' and (extra == 'group-10-listenmiao-cu130' or extra == 'group-10-listenmiao-rocm72') or extra == 'group-10-listenmiao-cu130' and extra == 'group-10-listenmiao-rocm72' or extra != 'group-10-listenmiao-cpu' and extra != 'group-10-listenmiao-cu130' and extra != 'group-10-listenmiao-rocm72'" },
+    { name = "networkx", marker = "extra == 'group-10-listenmiao-cpu' and (extra == 'group-10-listenmiao-cu130' or extra == 'group-10-listenmiao-rocm72') or extra == 'group-10-listenmiao-cu130' and extra == 'group-10-listenmiao-rocm72' or extra != 'group-10-listenmiao-cpu' and extra != 'group-10-listenmiao-cu130' and extra != 'group-10-listenmiao-rocm72'" },
+    { name = "nvidia-cudnn-cu13", marker = "sys_platform == 'linux' and extra != 'group-10-listenmiao-cpu' and extra != 'group-10-listenmiao-cu130' and extra != 'group-10-listenmiao-rocm72' or extra == 'group-10-listenmiao-cpu' and (extra == 'group-10-listenmiao-cu130' or extra == 'group-10-listenmiao-rocm72') or extra == 'group-10-listenmiao-cu130' and extra == 'group-10-listenmiao-rocm72'" },
+    { name = "nvidia-cusparselt-cu13", marker = "sys_platform == 'linux' and extra != 'group-10-listenmiao-cpu' and extra != 'group-10-listenmiao-cu130' and extra != 'group-10-listenmiao-rocm72' or extra == 'group-10-listenmiao-cpu' and (extra == 'group-10-listenmiao-cu130' or extra == 'group-10-listenmiao-rocm72') or extra == 'group-10-listenmiao-cu130' and extra == 'group-10-listenmiao-rocm72'" },
+    { name = "nvidia-nccl-cu13", marker = "sys_platform == 'linux' and extra != 'group-10-listenmiao-cpu' and extra != 'group-10-listenmiao-cu130' and extra != 'group-10-listenmiao-rocm72' or extra == 'group-10-listenmiao-cpu' and (extra == 'group-10-listenmiao-cu130' or extra == 'group-10-listenmiao-rocm72') or extra == 'group-10-listenmiao-cu130' and extra == 'group-10-listenmiao-rocm72'" },
+    { name = "nvidia-nvshmem-cu13", marker = "sys_platform == 'linux' and extra != 'group-10-listenmiao-cpu' and extra != 'group-10-listenmiao-cu130' and extra != 'group-10-listenmiao-rocm72' or extra == 'group-10-listenmiao-cpu' and (extra == 'group-10-listenmiao-cu130' or extra == 'group-10-listenmiao-rocm72') or extra == 'group-10-listenmiao-cu130' and extra == 'group-10-listenmiao-rocm72'" },
+    { name = "setuptools", marker = "extra == 'group-10-listenmiao-cpu' and (extra == 'group-10-listenmiao-cu130' or extra == 'group-10-listenmiao-rocm72') or extra == 'group-10-listenmiao-cu130' and extra == 'group-10-listenmiao-rocm72' or extra != 'group-10-listenmiao-cpu' and extra != 'group-10-listenmiao-cu130' and extra != 'group-10-listenmiao-rocm72'" },
+    { name = "sympy", marker = "extra == 'group-10-listenmiao-cpu' and (extra == 'group-10-listenmiao-cu130' or extra == 'group-10-listenmiao-rocm72') or extra == 'group-10-listenmiao-cu130' and extra == 'group-10-listenmiao-rocm72' or extra != 'group-10-listenmiao-cpu' and extra != 'group-10-listenmiao-cu130' and extra != 'group-10-listenmiao-rocm72'" },
+    { name = "triton", marker = "sys_platform == 'linux' and extra != 'group-10-listenmiao-cpu' and extra != 'group-10-listenmiao-cu130' and extra != 'group-10-listenmiao-rocm72' or extra == 'group-10-listenmiao-cpu' and (extra == 'group-10-listenmiao-cu130' or extra == 'group-10-listenmiao-rocm72') or extra == 'group-10-listenmiao-cu130' and extra == 'group-10-listenmiao-rocm72'" },
+    { name = "typing-extensions", marker = "extra == 'group-10-listenmiao-cpu' and (extra == 'group-10-listenmiao-cu130' or extra == 'group-10-listenmiao-rocm72') or extra == 'group-10-listenmiao-cu130' and extra == 'group-10-listenmiao-rocm72' or extra != 'group-10-listenmiao-cpu' and extra != 'group-10-listenmiao-cu130' and extra != 'group-10-listenmiao-rocm72'" },
 ]
 wheels = [
     { url = "https://files.pythonhosted.org/packages/4b/3c/379349820e9a6e713826de3d0b88f07728541bdcabe2a3afd128871cdc4b/torch-2.14.1-cp312-cp312-macosx_14_0_arm64.whl", hash = "sha256:420dbf314c180ee4b86e9bc00aee5746a7d6e5bacdd7df925af671ed393f0b2e", size = 127307099, upload-time = "2026-09-30T17:44:10.421Z" },
@@ -1789,13 +1934,13 @@ resolution-markers = [
     "sys_platform != 'darwin'",
 ]
 dependencies = [
-    { name = "filelock", marker = "(sys_platform != 'darwin' and extra == 'group-10-listenmiao-cpu') or (extra == 'group-10-listenmiao-cpu' and extra == 'group-10-listenmiao-cu130') or (extra == 'group-10-listenmiao-cpu' and extra == 'group-10-listenmiao-rocm72') or (extra == 'group-10-listenmiao-cu130' and extra == 'group-10-listenmiao-rocm72')" },
-    { name = "fsspec", marker = "(sys_platform != 'darwin' and extra == 'group-10-listenmiao-cpu') or (extra == 'group-10-listenmiao-cpu' and extra == 'group-10-listenmiao-cu130') or (extra == 'group-10-listenmiao-cpu' and extra == 'group-10-listenmiao-rocm72') or (extra == 'group-10-listenmiao-cu130' and extra == 'group-10-listenmiao-rocm72')" },
-    { name = "jinja2", marker = "(sys_platform != 'darwin' and extra == 'group-10-listenmiao-cpu') or (extra == 'group-10-listenmiao-cpu' and extra == 'group-10-listenmiao-cu130') or (extra == 'group-10-listenmiao-cpu' and extra == 'group-10-listenmiao-rocm72') or (extra == 'group-10-listenmiao-cu130' and extra == 'group-10-listenmiao-rocm72')" },
-    { name = "networkx", marker = "(sys_platform != 'darwin' and extra == 'group-10-listenmiao-cpu') or (extra == 'group-10-listenmiao-cpu' and extra == 'group-10-listenmiao-cu130') or (extra == 'group-10-listenmiao-cpu' and extra == 'group-10-listenmiao-rocm72') or (extra == 'group-10-listenmiao-cu130' and extra == 'group-10-listenmiao-rocm72')" },
-    { name = "setuptools", marker = "(sys_platform != 'darwin' and extra == 'group-10-listenmiao-cpu') or (extra == 'group-10-listenmiao-cpu' and extra == 'group-10-listenmiao-cu130') or (extra == 'group-10-listenmiao-cpu' and extra == 'group-10-listenmiao-rocm72') or (extra == 'group-10-listenmiao-cu130' and extra == 'group-10-listenmiao-rocm72')" },
-    { name = "sympy", marker = "(sys_platform != 'darwin' and extra == 'group-10-listenmiao-cpu') or (extra == 'group-10-listenmiao-cpu' and extra == 'group-10-listenmiao-cu130') or (extra == 'group-10-listenmiao-cpu' and extra == 'group-10-listenmiao-rocm72') or (extra == 'group-10-listenmiao-cu130' and extra == 'group-10-listenmiao-rocm72')" },
-    { name = "typing-extensions", marker = "(sys_platform != 'darwin' and extra == 'group-10-listenmiao-cpu') or (extra == 'group-10-listenmiao-cpu' and extra == 'group-10-listenmiao-cu130') or (extra == 'group-10-listenmiao-cpu' and extra == 'group-10-listenmiao-rocm72') or (extra == 'group-10-listenmiao-cu130' and extra == 'group-10-listenmiao-rocm72')" },
+    { name = "filelock", marker = "sys_platform != 'darwin' and extra == 'group-10-listenmiao-cpu' or extra == 'group-10-listenmiao-cpu' and (extra == 'group-10-listenmiao-cu130' or extra == 'group-10-listenmiao-rocm72') or extra == 'group-10-listenmiao-cu130' and extra == 'group-10-listenmiao-rocm72'" },
+    { name = "fsspec", marker = "sys_platform != 'darwin' and extra == 'group-10-listenmiao-cpu' or extra == 'group-10-listenmiao-cpu' and (extra == 'group-10-listenmiao-cu130' or extra == 'group-10-listenmiao-rocm72') or extra == 'group-10-listenmiao-cu130' and extra == 'group-10-listenmiao-rocm72'" },
+    { name = "jinja2", marker = "sys_platform != 'darwin' and extra == 'group-10-listenmiao-cpu' or extra == 'group-10-listenmiao-cpu' and (extra == 'group-10-listenmiao-cu130' or extra == 'group-10-listenmiao-rocm72') or extra == 'group-10-listenmiao-cu130' and extra == 'group-10-listenmiao-rocm72'" },
+    { name = "networkx", marker = "sys_platform != 'darwin' and extra == 'group-10-listenmiao-cpu' or extra == 'group-10-listenmiao-cpu' and (extra == 'group-10-listenmiao-cu130' or extra == 'group-10-listenmiao-rocm72') or extra == 'group-10-listenmiao-cu130' and extra == 'group-10-listenmiao-rocm72'" },
+    { name = "setuptools", marker = "sys_platform != 'darwin' and extra == 'group-10-listenmiao-cpu' or extra == 'group-10-listenmiao-cpu' and (extra == 'group-10-listenmiao-cu130' or extra == 'group-10-listenmiao-rocm72') or extra == 'group-10-listenmiao-cu130' and extra == 'group-10-listenmiao-rocm72'" },
+    { name = "sympy", marker = "sys_platform != 'darwin' and extra == 'group-10-listenmiao-cpu' or extra == 'group-10-listenmiao-cpu' and (extra == 'group-10-listenmiao-cu130' or extra == 'group-10-listenmiao-rocm72') or extra == 'group-10-listenmiao-cu130' and extra == 'group-10-listenmiao-rocm72'" },
+    { name = "typing-extensions", marker = "sys_platform != 'darwin' and extra == 'group-10-listenmiao-cpu' or extra == 'group-10-listenmiao-cpu' and (extra == 'group-10-listenmiao-cu130' or extra == 'group-10-listenmiao-rocm72') or extra == 'group-10-listenmiao-cu130' and extra == 'group-10-listenmiao-rocm72'" },
 ]
 wheels = [
     { url = "https://download-r2.pytorch.org/whl/cpu/torch-2.14.1%2Bcpu-cp312-cp312-linux_s390x.whl", hash = "sha256:6b06a7f6275c5fdecaf1dbf5546f0820b024a97785575bb99e3d9930d83cd86b", upload-time = "2026-09-30T19:47:30Z" },
@@ -1810,19 +1955,19 @@ name = "torch"
 version = "2.14.1+cu130"
 source = { registry = "https://download.pytorch.org/whl/cu130" }
 dependencies = [
-    { name = "cuda-bindings", marker = "(sys_platform == 'linux' and extra == 'group-10-listenmiao-cu130') or (extra == 'group-10-listenmiao-cpu' and extra == 'group-10-listenmiao-cu130') or (extra == 'group-10-listenmiao-cpu' and extra == 'group-10-listenmiao-rocm72') or (extra == 'group-10-listenmiao-cu130' and extra == 'group-10-listenmiao-rocm72')" },
-    { name = "cuda-toolkit", extra = ["cublas", "cudart", "cufft", "cufile", "cupti", "curand", "cusolver", "cusparse", "nvjitlink", "nvrtc", "nvtx"], marker = "(sys_platform == 'linux' and extra == 'group-10-listenmiao-cu130') or (extra == 'group-10-listenmiao-cpu' and extra == 'group-10-listenmiao-cu130') or (extra == 'group-10-listenmiao-cpu' and extra == 'group-10-listenmiao-rocm72') or (extra == 'group-10-listenmiao-cu130' and extra == 'group-10-listenmiao-rocm72')" },
+    { name = "cuda-bindings", marker = "sys_platform == 'linux' and extra == 'group-10-listenmiao-cu130' or extra == 'group-10-listenmiao-cpu' and (extra == 'group-10-listenmiao-cu130' or extra == 'group-10-listenmiao-rocm72') or extra == 'group-10-listenmiao-cu130' and extra == 'group-10-listenmiao-rocm72'" },
+    { name = "cuda-toolkit", extra = ["cublas", "cudart", "cufft", "cufile", "cupti", "curand", "cusolver", "cusparse", "nvjitlink", "nvrtc", "nvtx"], marker = "sys_platform == 'linux' and extra == 'group-10-listenmiao-cu130' or extra == 'group-10-listenmiao-cpu' and (extra == 'group-10-listenmiao-cu130' or extra == 'group-10-listenmiao-rocm72') or extra == 'group-10-listenmiao-cu130' and extra == 'group-10-listenmiao-rocm72'" },
     { name = "filelock", marker = "extra == 'group-10-listenmiao-cu130' or (extra == 'group-10-listenmiao-cpu' and extra == 'group-10-listenmiao-rocm72')" },
     { name = "fsspec", marker = "extra == 'group-10-listenmiao-cu130' or (extra == 'group-10-listenmiao-cpu' and extra == 'group-10-listenmiao-rocm72')" },
     { name = "jinja2", marker = "extra == 'group-10-listenmiao-cu130' or (extra == 'group-10-listenmiao-cpu' and extra == 'group-10-listenmiao-rocm72')" },
     { name = "networkx", marker = "extra == 'group-10-listenmiao-cu130' or (extra == 'group-10-listenmiao-cpu' and extra == 'group-10-listenmiao-rocm72')" },
-    { name = "nvidia-cudnn-cu13", marker = "(sys_platform == 'linux' and extra == 'group-10-listenmiao-cu130') or (extra == 'group-10-listenmiao-cpu' and extra == 'group-10-listenmiao-cu130') or (extra == 'group-10-listenmiao-cpu' and extra == 'group-10-listenmiao-rocm72') or (extra == 'group-10-listenmiao-cu130' and extra == 'group-10-listenmiao-rocm72')" },
-    { name = "nvidia-cusparselt-cu13", marker = "(sys_platform == 'linux' and extra == 'group-10-listenmiao-cu130') or (extra == 'group-10-listenmiao-cpu' and extra == 'group-10-listenmiao-cu130') or (extra == 'group-10-listenmiao-cpu' and extra == 'group-10-listenmiao-rocm72') or (extra == 'group-10-listenmiao-cu130' and extra == 'group-10-listenmiao-rocm72')" },
-    { name = "nvidia-nccl-cu13", marker = "(sys_platform == 'linux' and extra == 'group-10-listenmiao-cu130') or (extra == 'group-10-listenmiao-cpu' and extra == 'group-10-listenmiao-cu130') or (extra == 'group-10-listenmiao-cpu' and extra == 'group-10-listenmiao-rocm72') or (extra == 'group-10-listenmiao-cu130' and extra == 'group-10-listenmiao-rocm72')" },
-    { name = "nvidia-nvshmem-cu13", marker = "(sys_platform == 'linux' and extra == 'group-10-listenmiao-cu130') or (extra == 'group-10-listenmiao-cpu' and extra == 'group-10-listenmiao-cu130') or (extra == 'group-10-listenmiao-cpu' and extra == 'group-10-listenmiao-rocm72') or (extra == 'group-10-listenmiao-cu130' and extra == 'group-10-listenmiao-rocm72')" },
+    { name = "nvidia-cudnn-cu13", marker = "sys_platform == 'linux' and extra == 'group-10-listenmiao-cu130' or extra == 'group-10-listenmiao-cpu' and (extra == 'group-10-listenmiao-cu130' or extra == 'group-10-listenmiao-rocm72') or extra == 'group-10-listenmiao-cu130' and extra == 'group-10-listenmiao-rocm72'" },
+    { name = "nvidia-cusparselt-cu13", marker = "sys_platform == 'linux' and extra == 'group-10-listenmiao-cu130' or extra == 'group-10-listenmiao-cpu' and (extra == 'group-10-listenmiao-cu130' or extra == 'group-10-listenmiao-rocm72') or extra == 'group-10-listenmiao-cu130' and extra == 'group-10-listenmiao-rocm72'" },
+    { name = "nvidia-nccl-cu13", marker = "sys_platform == 'linux' and extra == 'group-10-listenmiao-cu130' or extra == 'group-10-listenmiao-cpu' and (extra == 'group-10-listenmiao-cu130' or extra == 'group-10-listenmiao-rocm72') or extra == 'group-10-listenmiao-cu130' and extra == 'group-10-listenmiao-rocm72'" },
+    { name = "nvidia-nvshmem-cu13", marker = "sys_platform == 'linux' and extra == 'group-10-listenmiao-cu130' or extra == 'group-10-listenmiao-cpu' and (extra == 'group-10-listenmiao-cu130' or extra == 'group-10-listenmiao-rocm72') or extra == 'group-10-listenmiao-cu130' and extra == 'group-10-listenmiao-rocm72'" },
     { name = "setuptools", marker = "extra == 'group-10-listenmiao-cu130' or (extra == 'group-10-listenmiao-cpu' and extra == 'group-10-listenmiao-rocm72')" },
     { name = "sympy", marker = "extra == 'group-10-listenmiao-cu130' or (extra == 'group-10-listenmiao-cpu' and extra == 'group-10-listenmiao-rocm72')" },
-    { name = "triton", marker = "(sys_platform == 'linux' and extra == 'group-10-listenmiao-cu130') or (extra == 'group-10-listenmiao-cpu' and extra == 'group-10-listenmiao-cu130') or (extra == 'group-10-listenmiao-cpu' and extra == 'group-10-listenmiao-rocm72') or (extra == 'group-10-listenmiao-cu130' and extra == 'group-10-listenmiao-rocm72')" },
+    { name = "triton", marker = "sys_platform == 'linux' and extra == 'group-10-listenmiao-cu130' or extra == 'group-10-listenmiao-cpu' and (extra == 'group-10-listenmiao-cu130' or extra == 'group-10-listenmiao-rocm72') or extra == 'group-10-listenmiao-cu130' and extra == 'group-10-listenmiao-rocm72'" },
     { name = "typing-extensions", marker = "extra == 'group-10-listenmiao-cu130' or (extra == 'group-10-listenmiao-cpu' and extra == 'group-10-listenmiao-rocm72')" },
 ]
 wheels = [
@@ -1842,7 +1987,7 @@ dependencies = [
     { name = "networkx", marker = "extra == 'group-10-listenmiao-rocm72' or (extra == 'group-10-listenmiao-cpu' and extra == 'group-10-listenmiao-cu130')" },
     { name = "setuptools", marker = "extra == 'group-10-listenmiao-rocm72' or (extra == 'group-10-listenmiao-cpu' and extra == 'group-10-listenmiao-cu130')" },
     { name = "sympy", marker = "extra == 'group-10-listenmiao-rocm72' or (extra == 'group-10-listenmiao-cpu' and extra == 'group-10-listenmiao-cu130')" },
-    { name = "triton-rocm", marker = "(sys_platform == 'linux' and extra == 'group-10-listenmiao-rocm72') or (extra == 'group-10-listenmiao-cpu' and extra == 'group-10-listenmiao-cu130') or (extra == 'group-10-listenmiao-cpu' and extra == 'group-10-listenmiao-rocm72') or (extra == 'group-10-listenmiao-cu130' and extra == 'group-10-listenmiao-rocm72')" },
+    { name = "triton-rocm", marker = "(sys_platform == 'linux' or extra == 'group-10-listenmiao-cu130') and extra == 'group-10-listenmiao-rocm72' or extra == 'group-10-listenmiao-cpu' and (extra == 'group-10-listenmiao-cu130' or extra == 'group-10-listenmiao-rocm72')" },
     { name = "typing-extensions", marker = "extra == 'group-10-listenmiao-rocm72' or (extra == 'group-10-listenmiao-cpu' and extra == 'group-10-listenmiao-cu130')" },
 ]
 wheels = [
@@ -1857,9 +2002,9 @@ resolution-markers = [
     "sys_platform == 'darwin'",
 ]
 dependencies = [
-    { name = "numpy", marker = "(sys_platform == 'darwin' and extra == 'group-10-listenmiao-cpu') or (extra == 'group-10-listenmiao-cpu' and extra == 'group-10-listenmiao-cu130') or (extra == 'group-10-listenmiao-cpu' and extra == 'group-10-listenmiao-rocm72') or (extra == 'group-10-listenmiao-cu130' and extra == 'group-10-listenmiao-rocm72')" },
-    { name = "pillow", marker = "(sys_platform == 'darwin' and extra == 'group-10-listenmiao-cpu') or (extra == 'group-10-listenmiao-cpu' and extra == 'group-10-listenmiao-cu130') or (extra == 'group-10-listenmiao-cpu' and extra == 'group-10-listenmiao-rocm72') or (extra == 'group-10-listenmiao-cu130' and extra == 'group-10-listenmiao-rocm72')" },
-    { name = "torch", version = "2.14.1", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(sys_platform == 'darwin' and extra == 'group-10-listenmiao-cpu') or (extra == 'group-10-listenmiao-cpu' and extra == 'group-10-listenmiao-cu130') or (extra == 'group-10-listenmiao-cpu' and extra == 'group-10-listenmiao-rocm72') or (extra == 'group-10-listenmiao-cu130' and extra == 'group-10-listenmiao-rocm72')" },
+    { name = "numpy", marker = "sys_platform == 'darwin' and extra == 'group-10-listenmiao-cpu' or extra == 'group-10-listenmiao-cpu' and (extra == 'group-10-listenmiao-cu130' or extra == 'group-10-listenmiao-rocm72') or extra == 'group-10-listenmiao-cu130' and extra == 'group-10-listenmiao-rocm72'" },
+    { name = "pillow", marker = "sys_platform == 'darwin' and extra == 'group-10-listenmiao-cpu' or extra == 'group-10-listenmiao-cpu' and (extra == 'group-10-listenmiao-cu130' or extra == 'group-10-listenmiao-rocm72') or extra == 'group-10-listenmiao-cu130' and extra == 'group-10-listenmiao-rocm72'" },
+    { name = "torch", version = "2.14.1", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "sys_platform == 'darwin' and extra == 'group-10-listenmiao-cpu' or extra == 'group-10-listenmiao-cpu' and (extra == 'group-10-listenmiao-cu130' or extra == 'group-10-listenmiao-rocm72') or extra == 'group-10-listenmiao-cu130' and extra == 'group-10-listenmiao-rocm72'" },
 ]
 wheels = [
     { url = "https://download-r2.pytorch.org/whl/cpu/torchvision-0.29.1-cp312-cp312-macosx_14_0_arm64.whl", hash = "sha256:3b6eb9d2f8fe9b93d9d37637749df361efeed133d96ddd503184a1b5b12bb27f", upload-time = "2026-09-30T15:46:12Z" },
@@ -1870,9 +2015,9 @@ name = "torchvision"
 version = "0.29.1"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "numpy", marker = "(extra == 'group-10-listenmiao-cpu' and extra == 'group-10-listenmiao-cu130') or (extra == 'group-10-listenmiao-cpu' and extra == 'group-10-listenmiao-rocm72') or (extra == 'group-10-listenmiao-cu130' and extra == 'group-10-listenmiao-rocm72') or (extra != 'group-10-listenmiao-cpu' and extra != 'group-10-listenmiao-cu130' and extra != 'group-10-listenmiao-rocm72')" },
-    { name = "pillow", marker = "(extra == 'group-10-listenmiao-cpu' and extra == 'group-10-listenmiao-cu130') or (extra == 'group-10-listenmiao-cpu' and extra == 'group-10-listenmiao-rocm72') or (extra == 'group-10-listenmiao-cu130' and extra == 'group-10-listenmiao-rocm72') or (extra != 'group-10-listenmiao-cpu' and extra != 'group-10-listenmiao-cu130' and extra != 'group-10-listenmiao-rocm72')" },
-    { name = "torch", version = "2.14.1", source = { registry = "https://pypi.org/simple" }, marker = "(extra == 'group-10-listenmiao-cpu' and extra == 'group-10-listenmiao-cu130') or (extra == 'group-10-listenmiao-cpu' and extra == 'group-10-listenmiao-rocm72') or (extra == 'group-10-listenmiao-cu130' and extra == 'group-10-listenmiao-rocm72') or (extra != 'group-10-listenmiao-cpu' and extra != 'group-10-listenmiao-cu130' and extra != 'group-10-listenmiao-rocm72')" },
+    { name = "numpy", marker = "extra == 'group-10-listenmiao-cpu' and (extra == 'group-10-listenmiao-cu130' or extra == 'group-10-listenmiao-rocm72') or extra == 'group-10-listenmiao-cu130' and extra == 'group-10-listenmiao-rocm72' or extra != 'group-10-listenmiao-cpu' and extra != 'group-10-listenmiao-cu130' and extra != 'group-10-listenmiao-rocm72'" },
+    { name = "pillow", marker = "extra == 'group-10-listenmiao-cpu' and (extra == 'group-10-listenmiao-cu130' or extra == 'group-10-listenmiao-rocm72') or extra == 'group-10-listenmiao-cu130' and extra == 'group-10-listenmiao-rocm72' or extra != 'group-10-listenmiao-cpu' and extra != 'group-10-listenmiao-cu130' and extra != 'group-10-listenmiao-rocm72'" },
+    { name = "torch", version = "2.14.1", source = { registry = "https://pypi.org/simple" }, marker = "extra == 'group-10-listenmiao-cpu' and (extra == 'group-10-listenmiao-cu130' or extra == 'group-10-listenmiao-rocm72') or extra == 'group-10-listenmiao-cu130' and extra == 'group-10-listenmiao-rocm72' or extra != 'group-10-listenmiao-cpu' and extra != 'group-10-listenmiao-cu130' and extra != 'group-10-listenmiao-rocm72'" },
 ]
 wheels = [
     { url = "https://files.pythonhosted.org/packages/f3/f8/855c7b326ed17a8dac4a03e8e6fec33ef6728e4baa00d816cf1227bb6681/torchvision-0.29.1-cp312-cp312-macosx_14_0_arm64.whl", hash = "sha256:3b6eb9d2f8fe9b93d9d37637749df361efeed133d96ddd503184a1b5b12bb27f", size = 1813847, upload-time = "2026-09-30T17:57:01.009Z" },
@@ -1889,9 +2034,9 @@ resolution-markers = [
     "sys_platform != 'darwin'",
 ]
 dependencies = [
-    { name = "numpy", marker = "(sys_platform != 'darwin' and extra == 'group-10-listenmiao-cpu') or (extra == 'group-10-listenmiao-cpu' and extra == 'group-10-listenmiao-cu130') or (extra == 'group-10-listenmiao-cpu' and extra == 'group-10-listenmiao-rocm72') or (extra == 'group-10-listenmiao-cu130' and extra == 'group-10-listenmiao-rocm72')" },
-    { name = "pillow", marker = "(sys_platform != 'darwin' and extra == 'group-10-listenmiao-cpu') or (extra == 'group-10-listenmiao-cpu' and extra == 'group-10-listenmiao-cu130') or (extra == 'group-10-listenmiao-cpu' and extra == 'group-10-listenmiao-rocm72') or (extra == 'group-10-listenmiao-cu130' and extra == 'group-10-listenmiao-rocm72')" },
-    { name = "torch", version = "2.14.1+cpu", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(sys_platform != 'darwin' and extra == 'group-10-listenmiao-cpu') or (extra == 'group-10-listenmiao-cpu' and extra == 'group-10-listenmiao-cu130') or (extra == 'group-10-listenmiao-cpu' and extra == 'group-10-listenmiao-rocm72') or (extra == 'group-10-listenmiao-cu130' and extra == 'group-10-listenmiao-rocm72')" },
+    { name = "numpy", marker = "sys_platform != 'darwin' and extra == 'group-10-listenmiao-cpu' or extra == 'group-10-listenmiao-cpu' and (extra == 'group-10-listenmiao-cu130' or extra == 'group-10-listenmiao-rocm72') or extra == 'group-10-listenmiao-cu130' and extra == 'group-10-listenmiao-rocm72'" },
+    { name = "pillow", marker = "sys_platform != 'darwin' and extra == 'group-10-listenmiao-cpu' or extra == 'group-10-listenmiao-cpu' and (extra == 'group-10-listenmiao-cu130' or extra == 'group-10-listenmiao-rocm72') or extra == 'group-10-listenmiao-cu130' and extra == 'group-10-listenmiao-rocm72'" },
+    { name = "torch", version = "2.14.1+cpu", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "sys_platform != 'darwin' and extra == 'group-10-listenmiao-cpu' or extra == 'group-10-listenmiao-cpu' and (extra == 'group-10-listenmiao-cu130' or extra == 'group-10-listenmiao-rocm72') or extra == 'group-10-listenmiao-cu130' and extra == 'group-10-listenmiao-rocm72'" },
 ]
 wheels = [
     { url = "https://download-r2.pytorch.org/whl/cpu/torchvision-0.29.1%2Bcpu-cp312-cp312-manylinux_2_28_aarch64.whl", hash = "sha256:3058f855e65089330ec987b8cac1ccf5e7a26cd475f8cab20597b5577ddc8767", upload-time = "2026-09-30T15:46:11Z" },
@@ -1983,6 +2128,19 @@ source = { registry = "https://pypi.org/simple" }
 sdist = { url = "https://files.pythonhosted.org/packages/ee/9f/c5201d42a484c061e528825fc8e2d565f5abd50a4ced6fb7d29c4ec99b2b/truststore-0.10.5.tar.gz", hash = "sha256:30d36967ccaded5cbb38d602c433f53600036c79d502f4533a49b60a03bbefcd", size = 28091, upload-time = "2026-10-12T22:27:31.808Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/51/e9/3a7820be2bb0fe53b6bc9c3be26d3d1158004e4c3ab953aa6840b955b1e9/truststore-0.10.5-py3-none-any.whl", hash = "sha256:9aaaedaefaf06d8b206278cf8b5012bc897f485a874503501e12d776df78951c", size = 19017, upload-time = "2026-10-12T22:27:30.377Z" },
+]
+
+[[package]]
+name = "tuf"
+version = "7.0.1"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "securesystemslib" },
+    { name = "urllib3" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/9c/dd/52e7390cbac308e6b1cfe6be9bc3a96fe26326d5893cc297a52bb72792a9/tuf-7.0.1.tar.gz", hash = "sha256:5ada1db78da3518fa851e28588f4b2249b8662a28ae528f54afa2a1de541fb31", size = 274148, upload-time = "2026-09-02T06:19:52.071Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/a2/10/171e306e4a19ff980b9029ce5a523881e34bc6a2a52750fb1853f49f0fb9/tuf-7.0.1-py3-none-any.whl", hash = "sha256:d30434bda6e079ab303fb30d1b3006d939a10ca34783b1573d61cd9b802fa45c", size = 56253, upload-time = "2026-09-02T06:19:50.608Z" },
 ]
 
 [[package]]

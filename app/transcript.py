@@ -1,6 +1,39 @@
 from __future__ import annotations
 
+import re
 from dataclasses import asdict, dataclass
+
+_INVISIBLE_RANGES = (
+    (0x00, 0x1F),
+    (0x7F, 0x9F),
+    (0xAD, 0xAD),
+    (0x600, 0x605),
+    (0x61C, 0x61C),
+    (0x6DD, 0x6DD),
+    (0x70F, 0x70F),
+    (0x180E, 0x180E),
+    (0x200B, 0x200F),
+    (0x202A, 0x202E),
+    (0x2060, 0x206F),
+    (0xFE00, 0xFE0F),
+    (0xFEFF, 0xFEFF),
+    (0xFFF9, 0xFFFB),
+    (0xD800, 0xDFFF),
+    (0x110BD, 0x110BD),
+    (0x1D173, 0x1D17A),
+    (0xE0000, 0xE007F),
+    (0xE0100, 0xE01EF),
+)
+_INVISIBLE = dict.fromkeys(code for first, last in _INVISIBLE_RANGES for code in range(first, last + 1))
+_WHITESPACE = re.compile(r"\s+")
+
+
+def visible(text: str) -> str:
+    return text.translate(_INVISIBLE)
+
+
+def plain_line(text: str) -> str:
+    return " ".join(visible(_WHITESPACE.sub(" ", text)).split())
 
 
 @dataclass(frozen=True)

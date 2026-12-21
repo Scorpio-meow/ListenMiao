@@ -1,26 +1,28 @@
 from __future__ import annotations
 
-import hashlib
 import hmac
+import ipaddress
 import logging
+import mimetypes
 import re
 import secrets
 import shutil
 import threading
 import time
 from collections import deque
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Annotated
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 
 from fastapi import BackgroundTasks, Body, FastAPI, File, Form, HTTPException, Request, UploadFile
-from fastapi.exception_handlers import http_exception_handler, request_validation_exception_handler
+from fastapi.exception_handlers import http_exception_handler
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Response
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.requests import cookie_parser
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
@@ -28,9 +30,9 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 from . import update
 from .audio import AudioDecodeError, decode_to_file, probe_media, waveform
 from .catalog import load_catalog
-from .config import SWITCH, ConfigError, Settings, host_name
+from .config import SWITCH, ConfigError, Settings, host_name, is_loopback, weak_token
 from .exports import FORMATS, ExportContext, render
-from .glossary import MAX_HOTWORDS_LENGTH, GlossaryError, GlossaryStore, parse
+from .glossary import MAX_HOTWORDS_LENGTH, MAX_REPLACEMENTS, MAX_TERM_LENGTH, GlossaryError, GlossaryStore, parse
 from .hardware import HardwareProfile, SelectionError, load_profile, select
 from .hotwords import HotwordsCounter, HotwordsError
 from .inference import InferenceClient
@@ -46,13 +48,15 @@ from .jobs import (
     SpeakerNotFound,
     TranscriptInvalid,
 )
+from .logsetup import one_line as _one_line
 from .logsetup import project, remove_tree
 from .metrics import MEDIA_TYPE, exposition, service_families
 from .performance import PerformanceLog, memory_now
 from .punctuation import PunctuationService
 from .renders import SOURCE_NAME, RenderQueue, RenderQueueFull
+from .sessions import LIFETIME_SECONDS, SessionStore
 from .speakers import SpeakerService, default_speaker_name
-from .transcript import Segment, Speaker
+from .transcript import Segment, Speaker, plain_line, visible
 from .watch import FolderWatcher
 
 log = logging.getLogger(__name__)
@@ -65,19 +69,67 @@ _MAX_SEGMENTS = 20000
 _WAVEFORM_BUCKETS = 4000
 _DURATION_TOLERANCE_SECONDS = 2.0
 _DECODE_PROBLEM_LINES = 10
-_MAX_LOGGED_TEXT_LENGTH = 1000
 _CLIENT_ERRORS_PER_MINUTE = 30
-_CONTROL_CHARACTERS = re.compile(r"[\x00-\x1f\x7f-\x9f]")
 _UPLOAD_PATHS = re.compile(r"/api/jobs(/[^/]+/renders)?")
+_JOB_UPLOAD_PATH = re.compile(r"/api/jobs")
+_RENDER_UPLOAD_PATH = re.compile(r"/api/jobs/[^/]+/renders")
 _SESSION_PATH = re.compile(r"/api/session")
+_TRANSCRIPT_PATH = re.compile(r"/api/jobs/[^/]+/transcript")
+_ANY_PATH = re.compile(r".*", re.DOTALL)
+_WRITE_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
 _MAX_SESSION_BODY_BYTES = 4096
+_JSON_BYTES_PER_CHARACTER = 12
+_JSON_ITEM_OVERHEAD_BYTES = 256
+_MAX_TRANSCRIPT_BODY_BYTES = _MAX_SEGMENTS * (
+    (_MAX_TEXT_LENGTH + _MAX_NAME_LENGTH) * _JSON_BYTES_PER_CHARACTER + 2 * _JSON_ITEM_OVERHEAD_BYTES
+)
+_MAX_JSON_BODY_BYTES = (
+    MAX_REPLACEMENTS * (2 * MAX_TERM_LENGTH * _JSON_BYTES_PER_CHARACTER + _JSON_ITEM_OVERHEAD_BYTES)
+    + MAX_HOTWORDS_LENGTH * _JSON_BYTES_PER_CHARACTER
+    + _JSON_ITEM_OVERHEAD_BYTES
+)
 _UNLOGGED_REJECTIONS = frozenset({"/api/hotwords/count"})
+_UNLOGGED_DETAIL_PREFIX = "/api/voices"
 _SESSION_COOKIE = "breeze_asr_session"
-_SESSION_PURPOSE = b"breeze-asr-session"
-_SESSION_MAX_AGE_SECONDS = 400 * 24 * 60 * 60
+_SECURE_SESSION_COOKIE = "__Host-breeze_asr_session"
+_SESSION_COOKIES = (_SECURE_SESSION_COOKIE, _SESSION_COOKIE)
 _LOGIN_FAILURES_PER_MINUTE = 10
+_MAX_LOGIN_SOURCES = 4096
+_IPV6_SOURCE_PREFIX = 64
+_AGENT_WRITES = tuple(
+    (method, re.compile(path))
+    for method, path in (
+        ("POST", r"/api/jobs"),
+        ("POST", r"/api/hotwords/count"),
+        ("PATCH", r"/api/jobs/[^/]+/speakers/[^/]+"),
+        ("POST", r"/api/jobs/[^/]+/renders"),
+    )
+)
+_AGENT_FORBIDDEN = "代理專用權杖不能做這件事，請在網頁操作"
 _TOO_MANY_ATTEMPTS = "嘗試太多次，請一分鐘後再試"
+_NEEDS_LENGTH = "請求要帶 Content-Length，不能分段傳送"
+_ONE_AUTHORIZATION = "請求只能帶一個 Authorization 標頭"
 _PUBLIC_API_PATHS = frozenset({"/api/health", "/api/session", "/metrics"})
+_CROSS_SITE = frozenset({b"cross-site", b"same-site"})
+_DEFAULT_PORTS = {"http": 80, "https": 443}
+_UNEXPECTED_ERROR = "服務發生未預期的錯誤，原因記在服務日誌"
+_UPDATE_CHECK_SECONDS = 600
+_STATIC_TYPES = {
+    ".html": "text/html",
+    ".js": "text/javascript",
+    ".css": "text/css",
+    ".svg": "image/svg+xml",
+    ".png": "image/png",
+    ".ico": "image/vnd.microsoft.icon",
+    ".webmanifest": "application/manifest+json",
+}
+_SECURITY_HEADERS = (
+    ("permissions-policy", "microphone=(self), camera=(), geolocation=()"),
+    ("x-content-type-options", "nosniff"),
+    ("referrer-policy", "no-referrer"),
+    ("cross-origin-opener-policy", "same-origin"),
+    ("cross-origin-resource-policy", "same-origin"),
+)
 _CSP = (
     "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; "
     "media-src 'self' blob:; connect-src 'self'; object-src 'none'; base-uri 'none'; "
@@ -85,30 +137,82 @@ _CSP = (
 )
 
 
-class UploadLimitMiddleware:
-    def __init__(self, app: ASGIApp, paths: re.Pattern[str], max_bytes: int, detail: str) -> None:
+@dataclass(frozen=True)
+class BodyLimit:
+    methods: frozenset[str]
+    paths: re.Pattern[str]
+    max_bytes: int
+    detail: str
+    require_length: bool
+
+
+class BodyLimitMiddleware:
+    def __init__(self, app: ASGIApp, limits: tuple[BodyLimit, ...]) -> None:
         self.app = app
-        self.paths = paths
-        self.max_bytes = max_bytes
-        self.detail = detail
+        self.limits = limits
+
+    def _limit(self, scope: Scope) -> BodyLimit | None:
+        for limit in self.limits:
+            if scope["method"] in limit.methods and limit.paths.fullmatch(scope["path"]):
+                return limit
+        return None
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        if scope["type"] == "http" and scope["method"] == "POST" and self.paths.fullmatch(scope["path"]):
-            length = dict(scope["headers"]).get(b"content-length")
-            if length is None:
-                log.warning("POST %s 被拒絕（411）：請求缺少 Content-Length", scope["path"])
-                await JSONResponse({"detail": "請求缺少 Content-Length"}, status_code=411)(scope, receive, send)
-                return
-            if not length.isdigit() or int(length) > self.max_bytes:
+        limit = self._limit(scope) if scope["type"] == "http" else None
+        if limit is not None:
+            headers = dict(scope["headers"])
+            length = headers.get(b"content-length")
+            if b"transfer-encoding" in headers or (length is None and limit.require_length):
                 log.warning(
-                    "POST %s 被拒絕（413）：Content-Length %s 超過上限 %d 位元組",
-                    scope["path"],
-                    _one_line(length.decode("latin-1")),
-                    self.max_bytes,
+                    "%s %s 被拒絕（411）：請求用了分段傳送或缺少 Content-Length",
+                    scope["method"],
+                    _one_line(scope["path"]),
                 )
-                await JSONResponse({"detail": self.detail}, status_code=413)(scope, receive, send)
+                await JSONResponse({"detail": _NEEDS_LENGTH}, status_code=411)(scope, receive, send)
+                return
+            if length is not None and (not length.isdigit() or int(length) > limit.max_bytes):
+                log.warning(
+                    "%s %s 被拒絕（413）：Content-Length %s 超過上限 %d 位元組",
+                    scope["method"],
+                    _one_line(scope["path"]),
+                    _one_line(length.decode("latin-1")),
+                    limit.max_bytes,
+                )
+                await JSONResponse({"detail": limit.detail}, status_code=413)(scope, receive, send)
                 return
         await self.app(scope, receive, send)
+
+
+@dataclass(frozen=True)
+class UploadSlot:
+    path: re.Pattern[str]
+    reserve: Callable[[], None]
+    release: Callable[[], None]
+    busy: str
+
+
+class UploadSlotsMiddleware:
+    def __init__(self, app: ASGIApp, slots: tuple[UploadSlot, ...]) -> None:
+        self.app = app
+        self.slots = slots
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        slot = None
+        if scope["type"] == "http" and scope["method"] == "POST":
+            slot = next((s for s in self.slots if s.path.fullmatch(scope["path"])), None)
+        if slot is None:
+            await self.app(scope, receive, send)
+            return
+        try:
+            slot.reserve()
+        except (QueueFull, RenderQueueFull) as exc:
+            log.warning("%s %s 被拒絕（503）：%s", scope["method"], _one_line(scope["path"]), exc)
+            await JSONResponse({"detail": slot.busy}, status_code=503)(scope, receive, send)
+            return
+        try:
+            await self.app(scope, receive, send)
+        finally:
+            slot.release()
 
 
 class SecurityHeadersMiddleware:
@@ -119,31 +223,67 @@ class SecurityHeadersMiddleware:
         if scope["type"] != "http":
             await self.app(scope, receive, send)
             return
+        private = scope["path"].startswith("/api/")
 
         async def send_with_headers(message: Message) -> None:
             if message["type"] == "http.response.start":
                 headers = message.setdefault("headers", [])
-                headers.append((b"content-security-policy", _CSP.encode()))
-                headers.append((b"x-content-type-options", b"nosniff"))
-                headers.append((b"referrer-policy", b"no-referrer"))
-                headers.append((b"permissions-policy", b"microphone=(self), camera=(), geolocation=()"))
-                if not any(name.lower() == b"cache-control" for name, _ in headers):
-                    headers.append((b"cache-control", b"no-cache"))
+                present = {name.lower() for name, _ in headers}
+                headers.extend(
+                    (name.encode(), value.encode())
+                    for name, value in security_headers(private).items()
+                    if name.encode() not in present
+                )
             await send(message)
 
-        site = dict(scope["headers"]).get(b"sec-fetch-site")
-        if scope["method"] not in ("GET", "HEAD") and site in (b"cross-site", b"same-site"):
+        headers = dict(scope["headers"])
+        site = headers.get(b"sec-fetch-site")
+        origin = headers.get(b"origin")
+        if scope["method"] not in ("GET", "HEAD") and _from_other_site(site, origin, headers.get(b"host")):
             log.warning(
-                "%s %s 被拒絕（403）：來自其他網站的請求（Sec-Fetch-Site %s，Origin %s）",
+                "%s %s 被拒絕（403）：來自其他網站的請求（Sec-Fetch-Site %s，Origin %s，%s）",
                 scope["method"],
-                scope["path"],
-                _one_line(site.decode("latin-1")),
-                _one_line(dict(scope["headers"]).get(b"origin", b"").decode("latin-1")) or "無",
+                _one_line(scope["path"]),
+                _one_line(site.decode("latin-1")) if site is not None else "無",
+                _one_line(origin.decode("latin-1")) if origin is not None else "無",
+                _client_host(scope),
             )
             response = JSONResponse({"detail": "拒絕來自其他網站的請求"}, status_code=403)
             await response(scope, receive, send_with_headers)
             return
         await self.app(scope, receive, send_with_headers)
+
+
+def security_headers(private: bool) -> dict[str, str]:
+    return {
+        "content-security-policy": _CSP,
+        **dict(_SECURITY_HEADERS),
+        "cache-control": "no-store" if private else "no-cache",
+    }
+
+
+def _origin_port(scheme: str, netloc: str) -> tuple[str, int] | None:
+    parts = urlsplit(f"//{netloc}")
+    try:
+        port = parts.port
+    except ValueError:
+        return None
+    if not parts.hostname:
+        return None
+    return parts.hostname, port if port is not None else _DEFAULT_PORTS[scheme]
+
+
+def _from_other_site(site: bytes | None, origin: bytes | None, host: bytes | None) -> bool:
+    if site is not None:
+        return site in _CROSS_SITE
+    if origin is None:
+        return False
+    parts = urlsplit(origin.decode("latin-1"))
+    if parts.scheme not in _DEFAULT_PORTS or host is None:
+        return True
+    sender = _origin_port(parts.scheme, parts.netloc)
+    target = _origin_port(parts.scheme, host.decode("latin-1"))
+    return sender is None or sender != target
 
 
 class AllowedHostsMiddleware:
@@ -174,8 +314,32 @@ class AllowedHostsMiddleware:
         await JSONResponse({"detail": detail}, status_code=400)(scope, receive, send)
 
 
-def session_value(token: str) -> str:
-    return hmac.new(token.encode(), _SESSION_PURPOSE, hashlib.sha256).hexdigest()
+def agent_may(method: str, path: str) -> bool:
+    return method in ("GET", "HEAD") or any(m == method and p.fullmatch(path) for m, p in _AGENT_WRITES)
+
+
+def request_source(scope: Scope) -> str:
+    client = scope.get("client")
+    host = client[0] if client else ""
+    try:
+        address = ipaddress.ip_address(host)
+    except ValueError:
+        return host
+    if isinstance(address, ipaddress.IPv6Address):
+        if address.ipv4_mapped is not None:
+            return str(address.ipv4_mapped)
+        return str(ipaddress.ip_network(f"{address}/{_IPV6_SOURCE_PREFIX}", strict=False))
+    return str(address)
+
+
+def _client_host(scope: Scope) -> str:
+    client = scope.get("client")
+    return client[0] if client else "未知來源"
+
+
+def _session_ids(scope: Scope) -> list[str]:
+    cookies = cookie_parser("; ".join(value.decode("latin-1") for name, value in scope["headers"] if name == b"cookie"))
+    return [cookies.get(name, "") for name in _SESSION_COOKIES]
 
 
 def public_paths(static_dir: Path) -> frozenset[str]:
@@ -184,46 +348,76 @@ def public_paths(static_dir: Path) -> frozenset[str]:
 
 
 class AccessTokenMiddleware:
-    def __init__(self, app: ASGIApp, token: str, public: frozenset[str], failures: _RateLimit) -> None:
+    def __init__(
+        self,
+        app: ASGIApp,
+        token: str,
+        agent_token: str | None,
+        sessions: SessionStore,
+        public: frozenset[str],
+        failures: _SourceLimit,
+    ) -> None:
         self.app = app
         self.token = token.encode()
-        self.session = session_value(token).encode()
+        self.agent_token = agent_token.encode() if agent_token is not None else None
+        self.sessions = sessions
         self.public = public
         self.failures = failures
 
     def _has_session(self, scope: Scope) -> bool:
-        cookies = [value.decode("latin-1") for name, value in scope["headers"] if name == b"cookie"]
-        session = cookie_parser("; ".join(cookies)).get(_SESSION_COOKIE, "")
-        return hmac.compare_digest(session.encode("utf-8", "replace"), self.session)
+        return any(self.sessions.valid(session_id) for session_id in _session_ids(scope))
 
-    def _bearer_tokens(self, scope: Scope) -> list[bytes]:
-        found = []
-        for name, value in scope["headers"]:
-            scheme, _, credentials = value.partition(b" ")
-            if name == b"authorization" and scheme.lower() == b"bearer":
-                found.append(credentials.strip())
-        return found
+    def _is_agent(self, token: bytes) -> bool:
+        return self.agent_token is not None and hmac.compare_digest(token, self.agent_token)
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] != "http" or scope["path"] in self.public or self._has_session(scope):
             await self.app(scope, receive, send)
             return
-        tokens = self._bearer_tokens(scope)
+        authorization = [value for name, value in scope["headers"] if name == b"authorization"]
+        if len(authorization) > 1:
+            log.warning(
+                "%s %s 被拒絕（400）：請求帶了 %d 個 Authorization 標頭（%s）",
+                scope["method"],
+                _one_line(scope["path"]),
+                len(authorization),
+                _client_host(scope),
+            )
+            await JSONResponse({"detail": _ONE_AUTHORIZATION}, status_code=400)(scope, receive, send)
+            return
+        scheme, _, credentials = authorization[0].partition(b" ") if authorization else (b"", b"", b"")
+        token = credentials.strip() if scheme.lower() == b"bearer" else None
+        source = request_source(scope)
         now = time.monotonic()
-        if tokens and self.failures.full(now):
+        if token is not None and self.failures.full(source, now):
             await JSONResponse({"detail": _TOO_MANY_ATTEMPTS}, status_code=429)(scope, receive, send)
             return
-        if any(hmac.compare_digest(token, self.token) for token in tokens):
+        if token is not None and hmac.compare_digest(token, self.token):
             await self.app(scope, receive, send)
             return
-        if tokens:
-            self.failures.acquire(now)
-            client = scope.get("client")
+        if token is not None and self._is_agent(token):
+            if agent_may(scope["method"], scope["path"]):
+                if scope["method"] not in ("GET", "HEAD"):
+                    log.info(
+                        "%s %s 由代理專用權杖送出（%s）", scope["method"], _one_line(scope["path"]), _client_host(scope)
+                    )
+                await self.app(scope, receive, send)
+                return
+            log.warning(
+                "%s %s 被拒絕（403）：代理專用權杖不能做這件事（%s）",
+                scope["method"],
+                _one_line(scope["path"]),
+                _client_host(scope),
+            )
+            await JSONResponse({"detail": _AGENT_FORBIDDEN}, status_code=403)(scope, receive, send)
+            return
+        if token is not None:
+            _count_failure(self.failures, source, now)
             log.warning(
                 "%s %s 被拒絕（401）：Authorization 標頭的存取權杖不正確（%s）",
                 scope["method"],
                 _one_line(scope["path"]),
-                client[0] if client else "未知來源",
+                _client_host(scope),
             )
         elif scope["method"] not in ("GET", "HEAD"):
             log.warning("%s %s 被拒絕（401）：沒有帶正確的存取權杖", scope["method"], _one_line(scope["path"]))
@@ -244,6 +438,8 @@ class SegmentText(BaseModel):
 
 
 class SegmentIn(BaseModel):
+    model_config = ConfigDict(allow_inf_nan=False)
+
     start: float
     end: float
     text: str
@@ -251,6 +447,8 @@ class SegmentIn(BaseModel):
 
 
 class SpeakerIn(BaseModel):
+    model_config = ConfigDict(allow_inf_nan=False)
+
     id: str
     name: str
     voice_id: str | None
@@ -285,7 +483,7 @@ class ClientErrorReport(BaseModel):
 
 
 def _clean_line(raw: str, what: str, limit: int) -> str:
-    line = re.sub(r"[\x00-\x1f\x7f]", "", re.sub(r"\s+", " ", raw)).strip()
+    line = plain_line(raw)
     if not line:
         raise HTTPException(status_code=422, detail=f"{what}不可空白")
     if len(line) > limit:
@@ -295,7 +493,7 @@ def _clean_line(raw: str, what: str, limit: int) -> str:
 
 def _clean_filename(raw: str | None) -> str:
     name = re.split(r"[\\/]", raw or "")[-1]
-    name = re.sub(r"[\x00-\x1f\x7f]", "", name).strip()
+    name = visible(name).strip()
     return name[:200] or "audio"
 
 
@@ -310,10 +508,6 @@ def _switch(raw: str, name: str) -> bool:
     if raw not in SWITCH:
         raise HTTPException(status_code=400, detail=f"{name} 只能是 on 或 off")
     return SWITCH[raw]
-
-
-def _one_line(text: str | None) -> str:
-    return " ".join(_CONTROL_CHARACTERS.sub(" ", text or "").split())[:_MAX_LOGGED_TEXT_LENGTH]
 
 
 class _RateLimit:
@@ -342,16 +536,87 @@ class _RateLimit:
             self._expire(now)
             return len(self._times) >= self.limit
 
+    def empty(self, now: float) -> bool:
+        with self._lock:
+            self._expire(now)
+            return not self._times
+
     def take_dropped(self) -> int:
         with self._lock:
             dropped, self._dropped = self._dropped, 0
             return dropped
 
 
+class _SourceLimit:
+    def __init__(self, limit: int, window_seconds: float, max_sources: int) -> None:
+        self.limit = limit
+        self._window = window_seconds
+        self._max_sources = max_sources
+        self._sources: dict[str, _RateLimit] = {}
+        self._shared = _RateLimit(limit, window_seconds)
+        self._lock = threading.Lock()
+
+    def _bucket(self, source: str, now: float, create: bool) -> _RateLimit | None:
+        with self._lock:
+            bucket = self._sources.get(source)
+            if bucket is not None or not create:
+                return bucket
+            if len(self._sources) >= self._max_sources:
+                self._sources = {key: kept for key, kept in self._sources.items() if not kept.empty(now)}
+            if len(self._sources) >= self._max_sources:
+                return self._shared
+            bucket = self._sources[source] = _RateLimit(self.limit, self._window)
+            return bucket
+
+    def full(self, source: str, now: float) -> bool:
+        return (self._bucket(source, now, create=False) or self._shared).full(now)
+
+    def acquire(self, source: str, now: float) -> None:
+        self._bucket(source, now, create=True).acquire(now)
+
+
+def _count_failure(failures: _SourceLimit, source: str, now: float) -> None:
+    failures.acquire(source, now)
+    if failures.full(source, now):
+        log.warning("%s 一分鐘內輸錯存取權杖 %d 次，接下來一分鐘不接受它送來的權杖", source, failures.limit)
+
+
 def _log_rejection(request: Request, status: int, detail: object) -> None:
-    if request.method in ("GET", "HEAD") or request.url.path in _UNLOGGED_REJECTIONS:
+    path = request.url.path
+    if request.method in ("GET", "HEAD") or path in _UNLOGGED_REJECTIONS:
         return
-    log.warning("%s %s 被拒絕（%d）：%s", request.method, _one_line(request.url.path), status, _one_line(str(detail)))
+    shown = "（內容含說話者名字，不記錄）" if path.startswith(_UNLOGGED_DETAIL_PREFIX) else _one_line(str(detail))
+    log.warning(
+        "%s %s 被拒絕（%d）：%s（%s）", request.method, _one_line(path), status, shown, _client_host(request.scope)
+    )
+
+
+def _https(request: Request) -> bool:
+    return request.url.scheme == "https" or request.headers.get("origin", "").startswith("https://")
+
+
+def _warn_weak_settings(settings: Settings, remotes: list[tuple[str, str]]) -> None:
+    for name, token in (("ASR_ACCESS_TOKEN", settings.access_token), ("ASR_AGENT_TOKEN", settings.agent_token)):
+        reason = weak_token(token) if token is not None else None
+        if reason is not None:
+            log.warning("%s %s，很容易被猜到；請改成隨機產生的權杖，見設定文件的 ASR_ACCESS_TOKEN 說明", name, reason)
+    if settings.access_token is None:
+        outside = sorted(name for name in settings.allowed_hosts if not is_loopback(name))
+        if outside:
+            log.warning(
+                "ASR_ACCESS_TOKEN 是 off，但 ASR_ALLOWED_HOSTS 有本機以外的名稱 %s；"
+                "經由這些名稱連進來的人不用權杖就能使用服務，請設定 ASR_ACCESS_TOKEN",
+                "、".join(outside),
+            )
+    for model, url in remotes:
+        parts = urlsplit(url)
+        if parts.scheme == "http" and not is_loopback(parts.hostname or ""):
+            log.warning(
+                "模型 %s 用 http 連到 %s，音訊、逐字稿與 API 金鑰都以明文傳送；"
+                "遠端服務不在這台電腦或同一個 Docker 網路裡時，請改用 https",
+                model,
+                parts.hostname,
+            )
 
 
 def _save_upload(file: UploadFile, target: Path, limit_bytes: int, limit_mb: int) -> None:
@@ -359,6 +624,22 @@ def _save_upload(file: UploadFile, target: Path, limit_bytes: int, limit_mb: int
         shutil.copyfileobj(file.file, out)
     if target.stat().st_size > limit_bytes:
         raise HTTPException(status_code=413, detail=f"檔案超過上限 {limit_mb} MB")
+
+
+class _UpdateChecks:
+    def __init__(self, seconds: float) -> None:
+        self._seconds = seconds
+        self._found: dict | None = None
+        self._checked_at = 0.0
+        self._lock = threading.Lock()
+
+    def get(self, check: Callable[[], dict]) -> dict:
+        with self._lock:
+            now = time.monotonic()
+            if self._found is None or now - self._checked_at >= self._seconds:
+                self._found = check()
+                self._checked_at = now
+            return self._found
 
 
 def _discard(path: Path) -> None:
@@ -377,7 +658,13 @@ def create_app(settings: Settings) -> FastAPI:
     glossary = GlossaryStore(settings.glossary_file)
     counter = HotwordsCounter()
     client_errors = _RateLimit(_CLIENT_ERRORS_PER_MINUTE, 60)
-    login_failures = _RateLimit(_LOGIN_FAILURES_PER_MINUTE, 60)
+    login_failures = _SourceLimit(_LOGIN_FAILURES_PER_MINUTE, 60, _MAX_LOGIN_SOURCES)
+    sessions = (
+        SessionStore(settings.sessions_file, settings.access_token, time.time)
+        if settings.access_token is not None
+        else None
+    )
+    _warn_weak_settings(settings, [(m.id, m.remote.url) for m in catalog.models if m.remote is not None])
     queue = JobQueue(
         inference,
         speaker_service,
@@ -389,8 +676,13 @@ def create_app(settings: Settings) -> FastAPI:
         settings.job_ttl_seconds,
     )
     renders = RenderQueue(
-        settings.renders_dir, settings.subtitle_fonts_dir, settings.max_queue, settings.job_ttl_seconds
+        settings.renders_dir,
+        settings.subtitle_fonts_dir,
+        settings.max_queue,
+        settings.job_ttl_seconds,
+        settings.render_timeout_ratio,
     )
+    update_checks = _UpdateChecks(_UPDATE_CHECK_SECONDS)
 
     def _speakers_mode(raw: str) -> str:
         if raw == SPEAKERS_OFF:
@@ -400,7 +692,7 @@ def create_app(settings: Settings) -> FastAPI:
         if raw == SPEAKERS_AUTO:
             return raw
         limit = speaker_service.config.max_speakers
-        if not raw.isdigit() or not 2 <= int(raw) <= limit:
+        if not (raw.isascii() and raw.isdigit()) or not 2 <= int(raw) <= limit:
             raise HTTPException(status_code=400, detail=f"speakers 只能是 off、auto 或 2–{limit} 的人數")
         return str(int(raw))
 
@@ -467,7 +759,7 @@ def create_app(settings: Settings) -> FastAPI:
                 hotwords = ""
             counter.check(spec, hotwords)
             options = (watch.model, watch.speakers, watch.punctuation, hotwords)
-            job, _ = _submit_file(source, source.name, options, with_peaks=False)
+            job, _ = _submit_file(source, _clean_filename(source.name), options, with_peaks=False)
             return job
 
         watcher = FolderWatcher(watch, queue, enqueue, settings.subtitle_font)
@@ -516,6 +808,14 @@ def create_app(settings: Settings) -> FastAPI:
     app.state.log_unfinished = log_unfinished
     app.state.exit_for_update = None
 
+    @app.exception_handler(Exception)
+    async def unexpected_error(request: Request, exc: Exception) -> Response:
+        return JSONResponse(
+            {"detail": _UNEXPECTED_ERROR},
+            status_code=500,
+            headers=security_headers(request.url.path.startswith("/api/")),
+        )
+
     @app.exception_handler(StarletteHTTPException)
     async def log_http_rejection(request: Request, exc: StarletteHTTPException) -> Response:
         _log_rejection(request, exc.status_code, exc.detail)
@@ -523,23 +823,53 @@ def create_app(settings: Settings) -> FastAPI:
 
     @app.exception_handler(RequestValidationError)
     async def log_validation_rejection(request: Request, exc: RequestValidationError) -> Response:
-        fields = sorted({f"{'.'.join(str(part) for part in e['loc'])}（{e['type']}）" for e in exc.errors()})
+        errors = exc.errors()
+        fields = sorted({f"{'.'.join(str(part) for part in e['loc'])}（{e['type']}）" for e in errors})
         _log_rejection(request, 422, f"欄位不符合格式：{'、'.join(fields)}")
-        return await request_validation_exception_handler(request, exc)
+        return JSONResponse(
+            {"detail": [{"type": e["type"], "loc": list(e["loc"]), "msg": e["msg"]} for e in errors]}, status_code=422
+        )
 
     app.add_middleware(
-        UploadLimitMiddleware,
-        paths=_UPLOAD_PATHS,
-        max_bytes=settings.max_upload_bytes + _MULTIPART_OVERHEAD,
-        detail=f"檔案超過上限 {settings.max_upload_mb} MB",
+        UploadSlotsMiddleware,
+        slots=(
+            UploadSlot(
+                _JOB_UPLOAD_PATH,
+                queue.reserve,
+                queue.release,
+                f"目前排隊中與上傳中的工作已達上限 {settings.max_queue} 筆，請稍後再試",
+            ),
+            UploadSlot(
+                _RENDER_UPLOAD_PATH,
+                renders.reserve,
+                renders.release,
+                f"排隊中與上傳中的燒錄工作已達上限 {settings.max_queue} 筆，請稍後再試",
+            ),
+        ),
     )
     app.add_middleware(
-        UploadLimitMiddleware, paths=_SESSION_PATH, max_bytes=_MAX_SESSION_BODY_BYTES, detail="登入資料太大"
+        BodyLimitMiddleware,
+        limits=(
+            BodyLimit(
+                frozenset({"POST"}),
+                _UPLOAD_PATHS,
+                settings.max_upload_bytes + _MULTIPART_OVERHEAD,
+                f"檔案超過上限 {settings.max_upload_mb} MB",
+                require_length=True,
+            ),
+            BodyLimit(frozenset({"POST"}), _SESSION_PATH, _MAX_SESSION_BODY_BYTES, "登入資料太大", require_length=True),
+            BodyLimit(
+                frozenset({"PUT"}), _TRANSCRIPT_PATH, _MAX_TRANSCRIPT_BODY_BYTES, "逐字稿太大", require_length=False
+            ),
+            BodyLimit(_WRITE_METHODS, _ANY_PATH, _MAX_JSON_BODY_BYTES, "請求內容太大", require_length=False),
+        ),
     )
     if settings.access_token is not None:
         app.add_middleware(
             AccessTokenMiddleware,
             token=settings.access_token,
+            agent_token=settings.agent_token,
+            sessions=sessions,
             public=public_paths(STATIC_DIR),
             failures=login_failures,
         )
@@ -578,32 +908,50 @@ def create_app(settings: Settings) -> FastAPI:
         )
         return PlainTextResponse(exposition(families), media_type=MEDIA_TYPE)
 
+    def _sessions_or_404() -> SessionStore:
+        if sessions is None:
+            raise HTTPException(status_code=404, detail="這個服務沒有設定存取權杖")
+        return sessions
+
     @app.post("/api/session", status_code=204)
     def login(body: SessionLogin, request: Request) -> Response:
-        if settings.access_token is None:
-            raise HTTPException(status_code=404, detail="這個服務沒有設定存取權杖")
+        store = _sessions_or_404()
+        source = request_source(request.scope)
         now = time.monotonic()
-        if login_failures.full(now):
+        if login_failures.full(source, now):
             raise HTTPException(status_code=429, detail=_TOO_MANY_ATTEMPTS)
-        if not hmac.compare_digest(body.token.strip().encode(), settings.access_token.encode()):
-            login_failures.acquire(now)
+        given = body.token.strip().encode()
+        if settings.agent_token is not None and hmac.compare_digest(given, settings.agent_token.encode()):
+            raise HTTPException(status_code=403, detail="代理專用權杖不能登入網頁，請輸入 ASR_ACCESS_TOKEN 的值")
+        if not hmac.compare_digest(given, settings.access_token.encode()):
+            _count_failure(login_failures, source, now)
             raise HTTPException(status_code=401, detail="存取權杖不正確")
-        secure = request.url.scheme == "https" or request.headers.get("origin", "").startswith("https://")
+        secure = _https(request)
         response = Response(status_code=204)
         response.set_cookie(
-            _SESSION_COOKIE,
-            session_value(settings.access_token),
-            max_age=_SESSION_MAX_AGE_SECONDS,
+            _SECURE_SESSION_COOKIE if secure else _SESSION_COOKIE,
+            store.create(),
+            max_age=LIFETIME_SECONDS,
             path="/",
             secure=secure,
             httponly=True,
             samesite="strict",
         )
-        log.info(
-            "以存取權杖登入（%s，%s）",
-            request.client.host if request.client else "未知來源",
-            "HTTPS" if secure else "HTTP",
-        )
+        if secure:
+            response.delete_cookie(_SESSION_COOKIE, path="/", httponly=True, samesite="strict")
+        log.info("以存取權杖登入（%s，%s）", _client_host(request.scope), "HTTPS" if secure else "HTTP")
+        return response
+
+    @app.delete("/api/session", status_code=204)
+    def logout(request: Request) -> Response:
+        store = _sessions_or_404()
+        removed = [store.remove(session_id) for session_id in _session_ids(request.scope)]
+        response = Response(status_code=204, headers={"Clear-Site-Data": '"cache"'})
+        response.delete_cookie(_SESSION_COOKIE, path="/", httponly=True, samesite="strict")
+        if _https(request):
+            response.delete_cookie(_SECURE_SESSION_COOKIE, path="/", secure=True, httponly=True, samesite="strict")
+        if any(removed):
+            log.info("登出（%s）", _client_host(request.scope))
         return response
 
     @app.post("/api/client-errors", status_code=204)
@@ -640,6 +988,7 @@ def create_app(settings: Settings) -> FastAPI:
             "punctuation": punctuation_service.status() if punctuation_service is not None else None,
             "watch": watcher.status() if watcher is not None else None,
             "formats": list(FORMATS),
+            "login": settings.access_token is not None,
             "max_upload_mb": settings.max_upload_mb,
             "max_audio_seconds": settings.max_audio_seconds,
             "max_text_length": _MAX_TEXT_LENGTH,
@@ -650,8 +999,9 @@ def create_app(settings: Settings) -> FastAPI:
     @app.get("/api/update")
     def check_update(request: Request) -> dict:
         try:
-            found = update.check(update.ROOT)
+            found = update_checks.get(lambda: update.check(update.ROOT))
         except update.UpdateError as exc:
+            log.warning("檢查更新失敗：%s", exc)
             raise HTTPException(status_code=502, detail=str(exc)) from exc
         return {**found, "how": update.how_to_update(update.ROOT, request.app.state.exit_for_update is not None)}
 
@@ -698,7 +1048,8 @@ def create_app(settings: Settings) -> FastAPI:
         try:
             chosen()
         except (ConfigError, SelectionError) as exc:
-            raise HTTPException(status_code=422, detail=str(exc)) from exc
+            profile = settings.hardware_profile
+            raise HTTPException(status_code=422, detail=str(exc).replace(str(profile), profile.name)) from exc
         inference.use_profile(chosen)
         return inference.hardware()
 
@@ -881,9 +1232,24 @@ def create_app(settings: Settings) -> FastAPI:
         source = directory / SOURCE_NAME
         try:
             _save_upload(file, source, settings.max_upload_bytes, settings.max_upload_mb)
-            info = probe_media(source)
+            try:
+                info = probe_media(source)
+            except AudioDecodeError as exc:
+                raise HTTPException(status_code=422, detail=str(exc)) from exc
             if not info.has_video:
                 raise HTTPException(status_code=422, detail="這個檔案沒有影像，請選擇影片檔")
+            width, height = info.video_size
+            pixels = width * height * info.frame_rate if info.frame_rate is not None else None
+            if pixels is None:
+                log.info("燒錄字幕的影片沒有標示影格率，只靠 ASR_RENDER_TIMEOUT_RATIO 限制燒錄時間")
+            elif pixels > settings.max_render_pixels:
+                raise HTTPException(
+                    status_code=422,
+                    detail=(
+                        f"這個影片 {width}×{height}、每秒 {info.frame_rate:g} 格，每秒 {pixels:,.0f} 個像素，"
+                        f"超過燒錄上限 {settings.max_render_pixels:,}（ASR_MAX_RENDER_PIXELS）"
+                    ),
+                )
             if info.seconds is None:
                 raise HTTPException(status_code=422, detail="無法讀取這個影片的長度")
             if abs(info.seconds - job.audio_seconds) > _DURATION_TOLERANCE_SECONDS:
@@ -920,5 +1286,7 @@ def create_app(settings: Settings) -> FastAPI:
             raise HTTPException(status_code=409, detail="燒錄還沒有完成")
         return FileResponse(render_item.output, media_type="video/mp4", filename=render_item.download_name)
 
+    for suffix, media_type in _STATIC_TYPES.items():
+        mimetypes.add_type(media_type, suffix)
     app.mount("/", StaticFiles(directory=STATIC_DIR, html=True), name="static")
     return app

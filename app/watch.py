@@ -13,6 +13,7 @@ from .files import write_atomic
 from .glossary import GlossaryError
 from .hotwords import HotwordsError
 from .jobs import Job, JobQueue, JobStatus, QueueFull
+from .logsetup import one_line
 
 log = logging.getLogger(__name__)
 
@@ -89,16 +90,16 @@ class FolderWatcher:
 
     def _finish(self, source: Path, job: Job) -> None:
         if job.status is JobStatus.SUCCEEDED and job.transcript is not None:
-            context = ExportContext(title=source.name, font=self._font, video_size=job.video_size)
+            context = ExportContext(title=job.filename, font=self._font, video_size=job.video_size)
             for fmt in self._settings.formats:
                 target = output_path(source, fmt)
                 if not target.exists():
                     write_atomic(target, render(job.transcript, fmt, context))
-            log.info("監看資料夾：%s 完成，已寫出 %s", source.name, "、".join(self._settings.formats))
+            log.info("監看資料夾：%s 完成，已寫出 %s", one_line(source.name), "、".join(self._settings.formats))
         else:
             message = job.error or ("已取消" if job.status is JobStatus.CANCELLED else "辨識失敗")
             write_atomic(error_path(source), f"{message}\n刪除這個檔案即可重新辨識。\n")
-            log.warning("監看資料夾：%s 沒有完成（%s）", source.name, message)
+            log.warning("監看資料夾：%s 沒有完成（%s）", one_line(source.name), message)
         with self._lock:
             self._processed += 1
 
@@ -107,7 +108,7 @@ class FolderWatcher:
         for source, job_id in list(self._active.items()):
             job = self._queue.get(job_id)
             if job is None:
-                log.warning("監看資料夾：%s 的工作 %s 已不在佇列裡，不會寫出結果", source.name, job_id)
+                log.warning("監看資料夾：%s 的工作 %s 已不在佇列裡，不會寫出結果", one_line(source.name), job_id)
                 with self._lock:
                     del self._active[source]
                 continue
@@ -126,7 +127,7 @@ class FolderWatcher:
         with self._lock:
             previous, self._error = self._error, message
         if message is not None and message != previous:
-            log.warning("監看資料夾：%s", message)
+            log.warning("監看資料夾：%s", one_line(message))
         elif message is None and previous is not None:
             log.info("監看資料夾恢復正常")
 
@@ -144,7 +145,7 @@ class FolderWatcher:
         except QueueFull:
             if source not in self._deferred:
                 self._deferred.add(source)
-                log.info("監看資料夾：排隊已滿，%s 稍後再送", source.name)
+                log.info("監看資料夾：排隊已滿，%s 稍後再送", one_line(source.name))
             return None
         except (AudioDecodeError, HotwordsError) as exc:
             try:
@@ -152,13 +153,13 @@ class FolderWatcher:
             except OSError as failed:
                 if isinstance(exc, AudioDecodeError):
                     self._rejected.add(source)
-                return f"{source.name}（{exc}；{failed}）"
-            log.warning("監看資料夾：%s 無法辨識（%s）", source.name, exc)
+                return f"{one_line(source.name)}（{exc}；{failed}）"
+            log.warning("監看資料夾：%s 無法辨識（%s）", one_line(source.name), exc)
             return None
         self._deferred.discard(source)
         with self._lock:
             self._active[source] = job.id
-        log.info("監看資料夾：%s 送出辨識，工作 %s", source.name, job.id)
+        log.info("監看資料夾：%s 送出辨識，工作 %s", one_line(source.name), job.id)
         return None
 
     def scan(self) -> None:

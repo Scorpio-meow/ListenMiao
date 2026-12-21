@@ -93,10 +93,10 @@ NVIDIA、AMD 顯示卡與 GitHub 發布的映像檔，見[部署](docs/deploymen
 服務啟動後，安裝 [Agent Skill](docs/cli.md#agent-skill)，Claude Code、Codex 等 AI 工具就能幫你轉逐字稿、替說話者改名、整理會議紀錄與燒錄字幕。
 
 ```bash
-bunx skills add Scorpio-meow/ListenMiao --skill listenmiao -g
+bunx skills add Scorpio-meow/ListenMiao@v0.7.28 --skill listenmiao -g
 ```
 
-沒有 [Bun](https://bun.sh) 的話，把 `bunx` 換成 `npx`。各工具的資料夾、手動安裝與更新方式見[安裝 Skill](docs/cli.md#安裝-skill)。
+指令裡的 `@v版本` 固定裝那個發布版的 Skill（需要 `skills` 1.8.0 以上）。沒有 [Bun](https://bun.sh) 的話，把 `bunx` 換成 `npx`。各工具的資料夾、手動安裝與更新方式見[安裝 Skill](docs/cli.md#安裝-skill)。服務設了存取權杖時，可以另外設一組只給 AI 用的[代理專用權杖](docs/configuration.md#代理專用權杖)，AI 就不能改詞彙表、語者庫或服務設定。
 
 ## 功能
 
@@ -155,6 +155,7 @@ bunx skills add Scorpio-meow/ListenMiao --skill listenmiao -g
 | --- | --- | --- |
 | `ASR_HOST`、`ASR_PORT` | 監聽位址與埠 | `127.0.0.1`、`7860` |
 | `ASR_ACCESS_TOKEN` | [存取權杖](docs/configuration.md#存取權杖)；`ASR_HOST` 不是本機位址或用 Docker 時必須設定 | `off` |
+| `ASR_AGENT_TOKEN` | [代理專用權杖](docs/configuration.md#代理專用權杖)，給 MCP 與 Agent Skill 用，不能改詞彙表、語者庫或更新服務 | `off` |
 | `ASR_ALLOWED_HOSTS` | [接受的主機名稱](docs/configuration.md#接受的主機名稱)，讓其他裝置連線時要加上它們網址裡的名稱 | `127.0.0.1,localhost` |
 | `ASR_SUBTITLE_FONT`、`ASR_SUBTITLE_FONTS_DIR` | ASS 匯出與燒錄字幕的[字型](docs/deployment.md#字幕字型) | Windows `"Microsoft JhengHei"`、macOS `"PingFang TC"`、Linux `"Noto Sans CJK TC"`；`fonts` |
 | `ASR_MAX_UPLOAD_MB`、`ASR_MAX_AUDIO_SECONDS` | 單檔大小與音訊長度上限 | `2048`、`10800`（2 GB、3 小時） |

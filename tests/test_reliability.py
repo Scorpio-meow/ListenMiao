@@ -93,7 +93,7 @@ def test_unexpected_error_fails_the_job_and_the_queue_keeps_going(tmp_path, capl
     with caplog.at_level(logging.ERROR, logger="app.jobs"):
         broken = _submit(queue, tmp_path)
         _wait(lambda: broken.status is JobStatus.FAILED)
-    assert "意外" in broken.error
+    assert broken.error == "處理流程發生未預期的錯誤，原因記在服務日誌"
     assert broken.finished_at is not None
     queue._start_diarization = original
     fine = _submit(queue, tmp_path)
@@ -154,7 +154,13 @@ def test_watch_write_error_survives_until_the_next_scan(tmp_path, monkeypatch):
 
     def enqueue(source: Path):
         job = SimpleNamespace(
-            id="job0", status=JobStatus.QUEUED, video_size=None, transcript=None, error=None, done=False
+            id="job0",
+            filename=source.name,
+            status=JobStatus.QUEUED,
+            video_size=None,
+            transcript=None,
+            error=None,
+            done=False,
         )
         jobs[job.id] = job
         return job

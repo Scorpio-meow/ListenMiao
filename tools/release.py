@@ -19,10 +19,23 @@ from app.update import (  # noqa: E402
     build_manifest,
     current_version,
     digest,
+    repository,
     version_key,
 )
 
 FILES = REPO / "release-files.txt"
+PINNED = (
+    "README.md",
+    "docs/cli.md",
+    f"skills/{SKILL}/references/api.md",
+    f"skills/{SKILL}/references/setup.md",
+    "site/index.html",
+)
+UV_PINS = {
+    "Dockerfile": r"ghcr\.io/astral-sh/uv:([^@\s]+)",
+    "scripts/install.sh": r"astral\.sh/uv/([^/\s]+)/install\.sh",
+    "scripts/install.ps1": r"astral\.sh/uv/([^/\s]+)/install\.ps1",
+}
 _ZIP_TIME = (1980, 1, 1, 0, 0, 0)
 
 
@@ -76,9 +89,43 @@ def notes(tag: str) -> str:
     return found[1].strip() + "\n"
 
 
+def pins(text: str, repo: str) -> list[str]:
+    pattern = rf"{re.escape(repo)}(?:@|/tree/|/blob/|/)(v\d+(?:\.\d+)+)|--pin (v\d+(?:\.\d+)+)"
+    return [link or flag for link, flag in re.findall(pattern, text)]
+
+
+def stale_pins(root: Path) -> list[str]:
+    repo, expected = repository(root), f"v{current_version(root)}"
+    problems = []
+    for relative in PINNED:
+        found = pins((root / relative).read_text(encoding="utf-8"), repo)
+        if not found:
+            problems.append(f"{relative} 沒有指向版本標籤的網址或指令")
+        problems.extend(f"{relative} 指向 {pin}" for pin in found if pin != expected)
+    return problems
+
+
+def uv_mismatches(root: Path) -> list[str]:
+    found = {
+        relative: re.findall(pattern, (root / relative).read_text(encoding="utf-8-sig"))
+        for relative, pattern in UV_PINS.items()
+    }
+    problems = [f"{relative} 沒有指定 uv 的版本" for relative, versions in found.items() if not versions]
+    if len({version for versions in found.values() for version in versions}) > 1:
+        problems.extend(f"{relative} 用 uv {'、'.join(versions)}" for relative, versions in found.items() if versions)
+    return problems
+
+
 def check(tag: str) -> None:
-    if tag.removeprefix("v") != current_version(REPO):
-        sys.exit(f"tag {tag} 和 pyproject.toml 的版本 {current_version(REPO)} 不一致")
+    version = current_version(REPO)
+    if tag.removeprefix("v") != version:
+        sys.exit(f"tag {tag} 和 pyproject.toml 的版本 {version} 不一致")
+    problems = stale_pins(REPO)
+    if problems:
+        sys.exit(f"這些安裝指令或網址的版本標籤和 pyproject.toml 的版本 v{version} 不一致：{'；'.join(problems)}")
+    problems = uv_mismatches(REPO)
+    if problems:
+        sys.exit(f"Dockerfile 與安裝腳本要用同一版 uv：{'；'.join(problems)}")
 
 
 def main() -> None:
@@ -88,7 +135,10 @@ def main() -> None:
     building.add_argument("tag")
     building.add_argument("out", type=Path)
     commands.add_parser("notes", help="印出 CHANGELOG 裡這個版本的段落").add_argument("tag")
-    commands.add_parser("check", help="確認 tag 和 pyproject.toml 的版本一致").add_argument("tag")
+    commands.add_parser(
+        "check",
+        help="確認 tag、文件裡安裝指令與網址的版本標籤都和 pyproject.toml 的版本一致，且 Dockerfile 與安裝腳本用同一版 uv",
+    ).add_argument("tag")
     args = parser.parse_args()
     if args.command == "build":
         build(args.tag, args.out)

@@ -172,6 +172,12 @@ def test_remembering_a_voice_that_sounds_like_someone_else_needs_confirmation(tm
         def __init__(self, *_args) -> None:
             pass
 
+        def reserve(self) -> None:
+            pass
+
+        def release(self) -> None:
+            pass
+
         def speaker_voice(self, job_id, speaker_id):
             return "小明", sounds_like_meiling
 
@@ -257,6 +263,12 @@ def test_saving_keeps_a_deleted_voice_as_unlinked_instead_of_rejecting(tmp_path,
 
     class RecordingQueue:
         def __init__(self, *_args) -> None:
+            pass
+
+        def reserve(self) -> None:
+            pass
+
+        def release(self) -> None:
             pass
 
         def replace_transcript(self, job_id, revision, segments, speakers):

@@ -3,7 +3,7 @@ $self: https://raw.githubusercontent.com/Scorpio-meow/ListenMiao/main/docs/opena
 info:
   title: ListenMiao
   summary: 本機語音辨識服務的 HTTP API：上傳錄音、取得逐字稿、編輯字幕、匯出檔案與燒錄字幕。
-  version: 0.7.27
+  version: 0.7.28
   license:
     name: MIT
     identifier: MIT
@@ -15,14 +15,16 @@ info:
 
     ## 存取權杖
 
-    `.env` 的 `ASR_ACCESS_TOKEN` 設定了權杖時（`ASR_HOST` 不是本機位址就一定要設），除了 `GET /api/health`、`GET /metrics`、`POST /api/session` 與網頁本身的靜態檔案，每個請求都要帶權杖，否則回 401 與 `WWW-Authenticate: Bearer`：
+    `.env` 的 `ASR_ACCESS_TOKEN` 設定了權杖時（`ASR_HOST` 不是本機位址就一定要設），除了 `GET /api/health`、`GET /metrics`、`POST /api/session`、`DELETE /api/session` 與網頁本身的靜態檔案，每個請求都要帶權杖，否則回 401 與 `WWW-Authenticate: Bearer`：
 
-    - 程式：`Authorization: Bearer <權杖>`。
-    - 瀏覽器：先用 `POST /api/session` 登入，之後靠 `breeze_asr_session` cookie。
+    - 程式：`Authorization: Bearer <權杖>`。只能帶一個 `Authorization` 標頭，帶了一個以上回 400 與 `{"detail": "請求只能帶一個 Authorization 標頭"}`。
+    - 瀏覽器：先用 `POST /api/session` 登入，之後靠登入 cookie；用 `DELETE /api/session` 登出。
 
-    一分鐘內權杖錯了 10 次之後（`POST /api/session` 與 `Authorization: Bearer` 合計），這一分鐘內的登入與帶 `Authorization: Bearer` 的請求一律回 429 與 `{"detail": "嘗試太多次，請一分鐘後再試"}`，連正確的權杖也一樣；已經用 cookie 登入的瀏覽器不受影響。
+    同一個來源位址（IPv6 以 /64 網段計算）一分鐘內權杖錯了 10 次之後（`POST /api/session` 與 `Authorization: Bearer` 合計），這一分鐘內這個位址的登入與帶 `Authorization: Bearer` 的請求一律回 429 與 `{"detail": "嘗試太多次，請一分鐘後再試"}`，連正確的權杖也一樣；其他位址與已經用 cookie 登入的瀏覽器不受影響。服務在反向代理或 Docker 的連接埠轉送後面時，看到的來源位址可能都一樣，這時等於所有人一起計算。
 
-    `ASR_ACCESS_TOKEN` 是 `off` 時不檢查，兩種都不用帶。
+    `.env` 的 `ASR_AGENT_TOKEN` 是給 AI 代理（MCP、Agent Skill）用的第二組權杖，同樣放在 `Authorization: Bearer`。它只能做這些事：所有 `GET`，以及 `POST /api/jobs`、`POST /api/hotwords/count`、`PATCH /api/jobs/{job_id}/speakers/{speaker_id}`、`POST /api/jobs/{job_id}/renders`。其他寫入（取消工作、刪除燒好的影片、改詞彙表、語者庫、逐字稿內容、更新、硬體設定）回 403 與 `{"detail": "代理專用權杖不能做這件事，請在網頁操作"}`，也不能用來登入網頁。
+
+    `ASR_ACCESS_TOKEN` 是 `off` 時不檢查，兩種都不用帶（`ASR_AGENT_TOKEN` 也必須是 `off`）。
 
     ## 一次完整的辨識
 
@@ -56,6 +58,8 @@ info:
     - 不需要權杖的 `POST /api/session` 也必須帶 `Content-Length`，超過 4 KB 時還沒讀內容就回 413。
     - `Content-Length` 超過 `ASR_MAX_UPLOAD_MB` 再加 64 KiB（multipart 的欄位與分隔線）時，還沒讀檔就回 413；檔案本身超過 `ASR_MAX_UPLOAD_MB` 也回 413。
     - 音訊長度超過 `ASR_MAX_AUDIO_SECONDS` 回 422；排隊中的工作達到 `ASR_MAX_QUEUE` 回 503。
+    - 其他 `POST`、`PUT`、`PATCH`、`DELETE` 的內容有固定上限，依欄位的字數上限換算：`PUT /api/jobs/{job_id}/transcript` 約 140 MB（20000 段，每段 500 字），其餘約 1.3 MB（詞彙表 500 條取代規則與 1000 字熱詞）。`Content-Length` 超過時還沒讀內容就回 413；用了分段傳送（`Transfer-Encoding`）時一律回 411，就算同時帶了 `Content-Length` 也一樣。
+    - 解碼音訊超過 `ASR_MAX_AUDIO_SECONDS` 再加 60 秒還沒完成，或讀取檔案資訊超過 60 秒時，當成無法解析的檔案回 422。
 
     目前的上限值可從 `GET /api/config` 的 `max_upload_mb`、`max_audio_seconds` 取得。
 
@@ -73,7 +77,11 @@ info:
     | `X-Content-Type-Options` | `nosniff` |
     | `Referrer-Policy` | `no-referrer` |
     | `Permissions-Policy` | `microphone=(self), camera=(), geolocation=()` |
-    | `Cache-Control` | `no-cache`（回應本身沒有指定時） |
+    | `Cross-Origin-Opener-Policy` | `same-origin` |
+    | `Cross-Origin-Resource-Policy` | `same-origin` |
+    | `Cache-Control` | `/api/` 底下是 `no-store`，其他是 `no-cache`（回應本身沒有指定時） |
+
+    回應不帶 `Server` 標頭。
 
     ## 時間與數字
 
@@ -191,7 +199,7 @@ paths:
                   serializedValue: |
                     # HELP listenmiao_info Version of the running service.
                     # TYPE listenmiao_info gauge
-                    listenmiao_info{version="0.7.27"} 1
+                    listenmiao_info{version="0.7.28"} 1
                     # HELP listenmiao_jobs Transcription jobs waiting in the queue or being processed.
                     # TYPE listenmiao_jobs gauge
                     listenmiao_jobs{status="queued"} 0
@@ -215,9 +223,11 @@ paths:
       tags: [service]
       summary: 用存取權杖登入網頁
       description: |
-        只在 `.env` 設定了 `ASR_ACCESS_TOKEN` 時使用。權杖正確就設定 `breeze_asr_session` cookie，之後同一個瀏覽器的請求不必再帶權杖。cookie 是 `HttpOnly`、`SameSite=Strict`、保留 400 天，網頁以 HTTPS 開啟時再加上 `Secure`；值由權杖導出，不是權杖本身，改掉權杖後所有瀏覽器都要重新登入。
+        只在 `.env` 設定了 `ASR_ACCESS_TOKEN` 時使用。權杖正確就設定登入 cookie，之後同一個瀏覽器的請求不必再帶權杖。每次登入都發一個新的隨機值，不是權杖本身，也不是由權杖導出；服務只在 `ASR_DATA_DIR/sessions.json` 存它的雜湊與到期時間，重新啟動後仍然有效。
 
-        權杖前後的空白與換行會先去掉。一分鐘內權杖錯了 10 次之後（和 `Authorization: Bearer` 的錯誤合計），這一分鐘內的登入一律回 429，連正確的權杖也一樣。
+        cookie 是 `HttpOnly`、`SameSite=Strict`、保留 30 天，到期後要重新輸入權杖。網頁以 HTTP 開啟時 cookie 叫 `breeze_asr_session`；以 HTTPS 開啟時叫 `__Host-breeze_asr_session` 並加上 `Secure`，同時清掉 HTTP 用的那一個。改掉 `ASR_ACCESS_TOKEN` 後所有瀏覽器都要重新登入。
+
+        權杖前後的空白與換行會先去掉。同一個來源位址一分鐘內權杖錯了 10 次之後（和 `Authorization: Bearer` 的錯誤合計），這一分鐘內這個位址的登入一律回 429，連正確的權杖也一樣。輸入 `ASR_AGENT_TOKEN` 的值回 403。
 
         這個端點不需要權杖，所以請求必須帶 `Content-Length`（缺少回 411），超過 4 KB 時還沒讀內容就回 413，不會把整個請求讀進記憶體。
       security: []
@@ -239,7 +249,7 @@ paths:
               description: 網頁用的登入狀態
               schema:
                 type: string
-              example: breeze_asr_session=3f1c…; HttpOnly; Max-Age=34560000; Path=/; SameSite=strict; Secure
+              example: __Host-breeze_asr_session=Xq3v…; HttpOnly; Max-Age=2592000; Path=/; SameSite=strict; Secure
         "401":
           summary: 權杖不正確
           content:
@@ -251,7 +261,18 @@ paths:
                   dataValue:
                     detail: 存取權杖不正確
         "403":
-          $ref: "#/components/responses/CrossSite"
+          summary: 來自其他網站的請求，或用代理專用權杖登入
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+              examples:
+                crossSite:
+                  dataValue:
+                    detail: 拒絕來自其他網站的請求
+                agentToken:
+                  dataValue:
+                    detail: 代理專用權杖不能登入網頁，請輸入 ASR_ACCESS_TOKEN 的值
         "404":
           summary: 服務沒有設定存取權杖
           content:
@@ -286,6 +307,28 @@ paths:
                 locked:
                   dataValue:
                     detail: 嘗試太多次，請一分鐘後再試
+    delete:
+      operationId: deleteSession
+      tags: [service]
+      summary: 登出網頁
+      description: |
+        讓這個瀏覽器的登入 cookie 在服務端失效，並清掉 cookie。同一個 cookie 被複製到別處也一起失效。沒有登入時一樣回 204。
+      security: []
+      responses:
+        "204":
+          summary: 已登出
+        "403":
+          $ref: "#/components/responses/CrossSite"
+        "404":
+          summary: 服務沒有設定存取權杖
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+              examples:
+                off:
+                  dataValue:
+                    detail: 這個服務沒有設定存取權杖
 
   /api/client-errors:
     post:
@@ -868,7 +911,6 @@ paths:
                       - type: missing
                         loc: [body, file]
                         msg: Field required
-                        input: null
         "503":
           summary: 排隊的工作已達上限
           content:
@@ -1881,7 +1923,7 @@ components:
               dataValue:
                 detail: 這個服務沒有提供分辨說話者
     LengthRequired:
-      summary: 請求缺少 Content-Length
+      summary: 請求用了分段傳送或缺少 Content-Length
       content:
         application/json:
           schema:
@@ -1889,7 +1931,7 @@ components:
           examples:
             missing:
               dataValue:
-                detail: 請求缺少 Content-Length
+                detail: 請求要帶 Content-Length，不能分段傳送
     UploadTooLarge:
       summary: 檔案超過 ASR_MAX_UPLOAD_MB
       content:
@@ -2093,6 +2135,7 @@ components:
           error: null
         watch: null
         formats: [txt, srt, vtt, ass, md, docx, json]
+        login: true
         max_upload_mb: 2048
         max_audio_seconds: 10800
         max_text_length: 500
@@ -2167,12 +2210,7 @@ components:
             type: [string, integer]
         msg:
           type: string
-          description: 英文說明
-        input:
-          description: 收到的值
-        ctx:
-          type: object
-          description: 補充資訊，例如型別限制
+          description: 英文說明。不會回傳送來的值
     AnyError:
       description: 422 的兩種格式：欄位格式不對時是 `ValidationError`，內容不被接受時是 `Error`。
       anyOf:
@@ -2219,6 +2257,7 @@ components:
         - punctuation
         - watch
         - formats
+        - login
         - max_upload_mb
         - max_audio_seconds
         - max_text_length
@@ -2255,6 +2294,9 @@ components:
           description: 可匯出的格式
           items:
             $ref: "#/components/schemas/ExportFormat"
+        login:
+          type: boolean
+          description: 服務是否要求存取權杖（`ASR_ACCESS_TOKEN` 不是 `off`）；網頁依此決定要不要顯示「登出」
         max_upload_mb:
           type: integer
           description: 上傳檔案的上限（MB），`ASR_MAX_UPLOAD_MB`
@@ -3133,7 +3175,7 @@ components:
           description: 有說話者時才有
           items:
             type: object
-            required: [id, name, seconds]
+            required: [id, name, seconds, voice_match, similarity]
             properties:
               id:
                 type: string
@@ -3141,6 +3183,14 @@ components:
                 type: string
               seconds:
                 type: number
+              voice_match:
+                type: boolean
+                description: 名字是語者庫依聲音自動認出、自動填上的；是推測，還沒經過使用者確認
+              similarity:
+                type: [number, "null"]
+                minimum: 0
+                maximum: 1
+                description: "`voice_match` 為 true 時和語者庫那個人的相似度，其他情況是 `null`"
 
     CreateJobForm:
       type: object

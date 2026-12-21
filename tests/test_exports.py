@@ -77,14 +77,27 @@ def test_vtt_escapes_markup_in_text_and_voice():
     )
 
 
-def test_json_includes_speaker_names_but_not_voice_details():
+def test_json_marks_names_matched_from_the_voice_library_without_voice_ids():
     payload = json.loads(render(_with_speakers(), "json", CONTEXT))
     assert payload["segments"][0] == {"start": 0.0, "end": 1.5, "text": "你好", "speaker": "S1", "speaker_name": "小明"}
     assert payload["speakers"] == [
-        {"id": "S1", "name": "小明", "seconds": 2.0},
-        {"id": "S2", "name": "說話者 2", "seconds": 1.25},
+        {"id": "S1", "name": "小明", "seconds": 2.0, "voice_match": True, "similarity": 0.81},
+        {"id": "S2", "name": "說話者 2", "seconds": 1.25, "voice_match": False, "similarity": None},
     ]
     assert payload["audio_seconds"] == 3663.0
+
+
+def test_json_does_not_call_a_remembered_voice_a_match():
+    transcript = _with_speakers()
+    remembered = replace(transcript.speakers[0], similarity=None)
+    payload = json.loads(render(replace(transcript, speakers=[remembered, transcript.speakers[1]]), "json", CONTEXT))
+    assert payload["speakers"][0] == {
+        "id": "S1",
+        "name": "小明",
+        "seconds": 2.0,
+        "voice_match": False,
+        "similarity": None,
+    }
 
 
 def test_json_without_speakers_has_no_speaker_fields():
@@ -219,3 +232,10 @@ def test_wrapping_breaks_a_word_longer_than_the_line():
 
 def test_wrapping_leaves_blank_text_alone():
     assert wrap_line(" " * 40, 10) == [" " * 40]
+
+
+def test_md_escapes_links_and_html_from_the_recording():
+    segments = [Segment(0.0, 1.0, "請點 [這裡](http://evil.example) 或 <img src=x>", None)]
+    text = render(_without_speakers(segments), "md", ExportContext(title="a[1].m4a", font="Font", video_size=None))
+    assert text.startswith("# a\\[1\\].m4a\n")
+    assert "請點 \\[這裡\\](http://evil.example) 或 \\<img src=x\\>" in text

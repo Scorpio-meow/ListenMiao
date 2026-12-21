@@ -1,29 +1,35 @@
 import io
 import json
+import re
 import urllib.error
 from pathlib import Path
 
 import httpx
 import pytest
+from fastapi.params import File
+from fastapi.routing import APIRoute
 from fastapi.testclient import TestClient
 
 from app.cli import load
 from app.config import Settings
-from app.main import STATIC_DIR, create_app, public_paths, session_value
+from app.inference import InferenceClient
+from app.main import _UPLOAD_PATHS, STATIC_DIR, _SourceLimit, agent_may, create_app, public_paths, request_source
 
 ROOT = Path(__file__).resolve().parent.parent
 TOKEN = "k3Jq9V_x2mL8tR4wZ0pN6sYb"
+AGENT = "pA7wQ2zR9tY4uX8cV1bN6mK3"
 AsrClient = load().AsrClient
 ServiceError = load().ServiceError
 access_token = load().access_token
 
 
-def _app(tmp_path: Path, token: str | None):
+def _app(tmp_path: Path, token: str | None, agent: str | None = None):
     settings = Settings(
         host="0.0.0.0" if token else "127.0.0.1",
         port=7860,
         allowed_hosts=frozenset({"testserver"}),
         access_token=token,
+        agent_token=agent,
         models_file=ROOT / "models.json",
         data_dir=tmp_path,
         hardware_profile=tmp_path / "hardware-profile.json",
@@ -31,6 +37,8 @@ def _app(tmp_path: Path, token: str | None):
         max_audio_seconds=60,
         max_queue=1,
         job_ttl_seconds=60,
+        max_render_pixels=600_000_000,
+        render_timeout_ratio=10.0,
         subtitle_font="Font",
         subtitle_fonts_dir=tmp_path,
         log_level="INFO",
@@ -95,25 +103,65 @@ def test_login_sets_a_session_cookie_without_the_token(guarded):
     response = _login(guarded, f" {TOKEN}\n")
     assert response.status_code == 204
     cookie = response.headers["set-cookie"]
-    assert f"breeze_asr_session={session_value(TOKEN)}" in cookie
+    assert cookie.startswith("breeze_asr_session=")
     assert TOKEN not in cookie
     assert "HttpOnly" in cookie
     assert "SameSite=strict" in cookie
-    assert "Max-Age=34560000" in cookie
+    assert "Max-Age=2592000" in cookie
     assert "Secure" not in cookie
     assert guarded.get("/api/jobs").status_code == 200
 
 
-def test_session_cookie_is_secure_behind_https(guarded):
-    response = _login(guarded, TOKEN, origin="https://breeze.example.ts.net")
-    assert "Secure" in response.headers["set-cookie"]
+def test_every_login_gets_its_own_session(tmp_path):
+    app = _app(tmp_path, TOKEN)
+    first, second = TestClient(app), TestClient(app)
+    _login(first, TOKEN)
+    _login(second, TOKEN)
+    assert first.cookies["breeze_asr_session"] != second.cookies["breeze_asr_session"]
+    assert TOKEN not in (tmp_path / "sessions.json").read_text(encoding="utf-8")
+    assert first.cookies["breeze_asr_session"] not in (tmp_path / "sessions.json").read_text(encoding="utf-8")
+
+
+def test_session_cookie_uses_the_host_prefix_behind_https(guarded):
+    response = _login(guarded, TOKEN, origin="https://breeze.example.ts.net", **{"sec-fetch-site": "same-origin"})
+    cookies = response.headers.get_list("set-cookie")
+    assert cookies[0].startswith("__Host-breeze_asr_session=")
+    assert "Secure" in cookies[0]
+    assert "Path=/" in cookies[0]
+    assert "Domain" not in cookies[0]
+    assert any(c.startswith('breeze_asr_session="";') for c in cookies[1:])
 
 
 def test_forged_session_cookie_is_rejected(guarded):
-    guarded.cookies.set("breeze_asr_session", session_value("another-token-of-24-chars"))
+    guarded.cookies.set("breeze_asr_session", "made-up-session-id")
     assert guarded.get("/api/jobs").status_code == 401
     guarded.cookies.set("breeze_asr_session", TOKEN)
     assert guarded.get("/api/jobs").status_code == 401
+
+
+def test_login_survives_a_restart_until_the_token_changes(tmp_path):
+    browser = TestClient(_app(tmp_path, TOKEN))
+    _login(browser, TOKEN)
+    session = browser.cookies["breeze_asr_session"]
+    restarted = TestClient(_app(tmp_path, TOKEN), cookies={"breeze_asr_session": session})
+    assert restarted.get("/api/jobs").status_code == 200
+    rotated = TestClient(_app(tmp_path, "z9Y8x7W6v5U4t3S2r1Q0p9O8"), cookies={"breeze_asr_session": session})
+    assert rotated.get("/api/jobs").status_code == 401
+
+
+def test_logout_ends_the_session_for_every_copy_of_the_cookie(tmp_path, caplog):
+    app = _app(tmp_path, TOKEN)
+    browser = TestClient(app)
+    _login(browser, TOKEN)
+    copied = TestClient(app, cookies={"breeze_asr_session": browser.cookies["breeze_asr_session"]})
+    with caplog.at_level("INFO", logger="app.main"):
+        response = browser.delete("/api/session")
+    assert response.status_code == 204
+    assert 'breeze_asr_session="";' in response.headers["set-cookie"]
+    assert copied.get("/api/jobs").status_code == 401
+    assert browser.get("/api/jobs").status_code == 401
+    assert any(r.getMessage().startswith("登出") for r in caplog.records)
+    assert TestClient(app).delete("/api/session").status_code == 204
 
 
 def test_repeated_wrong_tokens_lock_login_for_a_minute(guarded):
@@ -134,6 +182,55 @@ def test_wrong_bearer_tokens_lock_bearer_clients_and_login_for_a_minute(guarded,
     messages = [r.getMessage() for r in caplog.records]
     assert sum(m.startswith("GET /api/jobs 被拒絕（401）") for m in messages) == 10
     assert not any("wrong-token" in m for m in messages)
+
+
+def test_wrong_tokens_from_one_address_do_not_lock_out_others(tmp_path):
+    app = _app(tmp_path, TOKEN)
+    intruder = TestClient(app, client=("10.0.0.9", 50000))
+    colleague = TestClient(app, client=("10.0.0.2", 50000))
+    for _ in range(10):
+        assert intruder.get("/api/jobs", headers={"Authorization": "Bearer wrong-token"}).status_code == 401
+    assert intruder.get("/api/jobs", headers={"Authorization": f"Bearer {TOKEN}"}).status_code == 429
+    assert _login(intruder, TOKEN).status_code == 429
+    assert colleague.get("/api/jobs", headers={"Authorization": f"Bearer {TOKEN}"}).status_code == 200
+    assert _login(colleague, TOKEN).status_code == 204
+
+
+@pytest.mark.parametrize(
+    ("host", "source"),
+    [
+        ("10.0.0.2", "10.0.0.2"),
+        ("2001:db8:1:2::1", "2001:db8:1:2::/64"),
+        ("2001:db8:1:2:ffff::9", "2001:db8:1:2::/64"),
+        ("::ffff:10.0.0.2", "10.0.0.2"),
+        ("testclient", "testclient"),
+    ],
+)
+def test_failures_are_counted_per_address_and_per_ipv6_network(host, source):
+    assert request_source({"client": (host, 50000)}) == source
+
+
+def test_new_addresses_share_one_counter_while_the_address_table_is_full():
+    failures = _SourceLimit(2, 60, 1)
+    failures.acquire("10.0.0.1", 0)
+    failures.acquire("10.0.0.2", 0)
+    failures.acquire("10.0.0.2", 0)
+    assert not failures.full("10.0.0.1", 0)
+    assert failures.full("10.0.0.3", 0)
+    assert not failures.full("10.0.0.3", 61)
+    failures.acquire("10.0.0.3", 61)
+    failures.acquire("10.0.0.3", 61)
+    assert failures.full("10.0.0.3", 61)
+    assert not failures.full("10.0.0.4", 61)
+
+
+def test_more_than_one_authorization_header_is_rejected(guarded):
+    response = guarded.get(
+        "/api/jobs", headers=[("Authorization", "Bearer wrong-token"), ("Authorization", f"Bearer {TOKEN}")]
+    )
+    assert response.status_code == 400
+    assert response.json()["detail"] == "請求只能帶一個 Authorization 標頭"
+    assert guarded.get("/api/jobs", headers={"Authorization": f"Bearer {TOKEN}"}).status_code == 200
 
 
 def test_a_logged_in_browser_keeps_working_during_the_lockout(tmp_path):
@@ -170,6 +267,26 @@ def test_oversized_upload_is_rejected_with_the_limit_in_megabytes(guarded):
     assert response.json()["detail"] == "檔案超過上限 1 MB"
 
 
+def test_every_file_upload_route_gets_the_upload_limit(guarded):
+    uploads = {
+        route.path
+        for route in guarded.app.routes
+        if isinstance(route, APIRoute) and any(isinstance(p.field_info, File) for p in route.dependant.body_params)
+    }
+    assert uploads == {"/api/jobs", "/api/jobs/{job_id}/renders"}
+    assert all(_UPLOAD_PATHS.fullmatch(re.sub(r"\{[^}]+\}", "abc", path)) for path in uploads)
+
+
+def test_video_for_subtitles_gets_the_upload_limit_not_the_json_limit(guarded):
+    response = guarded.post(
+        "/api/jobs/abc/renders",
+        headers={"Authorization": f"Bearer {TOKEN}"},
+        files={"file": ("a.mp4", b"x" * (2 * 1024 * 1024))},
+    )
+    assert response.status_code == 413
+    assert response.json()["detail"] == "檔案超過上限 1 MB"
+
+
 def test_cross_site_login_is_still_rejected(guarded):
     assert _login(guarded, TOKEN, **{"sec-fetch-site": "cross-site"}).status_code == 403
 
@@ -183,7 +300,7 @@ def test_rejected_writes_are_logged_without_the_token(guarded, caplog):
     messages = [r.getMessage() for r in caplog.records]
     assert "POST /api/jobs 被拒絕（401）：Authorization 標頭的存取權杖不正確（testclient）" in messages
     assert "POST /api/jobs 被拒絕（401）：沒有帶正確的存取權杖" in messages
-    assert "POST /api/session 被拒絕（401）：存取權杖不正確" in messages
+    assert "POST /api/session 被拒絕（401）：存取權杖不正確（testclient）" in messages
     assert any(m.startswith("以存取權杖登入") for m in messages)
     assert not any(TOKEN in m or "wrong-token" in m for m in messages)
 
@@ -195,6 +312,114 @@ def test_service_without_token_needs_no_login(open_service):
     assert "set-cookie" not in response.headers
 
 
+AGENT_ALLOWED = {
+    ("POST", "/api/jobs"),
+    ("POST", "/api/hotwords/count"),
+    ("PATCH", "/api/jobs/{job_id}/speakers/{speaker_id}"),
+    ("POST", "/api/jobs/{job_id}/renders"),
+}
+AGENT_DENIED = {
+    ("DELETE", "/api/jobs/{job_id}"),
+    ("DELETE", "/api/renders/{render_id}"),
+    ("POST", "/api/session"),
+    ("DELETE", "/api/session"),
+    ("POST", "/api/client-errors"),
+    ("POST", "/api/update"),
+    ("POST", "/api/hardware/retune"),
+    ("POST", "/api/hardware/settings"),
+    ("PUT", "/api/glossary"),
+    ("PATCH", "/api/jobs/{job_id}/segments/{index}"),
+    ("PUT", "/api/jobs/{job_id}/transcript"),
+    ("POST", "/api/voices"),
+    ("DELETE", "/api/voices/{voice_id}"),
+}
+
+
+def test_every_write_endpoint_is_classified_for_the_agent_token(tmp_path):
+    writes = {
+        (method, route.path)
+        for route in _app(tmp_path, TOKEN, AGENT).routes
+        for method in getattr(route, "methods", None) or ()
+        if method not in ("GET", "HEAD")
+    }
+    assert writes == AGENT_ALLOWED | AGENT_DENIED
+    for method, path in writes:
+        concrete = re.sub(r"\{[^}]+\}", "abc", path)
+        assert agent_may(method, concrete) == ((method, path) in AGENT_ALLOWED), (method, path)
+    assert agent_may("GET", "/api/glossary")
+    assert not agent_may("PUT", "/api/glossary/")
+
+
+def test_agent_token_can_read_and_submit_but_not_change_settings(tmp_path, caplog):
+    http = TestClient(_app(tmp_path, TOKEN, AGENT))
+    agent = {"Authorization": f"Bearer {AGENT}"}
+    assert http.get("/api/jobs", headers=agent).status_code == 200
+    assert http.delete("/api/jobs/abc", headers=agent).status_code == 403
+    with caplog.at_level("WARNING", logger="app.main"):
+        response = http.put("/api/glossary", headers=agent, json={"hotwords": "", "replacements": []})
+    assert response.status_code == 403
+    assert response.json()["detail"] == "代理專用權杖不能做這件事，請在網頁操作"
+    assert any(r.getMessage().startswith("PUT /api/glossary 被拒絕（403）") for r in caplog.records)
+    assert http.post("/api/voices", headers=agent, json={"job_id": "a", "speaker_id": "S1"}).status_code == 403
+    login = _login(http, AGENT)
+    assert login.status_code == 403
+    assert "set-cookie" not in login.headers
+    assert (
+        http.put(
+            "/api/glossary", headers={"Authorization": f"Bearer {TOKEN}"}, json={"hotwords": "", "replacements": []}
+        ).status_code
+        == 200
+    )
+
+
+def test_config_says_whether_login_is_needed(tmp_path):
+    assert TestClient(_app(tmp_path, None)).get("/api/config").json()["login"] is False
+    guarded = TestClient(_app(tmp_path, TOKEN))
+    assert guarded.get("/api/config", headers={"Authorization": f"Bearer {TOKEN}"}).json()["login"] is True
+
+
+def test_oversized_json_is_rejected_before_it_is_read(guarded):
+    bearer = {"Authorization": f"Bearer {TOKEN}", "Content-Type": "application/json"}
+    big = b'{"hotwords": "' + b"x" * (2 * 1024 * 1024) + b'", "replacements": []}'
+    response = guarded.put("/api/glossary", content=big, headers=bearer)
+    assert response.status_code == 413
+    assert response.json()["detail"] == "請求內容太大"
+    transcript = b'{"revision": 1, "segments": [], "speakers": null, "pad": "' + b"x" * (2 * 1024 * 1024) + b'"}'
+    assert guarded.put("/api/jobs/abc/transcript", content=transcript, headers=bearer).status_code == 404
+
+
+def test_chunked_json_without_length_is_rejected(guarded):
+    response = guarded.put(
+        "/api/glossary",
+        content=iter([b'{"hotwords": "", ', b'"replacements": []}']),
+        headers={"Authorization": f"Bearer {TOKEN}", "Content-Type": "application/json"},
+    )
+    assert response.status_code == 411
+    assert guarded.delete("/api/jobs/abc", headers={"Authorization": f"Bearer {TOKEN}"}).status_code == 404
+
+
+def test_transfer_encoding_is_rejected_even_with_a_content_length(guarded):
+    body = b'{"token": "' + TOKEN.encode() + b'"}'
+    response = guarded.post(
+        "/api/session",
+        content=body,
+        headers={"Content-Type": "application/json", "Content-Length": str(len(body)), "Transfer-Encoding": "chunked"},
+    )
+    assert {"content-length", "transfer-encoding"} <= set(response.request.headers)
+    assert response.status_code == 411
+    assert response.json()["detail"] == "請求要帶 Content-Length，不能分段傳送"
+
+
+def test_broken_hardware_profile_error_names_the_file_without_its_folder(open_service, tmp_path, monkeypatch):
+    monkeypatch.setattr(InferenceClient, "hardware", lambda self: {"state": "ready"})
+    (tmp_path / "hardware-profile.json").write_text("{broken", encoding="utf-8")
+    response = open_service.post("/api/hardware/settings", json={"label": "CPU"})
+    assert response.status_code == 422
+    detail = response.json()["detail"]
+    assert "hardware-profile.json" in detail
+    assert str(tmp_path) not in detail
+
+
 def test_public_paths_are_the_static_files():
     paths = public_paths(STATIC_DIR)
     assert {"/", "/index.html", "/app.js", "/styles.css", "/api/health", "/api/session"} <= paths
@@ -203,6 +428,7 @@ def test_public_paths_are_the_static_files():
 
 @pytest.mark.parametrize(("value", "expected"), [(None, None), ("", None), ("off", None), (f" {TOKEN} ", TOKEN)])
 def test_cli_and_mcp_read_the_token_from_the_environment(monkeypatch, value, expected):
+    monkeypatch.delenv("ASR_AGENT_TOKEN", raising=False)
     if value is None:
         monkeypatch.delenv("ASR_ACCESS_TOKEN", raising=False)
     else:
@@ -246,3 +472,58 @@ def test_client_explains_a_wrong_token():
     client, _ = _client("another-token-of-24-chars")
     with pytest.raises(ServiceError, match="拒絕這個存取權杖"):
         client.jobs()
+
+
+def test_unexpected_errors_answer_without_details_and_keep_security_headers(tmp_path, monkeypatch):
+    import app.main as main_module
+
+    def broken():
+        raise RuntimeError(r"C:\secret\data\performance.json 讀不到")
+
+    monkeypatch.setattr(main_module, "memory_now", broken)
+    response = TestClient(_app(tmp_path, None), raise_server_exceptions=False).get("/api/performance")
+    assert response.status_code == 500
+    assert "secret" not in response.text
+    assert response.json()["detail"] == "服務發生未預期的錯誤，原因記在服務日誌"
+    assert response.headers["x-content-type-options"] == "nosniff"
+    assert response.headers["cache-control"] == "no-store"
+
+
+def test_logout_asks_the_browser_to_drop_cached_pages(guarded):
+    _login(guarded, TOKEN)
+    response = guarded.delete("/api/session")
+    assert response.status_code == 204
+    assert response.headers["clear-site-data"] == '"cache"'
+
+
+def test_static_files_have_fixed_types(open_service):
+    assert open_service.get("/app.js").headers["content-type"].startswith("text/javascript")
+    assert open_service.get("/styles.css").headers["content-type"].startswith("text/css")
+
+
+def test_odd_digits_and_non_finite_times_are_rejected_not_crashed(open_service):
+    response = open_service.post(
+        "/api/jobs",
+        data={"model": "MediaTek-Research/Breeze-ASR-26", "speakers": "²", "punctuation": "off"},
+        files={"file": ("a.wav", b"x", "audio/wav")},
+    )
+    assert response.status_code == 400
+    body = '{"revision": 0, "segments": [{"start": NaN, "end": 1, "text": "a", "speaker": null}], "speakers": null}'
+    response = open_service.put("/api/jobs/abc/transcript", content=body, headers={"content-type": "application/json"})
+    assert response.status_code == 422
+
+
+def test_update_checks_are_reused_for_a_while(open_service, monkeypatch):
+    import app.main as main_module
+
+    calls = []
+
+    def check(_root):
+        calls.append(1)
+        return {"current": "0.7.28", "latest": "0.7.28", "newer": False, "published": "2026-12-21", "url": "u"}
+
+    monkeypatch.setattr(main_module.update, "check", check)
+    monkeypatch.setattr(main_module.update, "how_to_update", lambda _root, _restart: None)
+    assert open_service.get("/api/update").status_code == 200
+    assert open_service.get("/api/update").status_code == 200
+    assert len(calls) == 1

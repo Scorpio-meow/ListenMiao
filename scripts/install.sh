@@ -35,7 +35,7 @@ esac
 
 if ! command -v uv >/dev/null 2>&1; then
   echo "安裝 uv…"
-  curl -LsSf https://astral.sh/uv/install.sh | sh
+  curl -LsSf https://astral.sh/uv/0.14.0/install.sh | sh
   export PATH="$HOME/.local/bin:$PATH"
   if ! command -v uv >/dev/null 2>&1; then
     echo "uv 已安裝但這個終端機還找不到它，請重新開啟終端機後再執行一次" >&2

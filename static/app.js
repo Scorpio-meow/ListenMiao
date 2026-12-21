@@ -248,6 +248,7 @@ function loginOpen() {
 function requireLogin() {
   const dialog = $("login-dialog");
   if (dialog.open) return;
+  document.body.classList.add("locked");
   setStatus("需要存取權杖", "", "error");
   dialog.showModal();
   $("login-token").focus();
@@ -259,6 +260,12 @@ function bindLogin() {
   const status = $("login-status");
   const submit = $("login-submit");
   dialog.addEventListener("cancel", (event) => event.preventDefault());
+  dialog.addEventListener("close", () => {
+    if (document.body.classList.contains("locked")) {
+      dialog.showModal();
+      input.focus();
+    }
+  });
   form.addEventListener("submit", async (event) => {
     event.preventDefault();
     const token = input.value.trim();
@@ -288,6 +295,7 @@ function bindLogin() {
       return;
     }
     input.value = "";
+    document.body.classList.remove("locked");
     dialog.close();
     setStatus("就緒", "");
     announce("已登入");
@@ -373,6 +381,20 @@ function renderStaticInfo(config) {
   $("open-btn").title =
     `mp3、wav、m4a、flac、ogg、webm、mp4，可一次選多個檔案\n上限 ${uploadLimit(config.max_upload_mb)}、${duration(config.max_audio_seconds)}`;
   renderVersion(config.version);
+  $("logout-row").hidden = !config.login;
+}
+async function logout() {
+  const button = $("logout-btn");
+  button.disabled = true;
+  const response = await fetch("/api/session", { method: "DELETE", cache: "no-store" }).catch(() => null);
+  if (!response?.ok) {
+    button.disabled = false;
+    $("logout-note").textContent = response
+      ? `服務沒有完成登出（HTTP ${response.status}），還在登入狀態，請再試一次`
+      : "無法連線到服務，還沒有登出";
+    return;
+  }
+  location.reload();
 }
 function renderVersion(version) {
   const days = version.released ? Math.floor((Date.now() - Date.parse(version.released)) / DAY_MS) : null;
@@ -732,6 +754,7 @@ function bindDialogs() {
   $("version-btn").addEventListener("click", () => $("about-dialog").showModal());
   $("update-check").addEventListener("click", checkUpdate);
   $("update-apply").addEventListener("click", applyUpdate);
+  $("logout-btn").addEventListener("click", logout);
   for (const dialog of document.querySelectorAll("dialog:not(#login-dialog)")) {
     let pressed = null;
     dialog.addEventListener("pointerdown", (event) => {
