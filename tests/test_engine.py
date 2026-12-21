@@ -91,3 +91,27 @@ def test_a_woken_process_loads_only_the_model_the_job_asks_for(monkeypatch):
         pass
     assert fake.loaded == ["org/a"]
     assert _states(manager) == {"org/a": ModelState.READY, "org/b": ModelState.PREPARED}
+
+
+def test_failures_to_prepare_or_load_show_no_paths_or_tool_output(monkeypatch):
+    import pytest
+
+    from app.engine import ModelUnavailable
+
+    class _BrokenEngine(_FakeEngine):
+        def prepare(self, spec, on_state):
+            if spec.id == "org/a":
+                raise RuntimeError("/srv/secret/models/a: optimum-cli exited 1")
+            return Path(spec.slug)
+
+        def load(self, spec, path):
+            raise RuntimeError("/srv/secret/models/b/openvino_model.xml: GPU out of memory")
+
+    manager, _ = _manager(monkeypatch, "org/b", _local("org/a"), _local("org/b"))
+    monkeypatch.setattr(manager, "_engine", _BrokenEngine())
+    manager._prepare_all(False)
+    with pytest.raises(ModelUnavailable) as raised:
+        with manager.use("org/b"):
+            pass
+    errors = [m["error"] for m in manager.snapshot()] + [str(raised.value)]
+    assert all(error and "secret" not in error and "原因記在服務日誌" in error for error in errors)

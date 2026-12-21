@@ -10,8 +10,17 @@ services:
     image: ${ASR_IMAGE:?請在 .env 設定 ASR_IMAGE}
     restart: unless-stopped
     stop_grace_period: 15s
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    logging:
+      driver: local
     env_file: .env
     environment:
+      ASR_AGENT_TOKEN: ${ASR_AGENT_TOKEN:?請在 .env 設定 ASR_AGENT_TOKEN（不用時填 off）}
+      ASR_MAX_RENDER_PIXELS: ${ASR_MAX_RENDER_PIXELS:?請在 .env 設定 ASR_MAX_RENDER_PIXELS}
+      ASR_RENDER_TIMEOUT_RATIO: ${ASR_RENDER_TIMEOUT_RATIO:?請在 .env 設定 ASR_RENDER_TIMEOUT_RATIO}
       ASR_HOST: 0.0.0.0
       ASR_MODELS_FILE: /app/models.json
       ASR_DATA_DIR: /data

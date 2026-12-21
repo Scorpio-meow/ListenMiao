@@ -5,6 +5,7 @@ import math
 import os
 from dataclasses import dataclass
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from .config import ConfigError
 
@@ -197,6 +198,9 @@ def _parse_remote(raw: object, where: str) -> RemoteBackend:
     url = _non_empty(raw, "url", where).rstrip("/")
     if not url.startswith(("http://", "https://")):
         raise ConfigError(f"{where}.url 必須以 http:// 或 https:// 開頭")
+    parts = urlsplit(url)
+    if parts.username is not None or parts.password is not None or parts.query or parts.fragment:
+        raise ConfigError(f"{where}.url 不能含帳號密碼、? 或 #；金鑰請用 api_key_env 指定的環境變數")
     api_key_env = _non_empty(raw, "api_key_env", where)
     if not os.environ.get(api_key_env, "").strip():
         raise ConfigError(f"{where}.api_key_env 指定的環境變數 {api_key_env} 沒有設定（請放在 .env）")

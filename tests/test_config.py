@@ -14,12 +14,15 @@ ENV = {
     "ASR_PORT": "7860",
     "ASR_ALLOWED_HOSTS": "127.0.0.1,localhost",
     "ASR_ACCESS_TOKEN": "off",
+    "ASR_AGENT_TOKEN": "off",
     "ASR_DATA_DIR": "data",
     "ASR_HARDWARE_PROFILE": "data/hardware-profile.json",
     "ASR_MAX_UPLOAD_MB": "2048",
     "ASR_MAX_AUDIO_SECONDS": "10800",
     "ASR_MAX_QUEUE": "20",
     "ASR_JOB_TTL_SECONDS": "86400",
+    "ASR_MAX_RENDER_PIXELS": "600000000",
+    "ASR_RENDER_TIMEOUT_RATIO": "10",
     "ASR_SUBTITLE_FONT": "Microsoft JhengHei",
     "ASR_SUBTITLE_FONTS_DIR": str(TESTS_DIR),
     "ASR_LOG_LEVEL": "INFO",
@@ -165,6 +168,9 @@ def test_remote_model_requires_api_key_variable(tmp_path, monkeypatch):
     model = load_catalog(path).models[1]
     assert model.remote.url == "http://asr-service:9001"
     assert model.remote.api_key == "secret"
+    remote["url"] = "http://user:secret@asr-service:9001"
+    with pytest.raises(ConfigError, match="帳號密碼"):
+        load_catalog(_write(tmp_path, data))
 
 
 def test_model_needs_exactly_one_backend(tmp_path):
@@ -253,6 +259,34 @@ def test_access_token_allows_listening_on_other_addresses(env):
 def test_access_token_applies_on_loopback_when_set(env):
     env.setenv("ASR_ACCESS_TOKEN", TOKEN)
     assert load_settings().access_token == TOKEN
+
+
+AGENT = "pA7wQ2zR9tY4uX8cV1bN6mK3"
+
+
+def test_agent_token_is_required_and_can_be_off(env):
+    assert load_settings().agent_token is None
+    env.delenv("ASR_AGENT_TOKEN")
+    with pytest.raises(ConfigError, match="ASR_AGENT_TOKEN"):
+        load_settings()
+
+
+def test_agent_token_needs_the_access_token(env):
+    env.setenv("ASR_AGENT_TOKEN", AGENT)
+    with pytest.raises(ConfigError, match="ASR_AGENT_TOKEN 也設成 off"):
+        load_settings()
+    env.setenv("ASR_ACCESS_TOKEN", TOKEN)
+    assert load_settings().agent_token == AGENT
+
+
+@pytest.mark.parametrize(
+    ("value", "message"), [(AGENT[:-1], "ASR_AGENT_TOKEN 至少要 24 個字元"), (TOKEN, "不能和 ASR_ACCESS_TOKEN 相同")]
+)
+def test_agent_token_must_be_long_and_different(env, value, message):
+    env.setenv("ASR_ACCESS_TOKEN", TOKEN)
+    env.setenv("ASR_AGENT_TOKEN", value)
+    with pytest.raises(ConfigError, match=message):
+        load_settings()
 
 
 @pytest.mark.parametrize(

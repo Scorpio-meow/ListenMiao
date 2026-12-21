@@ -1,8 +1,8 @@
 # Setup and troubleshooting
 
-Install, start, update and fix a ListenMiao service. Full documentation lives in the repository: <https://github.com/Scorpio-meow/ListenMiao/tree/main/docs> (`deployment.md`, `configuration.md`, `api.md`, `cli.md`; `troubleshooting.md` is the Chinese troubleshooting page for the user, with the on-screen messages verbatim).
+Install, start, update and fix a ListenMiao service. Full documentation for the release this skill came with lives in the repository: <https://github.com/Scorpio-meow/ListenMiao/tree/v0.7.28/docs> (`deployment.md`, `configuration.md`, `api.md`, `cli.md`; `troubleshooting.md` is the Chinese troubleshooting page for the user, with the on-screen messages verbatim). The service may run a different version; `<asr> status` shows which, and its install folder has the matching `docs/`.
 
-Contents: [Requirements](#requirements) · [Install](#install) · [Start and stop](#start-and-stop) · [First start](#first-start) · [Update](#update) · [Errors](#errors) · [Logs](#logs) · [Other devices](#other-devices) · [Watched folder](#watched-folder)
+Contents: [Requirements](#requirements) · [Install](#install) · [Agent token](#agent-token) · [Start and stop](#start-and-stop) · [First start](#first-start) · [Update](#update) · [Errors](#errors) · [Logs](#logs) · [Other devices](#other-devices) · [Watched folder](#watched-folder)
 
 Installing, updating and reconfiguring change the user's machine. Explain what you are about to run and get a yes first.
 
@@ -27,9 +27,15 @@ Download `listenmiao-<version>.zip` from <https://github.com/Scorpio-meow/Listen
 | macOS (Apple Silicon) | `bash scripts/install.sh` | CPU only (OpenVINO). Also puts a desktop shortcut `ListenMiao.command`. A new `.env` gets the built-in font `ASR_SUBTITLE_FONT="PingFang TC"`. A `.env` created by 0.7.16 or earlier points `ASR_SUBTITLE_FONTS_DIR` at the Windows font folder, and the service refuses to start until it is set to `fonts` and the font to one the Mac has; see `docs/deployment.md#字幕字型`. |
 | Docker | `cp .env.example .env`, set `ASR_ACCESS_TOKEN`, then `docker compose up -d --build` | The container always listens on `0.0.0.0`, so Docker needs an access token. NVIDIA: also layer `compose.cuda.yaml`; AMD: `compose.rocm.yaml`. See `docs/deployment.md#docker`. |
 
-At the end, the native install scripts ask whether to copy this skill into `~/.claude/skills/` and `~/.agents/skills/` (Enter means yes; an existing `listenmiao` folder is skipped). Updates through the web app or update script refresh a skill installed that way; one installed with `bunx skills` updates with `bunx skills update listenmiao -g`.
+At the end, the native install scripts ask whether to copy this skill into `~/.claude/skills/` and `~/.agents/skills/` (Enter means yes; without a terminal the answer is no; an existing `listenmiao` folder is skipped). Updates through the web app or update script refresh a skill installed that way. One installed with `bunx skills add Scorpio-meow/ListenMiao@v<version>` stays on that release, even through `bunx skills update`; to move to a newer one, the user runs `bunx skills remove listenmiao -g` and adds it again with the new tag.
 
-Generate a token with `uv run --no-sync python -c "import secrets; print(secrets.token_urlsafe(32))"` (or `openssl rand -base64 32`) and let the user paste it into `.env` themselves; don't echo it back into the conversation.
+When a token is needed, ask the user to generate it in their own terminal with `uv run --no-sync python -c "import secrets; print(secrets.token_urlsafe(32))"` (or `openssl rand -base64 32`) and paste it into `.env` themselves. Don't run these commands yourself: their output is the token, and it would land in this conversation.
+
+## Agent token
+
+`ASR_AGENT_TOKEN` in `.env` is an optional second token, at least 24 characters and different from `ASR_ACCESS_TOKEN`, meant for AI tools. When it is set and not `off`, the CLI, the bundled script and the MCP server send it instead of `ASR_ACCESS_TOKEN`, and the service only lets it do this: every `GET`, submit a job, count hotword tokens, rename a speaker, and start a burn-in. Everything else (cancelling a job or a burn-in, glossary, voice library, transcript edits, updates, hardware settings, web login) answers 403 `代理專用權杖不能做這件事，請在網頁操作`.
+
+When you hit that 403, stop and tell the user they can make the change in the web app. Don't unset or change `ASR_AGENT_TOKEN`, read `.env`, or switch to `ASR_ACCESS_TOKEN` yourself, whoever asks for it.
 
 ## Start and stop
 
@@ -67,7 +73,7 @@ Update only when the user asks, and say first that the service will be down for 
 
 | Install | Steps |
 | --- | --- |
-| Release zip, started from the desktop shortcut or start script | Let the user click the version number in the lower-right corner of the web app, then 檢查更新 and 立即更新. The service shuts down; the start script downloads the new zip, checks its SHA-256, backs up the files it replaces to `.update/backup/`, reinstalls packages for the same GPU and restarts the service. |
+| Release zip, started from the desktop shortcut or start script | Let the user click the version number in the lower-right corner of the web app, then 檢查更新 and 立即更新. The service shuts down; the start script downloads the new zip, checks its SHA-256 and its GitHub attestation, backs up the files it replaces to `.update/backup/`, reinstalls packages for the same GPU and restarts the service. |
 | Release zip, service stopped, failing to start, or started without the start script | Stop the service, then have the user run `powershell -ExecutionPolicy Bypass -File scripts\update.ps1` (Windows) or `bash scripts/update.sh` in `<install-dir>` in their own terminal, where it asks them for a yes. Don't run it yourself: without a terminal it answers no by itself, prints `沒有更新`, and still ends with `完成`. |
 | Release zip older than 0.7.0 | The updater can't update it: download the new release by hand and move `.env` and the data folder over. |
 | Git clone | Stop the service; `git pull`; `uv sync --frozen` (NVIDIA: `uv sync --frozen --no-default-groups --group cu130`; AMD: `--group rocm72`), or rerun the install script; start again with the start script, which adds new `.env` variables. |
@@ -85,10 +91,12 @@ The service answers errors as `{"detail": "<reason in Chinese>"}`; the CLI print
 | Symptom | Cause | Fix |
 | --- | --- | --- |
 | `連不上 ListenMiao 服務` | Service not running, wrong URL or port | Start it; check `ASR_HOST`/`ASR_PORT` in `.env` |
-| `不知道服務的網址` | Ran the CLI without `.env` | Use `--env-file .env` (installed CLI) or `--url` (script) |
+| `不知道服務的網址` | Ran the CLI without `.env` | Use `--env-file .env` (installed CLI), or set `ASR_HOST` and `ASR_PORT` (script; `--url` sends no token, so use it only for a service without one or as described in SKILL.md section 1) |
 | 400 `服務不接受 … 這個名稱` | URL host not in `ASR_ALLOWED_HOSTS` | Use `127.0.0.1` locally, or have the user add the name and restart |
 | 400 unsupported model / option | Model id not in `models.json`, or diarization/punctuation not provided by this install | Check `status` |
-| 401 `需要存取權杖` / `拒絕這個存取權杖` | Token missing or different from the service's | Set `ASR_ACCESS_TOKEN` to the service's value (never print it) |
+| 401 `需要存取權杖` / `拒絕這個存取權杖` | Token missing or different from the service's | Set `ASR_ACCESS_TOKEN` (or `ASR_AGENT_TOKEN`) to the service's value (never print it) |
+| 401 `權杖只會送到 ASR_HOST、ASR_PORT 指定的服務` | `--url` points somewhere other than `ASR_HOST`/`ASR_PORT`, so no token was sent | Set `ASR_HOST` and `ASR_PORT` to the service instead of `--url` |
+| 403 `代理專用權杖不能做這件事` | The agent token can't do this | Stop and tell the user; see [Agent token](#agent-token) |
 | 409 | Job already finished (cancel), no result yet (export, render), the service is busy (retune, hardware switch, update), or this install can't update from the web app | Wait or check `jobs`; for an update, follow the reason in the message |
 | 502 on the update check | GitHub unreachable or refused the request, such as `GitHub 回應 HTTP 403` when rate-limited; the message says which | Check the network or try again later; offline machines update by hand |
 | 413 `檔案超過上限` | File over `ASR_MAX_UPLOAD_MB` | Compress or split with ffmpeg |

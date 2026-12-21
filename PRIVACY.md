@@ -1,12 +1,12 @@
 # 隱私權政策
 
-最後更新：2026-11-08
+最後更新：2026-12-21
 
 ListenMiao is self-hosted, open-source software. The developer runs no servers and collects no data: audio, transcripts, the glossary and voiceprints stay in the data directory of the computer that runs the service. Data leaves that computer only when it downloads models from Hugging Face, when you let other devices connect, when you configure a remote Breeze ASR inference service, or when an AI tool you connect through the MCP server or the Agent Skill (such as Claude) receives transcripts. It contacts GitHub only when you check for or apply an update. OpenVINO, NNCF and Hugging Face telemetry is turned off.
 
 ListenMiao 是在你自己電腦上執行的開源軟體，與 MediaTek 無關。開發者不經營任何伺服器，也不收集、接收或看到你的錄音、逐字稿與使用情形；沒有帳號、沒有分析追蹤、沒有廣告。以下說明服務在你的電腦上存了什麼、什麼情況下會連到外面，以及怎麼刪除。
 
-**本頁**：[資料流向](#資料流向) · [存在這台電腦的資料](#存在這台電腦的資料) · [瀏覽器裡的資料](#瀏覽器裡的資料) · [會連到外面的情況](#會連到外面的情況) · [用量回報](#用量回報) · [刪除資料](#刪除資料) · [說話者的同意](#說話者的同意) · [政策變更與聯絡](#政策變更與聯絡)
+**本頁**：[資料流向](#資料流向) · [資料分級](#資料分級) · [存在這台電腦的資料](#存在這台電腦的資料) · [瀏覽器裡的資料](#瀏覽器裡的資料) · [會連到外面的情況](#會連到外面的情況) · [用量回報](#用量回報) · [刪除資料](#刪除資料) · [說話者的同意](#說話者的同意) · [政策變更與聯絡](#政策變更與聯絡)
 
 ## 資料流向
 
@@ -31,7 +31,16 @@ flowchart LR
     service -.->|只有使用 MCP server 或 Agent Skill 時| mcp
 ```
 
-圖的文字說明：瀏覽器、監看資料夾、ListenMiao 服務與資料目錄都在這台電腦上，錄音與結果不會離開這台電腦。對外連線只有下面「會連到外面的情況」列的幾種。
+圖的文字說明：瀏覽器、監看資料夾、ListenMiao 服務與資料目錄都在這台電腦上，用本機模型時錄音與結果不會離開這台電腦。設成 remote 的模型會把音訊送到遠端服務，使用 MCP server 或 Agent Skill 時逐字稿會進到 AI 工具的對話；所有對外連線列在下面「會連到外面的情況」。
+
+## 資料分級
+
+| 等級 | 資料 | 怎麼保護 |
+| --- | --- | --- |
+| 機密 | 存取權杖、代理專用權杖、遠端模型的 API 金鑰 | 只放在 `.env` 與環境變數；不寫進日誌；`.env` 只有擁有者能讀寫 |
+| 敏感個資 | 錄音、逐字稿、說話者名字與聲紋 | 只存在資料目錄，原生安裝只有執行服務的帳號讀得到；結果到期自動刪除；不寫進日誌 |
+| 內部 | 上傳的檔名、詞彙表、日誌、登入紀錄、效能紀錄 | 只存在資料目錄；檔名可能含個資，日誌依大小輪替 |
+| 公開 | 程式、模型檔、介面選項 | 不需特別保護 |
 
 ## 存在這台電腦的資料
 
@@ -45,10 +54,11 @@ flowchart LR
 | 詞彙表（`glossary.json`） | 熱詞與取代規則 | 直到你修改 |
 | 語者庫（`voices/`） | 你按「記住聲音」的人的名字與聲紋 | 直到你在「語者庫」刪除 |
 | 效能紀錄（`performance.json`） | 每次辨識的完成時間、模型、推論設定、音訊長度、辨識秒數、記憶體用量、是否用電池供電；不含檔名、逐字稿與工作編號 | 只留最近 200 筆，舊的自動移除 |
+| 登入紀錄（`sessions.json`） | 只在設了存取權杖時才有：每次網頁登入的 cookie 雜湊與到期時間，不含權杖、cookie 本身、來源位址或瀏覽器資訊 | 30 天後到期；登出時立刻移除 |
 | 日誌（`logs/`） | 見下方 | 依 `ASR_LOG_FILE_MB`、`ASR_LOG_FILE_COUNT` 輪替，舊檔自動覆蓋；Windows 用系統匣啟動時另有 `console.log`，不受大小限制，每次啟動時清空 |
 | 模型與設定 | 轉換後的模型、編譯快取、硬體設定檔 | 不含你的資料 |
 
-- 日誌會記：上傳的檔名、工作編號、處理時間、錯誤訊息、被拒絕的請求（路徑與主機名稱）、登入的來源位址，以及瀏覽器回報的 JavaScript 錯誤訊息與瀏覽器版本（User-Agent）。不記逐字稿、熱詞內容、說話者名字與權杖（包括送來的錯誤權杖）。見[日誌](docs/deployment.md#日誌)。
+- 日誌會記：上傳的檔名、工作編號、處理時間、錯誤訊息與它的完整原因（子行程的錯誤輸出、遠端服務的回應前 300 字）、被拒絕的請求（路徑、主機名稱與來源位址）、登入與登出的來源位址、代理專用權杖送出的寫入、檢查更新失敗的原因，以及瀏覽器回報的 JavaScript 錯誤訊息與瀏覽器版本（User-Agent）。不記逐字稿、熱詞內容、說話者名字與權杖（包括送來的錯誤權杖）。見[日誌](docs/deployment.md#日誌)。
 - 監看資料夾：服務讀取 `ASR_WATCH_DIR` 裡的錄音，在同一個資料夾寫出結果檔與 `.error.txt`，不會刪除或修改原檔。
 - 命令列工具寫出的結果檔放在你指定的位置；網頁匯出的檔案由瀏覽器下載到你選的位置。這些檔案不會自動刪除。
 - 更新時下載的新版與更新前的備份放在專案資料夾的 `.update/`，下次更新時覆蓋；不含你的資料。
@@ -58,15 +68,15 @@ flowchart LR
 
 - `localStorage` 只記介面選項：上次選的模型、檢視方式、說話者與標點選項、是否使用熱詞，以及上次開啟的工作編號。不含錄音、逐字稿或熱詞內容。
 - 在網頁錄的音，按「辨識」之前只存在這個分頁的記憶體裡；選的檔案也一樣，都不會寫進瀏覽器的儲存空間。
-- 服務設了存取權杖時，登入後會留一個 cookie（`breeze_asr_session`），`HttpOnly`、`SameSite=Strict`，以 HTTPS 開啟時加上 `Secure`，有效 400 天。它的值是由權杖導出的雜湊，不是權杖本身。
+- 服務設了存取權杖時，登入後會留一個 cookie（以 HTTP 開啟時叫 `breeze_asr_session`，以 HTTPS 開啟時叫 `__Host-breeze_asr_session` 並加上 `Secure`），`HttpOnly`、`SameSite=Strict`，有效 30 天。它的值是每次登入時隨機產生的，不是權杖本身；按版本號裡的「登出」會讓它在服務端失效。
 
 ## 會連到外面的情況
 
-1. **下載模型**：第一次啟動或 `models.json` 換了模型時，從 [Hugging Face](https://huggingface.co/privacy) 下載辨識、分辨說話者與標點的模型。Hugging Face 會看到你的 IP 位址與下載的檔案；錄音與逐字稿不會上傳。
+1. **下載模型**：需要的模型檔還不在下載快取裡時，從 [Hugging Face](https://huggingface.co/privacy) 下載辨識、分辨說話者與標點的模型，通常是第一次啟動或 `models.json` 換了模型時。計算熱詞的 token 數與[自動調校](docs/how-it-works.md#自動調校)也會用到這些檔案，快取被刪掉時會重新下載。`models.json` 把每個模型固定在某個版本，已經下載過的檔案直接從快取讀取，不會再連線確認。Hugging Face 會看到你的 IP 位址與下載的檔案；錄音與逐字稿不會上傳。
 2. **讓其他裝置連線**：你開放手機、平板或其他電腦連線時，錄音與逐字稿在那台裝置與服務之間傳送。用 http 連線時都是明文，離開這台電腦的連線請用 HTTPS（見 [SECURITY.md](SECURITY.md)）。
-3. **轉呼叫遠端服務**：`models.json` 裡設成 `remote` 的模型，會把音訊（WAV）送到你指定的 Breeze ASR 服務，由那個服務的政策規範。
+3. **轉呼叫遠端服務**：`models.json` 裡設成 [`remote`](docs/configuration.md#remote) 的模型，服務每次啟動時會連到你指定的 Breeze ASR 服務做健康檢查；辨識時把音訊（WAV）與 `fields` 設定的欄位送過去，再取回逐字稿。每個請求都帶 `api_key_env` 指定的 API 金鑰。網址是 `http://` 時，音訊、逐字稿與金鑰都以明文傳送，遠端服務不在這台電腦上時請用 `https://`。這些資料由那個服務的政策規範。
 4. **MCP server 與 Agent Skill**：AI 助理透過 MCP server 或 Agent Skill 取得的逐字稿、檔名、說話者名字與工作清單，會進到你的 AI 工具（例如 Claude）的對話，可能因此送到該 AI 服務，由該服務的政策規範。MCP server 本身只連 `.env` 指定的 ListenMiao 服務；Skill 附的腳本只連你用 `--url` 或 `ASR_HOST`、`ASR_PORT` 指定的 ListenMiao 服務。
-5. **安裝與更新**：安裝腳本從 astral.sh 下載 uv，再從 PyPI 與 PyTorch 的套件庫下載套件；Docker 版從 GitHub Container Registry 下載映像檔，自己建置時還會下載基底映像檔與系統套件。用 `bunx skills add` 安裝 Agent Skill 時，會從 npm 下載 `skills` 指令，再從 GitHub 下載 Skill。按網頁上的「檢查更新」、「立即更新」或執行更新腳本時，才會連到 GitHub 查詢最新版本、下載新版與更新程式，GitHub 會看到你的 IP 位址；平常不會連線，也不會送出任何使用資料。
+5. **安裝與更新**：安裝腳本從 astral.sh 下載 uv，再從 PyPI 與 PyTorch 的套件庫下載套件；Docker 版從 GitHub Container Registry 下載映像檔，自己建置時還會下載基底映像檔與系統套件。用 `bunx skills add` 安裝 Agent Skill 時，會從 npm 下載 `skills` 指令，再從 GitHub 下載 Skill。按網頁上的「檢查更新」、「立即更新」或執行更新腳本時，才會連到 GitHub 查詢最新版本、下載新版與更新程式，GitHub 會看到你的 IP 位址；平常不會連線，也不會送出任何使用資料。更新時還會向 api.github.com 查詢下載檔案的來源證明（只送出檔案的 SHA-256），從 GitHub 指定的位置下載證明，並向 Sigstore 的 tuf-repo-cdn.sigstore.dev 更新驗證用的信任資料；信任資料快取在使用者資料夾（Windows 是 `%LOCALAPPDATA%\sigstore\sigstore-python`）。
 
 除此之外，服務不會連到任何地方，也不會把資料送給開發者。
 

@@ -55,6 +55,7 @@ def test_mac_install_creates_the_env_and_a_desktop_shortcut_that_starts_the_serv
         f'echo "uv $*" >> "{calls}"\n'
         'case "$*" in\n'
         "  *service_url*) echo http://127.0.0.1:7999 ;;\n"
+        "  *ASR_DATA_DIR*) echo data ;;\n"
         "  *app.envfile*) touch .env ;;\n"
         '  *"-m app --updatable"*) sleep 2 ;;\n'
         "esac"
@@ -74,6 +75,19 @@ def test_mac_install_creates_the_env_and_a_desktop_shortcut_that_starts_the_serv
     log = calls.read_text(encoding="utf-8")
     assert "python -m app --updatable" in log
     assert "open http://127.0.0.1:7999" in log
+
+
+def acl_protected(path: Path) -> bool:
+    checked = subprocess.run(
+        ["powershell", "-NoProfile", "-Command", f"(Get-Acl -LiteralPath '{path}').AreAccessRulesProtected"],
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        encoding="oem",
+        errors="replace",
+        timeout=60,
+        check=True,
+    )
+    return checked.stdout.strip() == "True"
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="需要 Windows PowerShell")
@@ -120,6 +134,8 @@ def test_start_ps1_asks_uv_for_the_data_folder_instead_of_parsing_env_itself(tmp
     )
     assert started.returncode == 3, started.stdout + started.stderr
     assert str(data / "logs") in started.stdout.replace("\n", "")
+    assert acl_protected(project / ".env")
+    assert acl_protected(data)
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="需要 Windows PowerShell")
@@ -308,6 +324,110 @@ def test_start_ps1_swaps_the_window_shortcut_install_ps1_made_for_this_folder_to
     assert result["installLink"] == result["startLink"]
 
 
+OWNER_ONLY = r"""param([string]$Install, [string]$Start, [string]$Work)
+$ErrorActionPreference = "Stop"
+
+function Get-Protect([string]$path) {
+    $errors = $null
+    $ast = [System.Management.Automation.Language.Parser]::ParseFile($path, [ref]$null, [ref]$errors)
+    if ($errors) { throw "cannot parse $path" }
+    $node = $ast.Find({
+        param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq "Protect-Private"
+    }, $true)
+    if (-not $node) { throw "no Protect-Private in $path" }
+    $node.Extent.Text
+}
+
+function Read-Rules([string]$path) {
+    $acl = Get-Acl -LiteralPath $path
+    [ordered]@{
+        protected = $acl.AreAccessRulesProtected
+        rules = @($acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier]) | ForEach-Object {
+            "$($_.IdentityReference.Value) $($_.AccessControlType) $($_.FileSystemRights) $($_.InheritanceFlags) $($_.IsInherited)"
+        } | Sort-Object)
+    }
+}
+
+$code = Get-Protect $Start
+. ([scriptblock]::Create($code))
+Set-Location -LiteralPath $Work
+$null = New-Item -ItemType File ".env"
+$null = New-Item -ItemType Directory "data\results"
+$null = New-Item -ItemType File "data\results\a.txt"
+icacls .env /grant "*S-1-5-32-545:R" /Q | Out-Null
+$elsewhere = (Join-Path $Work "my data").Replace("\", "/")
+$null = New-Item -ItemType Directory $elsewhere
+$calls = [ordered]@{
+    envFirst = Protect-Private ".env" ""
+    envAgain = Protect-Private ".env" ""
+    dataFirst = Protect-Private "data" "(OI)(CI)"
+    dataAgain = Protect-Private "data" "(OI)(CI)"
+    elsewhereFirst = Protect-Private $elsewhere "(OI)(CI)"
+    elsewhereAgain = Protect-Private $elsewhere "(OI)(CI)"
+}
+[ordered]@{
+    same = $code -eq (Get-Protect $Install)
+    calls = $calls
+    owners = @([Security.Principal.WindowsIdentity]::GetCurrent().User.Value, "S-1-5-18", "S-1-5-32-544")
+    env = Read-Rules ".env"
+    data = Read-Rules "data"
+    child = Read-Rules "data\results\a.txt"
+    elsewhere = Read-Rules $elsewhere
+} | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $Work "result.json") -Encoding UTF8
+"""
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="需要 Windows PowerShell")
+def test_protect_private_leaves_the_env_and_the_data_folder_to_this_account_system_and_administrators(tmp_path):
+    harness = tmp_path / "owner-only.ps1"
+    harness.write_text(OWNER_ONLY, encoding="ascii")
+    work = tmp_path / "聽喵 [v2]"
+    work.mkdir()
+    protected = subprocess.run(
+        [
+            "powershell",
+            "-NoProfile",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-File",
+            str(harness),
+            "-Install",
+            str(ROOT / "scripts" / "install.ps1"),
+            "-Start",
+            str(ROOT / "scripts" / "start.ps1"),
+            "-Work",
+            str(work),
+        ],
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        encoding="oem",
+        errors="replace",
+        timeout=60,
+        check=False,
+    )
+    assert protected.returncode == 0, protected.stdout + protected.stderr
+    result = json.loads((work / "result.json").read_text(encoding="utf-8-sig"))
+    owners = sorted(set(result["owners"]))
+    assert result["same"]
+    assert result["calls"] == {
+        "envFirst": True,
+        "envAgain": False,
+        "dataFirst": True,
+        "dataAgain": False,
+        "elsewhereFirst": True,
+        "elsewhereAgain": False,
+    }
+    assert result["env"]["protected"]
+    assert sorted(result["env"]["rules"]) == [f"{sid} Allow FullControl None False" for sid in owners]
+    for folder in ("data", "elsewhere"):
+        assert result[folder]["protected"]
+        assert sorted(result[folder]["rules"]) == [
+            f"{sid} Allow FullControl ContainerInherit, ObjectInherit False" for sid in owners
+        ]
+    assert not result["child"]["protected"]
+    assert sorted(result["child"]["rules"]) == [f"{sid} Allow FullControl None True" for sid in owners]
+
+
 UPDATING_UV = """import json
 import sys
 from pathlib import Path
@@ -319,7 +439,7 @@ request = Path(".update/request.json")
 if command.startswith("sync"):
     pass
 elif "ASR_DATA_DIR" in command:
-    print(json.dumps(DATA_FOLDER))
+    print(json.dumps(DATA_FOLDER) if "json" in command else DATA_FOLDER)
 elif "ASR_TRAY" in command:
     print("off")
 elif "service_url" in command:
@@ -406,3 +526,27 @@ def test_start_sh_finishes_a_pending_install_and_leaves_packages_alone_when_noth
     assert started.returncode == 3, started.stdout + started.stderr
     assert update_steps(calls) == [FINISH_ROLLBACK] * undone + INSTALL_THEN_RUN_THEN_NOTHING_NEW
     assert not list((project / ".update").iterdir())
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="需要 /bin/bash")
+def test_start_sh_leaves_the_env_and_the_data_folder_to_their_owner(tmp_path):
+    project = tmp_path / "project"
+    (project / "scripts").mkdir(parents=True)
+    shutil.copy(ROOT / "scripts" / "start.sh", project / "scripts" / "start.sh")
+    env = project / ".env"
+    env.write_text("", encoding="utf-8")
+    env.chmod(0o644)
+    data = tmp_path / "聽喵 data"
+    tools = tmp_path / "tools"
+    write_stub(tools / "uname", "echo Linux")
+    write_stub(tools / "uv", f'case "$*" in\n  *ASR_DATA_DIR*) echo "{data}" ;;\n  *--updatable*) exit 3 ;;\nesac')
+
+    first = run_bash(project / "scripts" / "start.sh", tmp_path / "home", f"{tools}:/usr/bin:/bin")
+    assert first.returncode == 3, first.stdout + first.stderr
+    assert env.stat().st_mode & 0o777 == 0o600
+    assert data.stat().st_mode & 0o777 == 0o700
+    assert first.stdout.count("只有你的帳號能讀寫") == 1
+
+    again = run_bash(project / "scripts" / "start.sh", tmp_path / "home", f"{tools}:/usr/bin:/bin")
+    assert again.returncode == 3, again.stdout + again.stderr
+    assert "只有你的帳號能讀寫" not in again.stdout

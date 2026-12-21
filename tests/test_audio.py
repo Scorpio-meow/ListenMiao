@@ -5,7 +5,15 @@ import imageio_ffmpeg
 import numpy as np
 import pytest
 
-from app.audio import SAMPLE_RATE, AudioDecodeError, decode_to_file, probe_media, video_size, waveform
+from app.audio import (
+    PROBE_TIMEOUT_SECONDS,
+    SAMPLE_RATE,
+    AudioDecodeError,
+    decode_to_file,
+    probe_media,
+    video_size,
+    waveform,
+)
 
 PORTRAIT = """Input #0, mov,mp4,m4a,3gp,3g2,mj2, from 'phone.mp4':
   Duration: 00:00:58.00, start: 0.000000, bitrate: 1499 kb/s
@@ -103,3 +111,36 @@ def test_audio_longer_than_the_limit_is_refused_and_leaves_no_file(tmp_path):
     seconds, _problems = decode_to_file(source, 3, target)
     assert seconds == 3.0
     assert target.stat().st_size == 4 * 3 * SAMPLE_RATE
+
+
+def test_decode_error_names_the_file_without_its_folder(tmp_path, monkeypatch):
+    source = tmp_path / "secret-folder" / "meeting.m4a"
+
+    def fail(cmd, **kwargs):
+        return subprocess.CompletedProcess(
+            cmd, 1, b"", f"{source}: Invalid data found when processing input\n".encode()
+        )
+
+    monkeypatch.setattr(subprocess, "run", fail)
+    with pytest.raises(AudioDecodeError) as raised:
+        decode_to_file(source, 60, tmp_path / "decoded.f32")
+    assert "meeting.m4a: Invalid data" in str(raised.value)
+    assert "secret-folder" not in str(raised.value)
+
+
+def test_decoding_that_never_ends_is_stopped(tmp_path, monkeypatch):
+    target = tmp_path / "decoded.f32"
+    seen = {}
+
+    def hang(cmd, **kwargs):
+        seen.update(kwargs)
+        target.write_bytes(b"partial")
+        raise subprocess.TimeoutExpired(cmd, kwargs["timeout"])
+
+    monkeypatch.setattr(subprocess, "run", hang)
+    with pytest.raises(AudioDecodeError, match=f"解碼超過 {PROBE_TIMEOUT_SECONDS + 60} 秒"):
+        decode_to_file(tmp_path / "a.wav", 60, target)
+    assert seen["timeout"] == PROBE_TIMEOUT_SECONDS + 60
+    assert not target.exists()
+    with pytest.raises(AudioDecodeError, match="讀取檔案資訊超過"):
+        probe_media(tmp_path / "a.wav")

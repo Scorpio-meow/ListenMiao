@@ -11,7 +11,7 @@ from pathlib import Path
 
 import imageio_ffmpeg
 
-from .audio import DEMUXERS
+from .audio import DEMUXERS, PROBE_TIMEOUT_SECONDS
 from .logsetup import log_stderr, remove_tree
 
 log = logging.getLogger(__name__)
@@ -23,7 +23,6 @@ _OUTPUT_NAME = "output.mp4"
 _VIDEO_PRESET = "veryfast"
 _VIDEO_CRF = "20"
 _AUDIO_BITRATE = "192k"
-_STDERR_TAIL_LINES = 3
 
 
 class RenderQueueFull(RuntimeError):
@@ -65,13 +64,15 @@ def _filter_path(path: Path) -> str:
 
 
 class RenderQueue:
-    def __init__(self, work_dir: Path, fonts_dir: Path, max_queue: int, ttl_seconds: int) -> None:
+    def __init__(self, work_dir: Path, fonts_dir: Path, max_queue: int, ttl_seconds: int, timeout_ratio: float) -> None:
         self._work_dir = work_dir
         self._fonts_dir = fonts_dir
         self._max_queue = max_queue
         self._ttl_seconds = ttl_seconds
+        self._timeout_ratio = timeout_ratio
         self._renders: dict[str, Render] = {}
         self._pending: deque[str] = deque()
+        self._reserved = 0
         self._stopping = False
         self._cond = threading.Condition()
         self._finished: Counter[str] = Counter()
@@ -96,8 +97,19 @@ class RenderQueue:
             if process.poll() is None:
                 process.kill()
 
+    def reserve(self) -> None:
+        with self._cond:
+            self._purge_expired()
+            if len(self._pending) + self._reserved >= self._max_queue:
+                raise RenderQueueFull(f"排隊中與上傳中的燒錄工作已達上限 {self._max_queue} 筆，請稍後再試")
+            self._reserved += 1
+
+    def release(self) -> None:
+        with self._cond:
+            self._reserved -= 1
+
     def new_directory(self) -> tuple[str, Path]:
-        render_id = secrets.token_urlsafe(12)
+        render_id = secrets.token_urlsafe(16)
         directory = self._work_dir / render_id
         directory.mkdir(parents=True)
         return render_id, directory
@@ -177,6 +189,11 @@ class RenderQueue:
         render.finished_at = time.time()
         render.process = None
         self._finished[status] += 1
+        kept = sorted((r for r in self._renders.values() if r.status == "succeeded"), key=lambda r: r.finished_at or 0)
+        for oldest in kept[: max(len(kept) - self._max_queue, 0)]:
+            del self._renders[oldest.id]
+            remove_tree(oldest.directory, log)
+            log.info("燒好的影片超過 %d 支，刪除最舊的燒錄字幕 %s", self._max_queue, oldest.id)
 
     def _purge_expired(self) -> None:
         cutoff = time.time() - self._ttl_seconds
@@ -245,6 +262,16 @@ class RenderQueue:
             render.status = "cancelling" if cancelled else "running"
         if cancelled:
             process.kill()
+        limit = PROBE_TIMEOUT_SECONDS + render.seconds * self._timeout_ratio
+        timed_out = threading.Event()
+
+        def stop_overdue() -> None:
+            timed_out.set()
+            process.kill()
+
+        timer = threading.Timer(limit, stop_overdue)
+        timer.daemon = True
+        timer.start()
         errors: list[str] = []
         reader = threading.Thread(
             target=lambda: errors.append(process.stderr.read()), name="render-stderr", daemon=True
@@ -256,6 +283,7 @@ class RenderQueue:
                 with self._cond:
                     render.progress = min(int(value) / 1_000_000 / render.seconds, 1.0)
         code = process.wait()
+        timer.cancel()
         reader.join()
         stderr = "".join(errors)
         (render.directory / SOURCE_NAME).unlink(missing_ok=True)
@@ -264,9 +292,17 @@ class RenderQueue:
                 self._finish(render, "cancelled", None)
                 render.output.unlink(missing_ok=True)
                 log.info("燒錄字幕 %s 已取消", render.id)
+            elif timed_out.is_set():
+                self._finish(
+                    render,
+                    "failed",
+                    f"燒錄超過 {limit:.0f} 秒還沒完成，已中止（上限是影片長度的 {self._timeout_ratio:g} 倍，"
+                    "見 ASR_RENDER_TIMEOUT_RATIO）",
+                )
+                render.output.unlink(missing_ok=True)
+                log.error("燒錄字幕 %s 超過 %.0f 秒還沒完成，已中止", render.id, limit)
             elif code != 0:
-                detail = "；".join(stderr.strip().splitlines()[-_STDERR_TAIL_LINES:]) or f"結束碼 {code}"
-                self._finish(render, "failed", f"燒錄字幕失敗：{detail}")
+                self._finish(render, "failed", f"燒錄字幕失敗（結束碼 {code}），原因記在服務日誌")
                 log.error("燒錄字幕 %s 失敗（結束代碼 %d），完整錯誤輸出：\n%s", render.id, code, stderr.strip())
             else:
                 render.progress = 1.0
@@ -286,7 +322,7 @@ class RenderQueue:
                 render.status = "running"
             try:
                 self._render(render)
-            except Exception as exc:
+            except Exception:
                 log.exception("燒錄字幕 %s 無法執行", render.id)
                 with self._cond:
-                    self._finish(render, "failed", f"燒錄字幕無法執行：{exc}")
+                    self._finish(render, "failed", "燒錄字幕無法執行，原因記在服務日誌")

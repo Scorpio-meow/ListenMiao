@@ -17,6 +17,24 @@ fi
 
 uv run --no-sync python -m app.envfile .env.example .env || echo "無法檢查 .env 是否缺少設定，照原本的 .env 繼續啟動" >&2
 
+if ! data="$(uv run --no-sync --env-file .env python -c "import os; print(os.environ['ASR_DATA_DIR'])")"; then
+  echo "無法從 .env 讀出 ASR_DATA_DIR" >&2
+  exit 1
+fi
+mkdir -p "$data"
+owner_only() {
+  case "$(ls -ldL "$2")" in
+    ????--[-S]--[-T]*) return 1 ;;
+  esac
+  chmod "$1" "$2"
+}
+changed=""
+owner_only 600 .env && changed=".env"
+owner_only 700 "$data" && changed="${changed:+${changed} 與 }${data}"
+if [ -n "$changed" ]; then
+  echo "已把 ${changed} 改成只有你的帳號能讀寫"
+fi
+
 if [ "$(uname -s)" = Darwin ]; then
   if ! url="$(uv run --no-sync --env-file .env python -c "from app.cli import load; print(load().service_url(None))")"; then
     echo "無法從 .env 的 ASR_HOST、ASR_PORT 組出服務網址" >&2

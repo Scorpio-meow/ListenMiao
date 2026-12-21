@@ -4,6 +4,7 @@ import faulthandler
 import logging
 import os
 import platform
+import re
 import shutil
 import sys
 import threading
@@ -18,10 +19,16 @@ from typing import TextIO
 from huggingface_hub.utils import logging as hub_logging
 
 _PROJECT_FILE = Path(__file__).resolve().parent.parent / "pyproject.toml"
+_CONTROL_CHARACTERS = re.compile(r"[\x00-\x1f\x7f-\x9f]")
+MAX_LOGGED_TEXT_LENGTH = 1000
 _STDERR_LOG_LINES = 20
 _STD_ERROR_HANDLE = -12
 
 log = logging.getLogger(__name__)
+
+
+def one_line(text: str | None) -> str:
+    return " ".join(_CONTROL_CHARACTERS.sub(" ", text or "").split())[:MAX_LOGGED_TEXT_LENGTH]
 
 
 def _now(timestamp: float, timespec: str) -> str:

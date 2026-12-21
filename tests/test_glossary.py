@@ -70,3 +70,15 @@ def test_a_file_that_cannot_be_read_is_reported_without_its_folder(tmp_path):
         GlossaryStore(path).get()
     assert "glossary.json" in str(raised.value)
     assert str(tmp_path) not in str(raised.value)
+
+
+def test_replacements_do_not_feed_into_each_other():
+    glossary = parse(
+        {"hotwords": "", "replacements": [{"find": "的", "replace": "的的"}, {"find": "的的", "replace": "的的的"}]}
+    )
+    assert glossary.apply("的a的") == "的的a的的"
+
+
+def test_invisible_characters_are_dropped_from_terms():
+    glossary = parse({"hotwords": "", "replacements": [{"find": "王\u200b小明", "replace": "王曉明\u202e"}]})
+    assert glossary.to_dict()["replacements"] == [{"find": "王小明", "replace": "王曉明"}]

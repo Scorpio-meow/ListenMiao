@@ -6,10 +6,10 @@ import json
 import re
 import unicodedata
 import zipfile
-from dataclasses import asdict, dataclass
+from dataclasses import dataclass
 from xml.sax.saxutils import escape
 
-from .transcript import Segment, Transcript
+from .transcript import Segment, Speaker, Transcript
 
 FORMATS = {
     "txt": "text/plain; charset=utf-8",
@@ -31,6 +31,7 @@ _ASS_MARGIN_BOTTOM = 60
 _ASS_WIDE_WIDTHS = frozenset("WFA")
 _ASS_COLUMNS_PER_EM = 2
 _ASS_LINE_BREAK = "\\N"
+_MD_SPECIAL = re.compile(r"[\\\[\]<>]")
 _NO_LINE_START = frozenset(",.;:!?)]}%、。，．；：！？）］｝」』】〕〉》…～")
 _NO_LINE_END = frozenset("([{（［｛「『【〔〈《")
 _PARAGRAPH_SECONDS = 120
@@ -199,14 +200,19 @@ def _ass(transcript: Transcript, context: ExportContext) -> str:
     return "\n".join(head + events) + "\n"
 
 
+def _md_text(text: str) -> str:
+    return _MD_SPECIAL.sub(r"\\\g<0>", text)
+
+
 def _md(transcript: Transcript, context: ExportContext) -> str:
-    lines = [f"# {context.title}", "", f"- 長度：{_clock(transcript.audio_seconds)}"]
+    lines = [f"# {_md_text(context.title)}", "", f"- 長度：{_clock(transcript.audio_seconds)}"]
     if transcript.speakers:
-        listed = "、".join(f"{s.name}（{_clock(s.seconds)}）" for s in transcript.speakers)
+        listed = "、".join(f"{_md_text(s.name)}（{_clock(s.seconds)}）" for s in transcript.speakers)
         lines.append(f"- 說話者：{listed}")
     lines.append("")
     for start, who, text in paragraphs(transcript):
-        lines.append(f"[{_clock(start)}] **{who}**：{text}" if who else f"[{_clock(start)}] {text}")
+        body = _md_text(text)
+        lines.append(f"[{_clock(start)}] **{_md_text(who)}**：{body}" if who else f"[{_clock(start)}] {body}")
         lines.append("")
     return "\n".join(lines)
 
@@ -263,6 +269,17 @@ def _docx(transcript: Transcript, context: ExportContext) -> bytes:
     return buffer.getvalue()
 
 
+def _json_speaker(speaker: Speaker) -> dict:
+    matched = speaker.voice_id is not None and speaker.similarity is not None
+    return {
+        "id": speaker.id,
+        "name": speaker.name,
+        "seconds": speaker.seconds,
+        "voice_match": matched,
+        "similarity": speaker.similarity if matched else None,
+    }
+
+
 def render(transcript: Transcript, fmt: str, context: ExportContext) -> str | bytes:
     segments = transcript.segments
     name = transcript.speaker_name
@@ -304,8 +321,6 @@ def render(transcript: Transcript, fmt: str, context: ExportContext) -> str | by
             "processing_seconds": transcript.processing_seconds,
         }
         if transcript.speakers is not None:
-            payload["speakers"] = [
-                {k: v for k, v in asdict(s).items() if k in ("id", "name", "seconds")} for s in transcript.speakers
-            ]
+            payload["speakers"] = [_json_speaker(s) for s in transcript.speakers]
         return json.dumps(payload, ensure_ascii=False, indent=2) + "\n"
     raise ValueError(f"不支援的格式：{fmt}")

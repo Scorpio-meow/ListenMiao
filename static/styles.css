@@ -1291,6 +1291,10 @@ body.is-dragover::after {
   background: var(--backdrop);
 }
 
+body.locked > :not(#login-dialog):not(#announcer) {
+  visibility: hidden;
+}
+
 .dialog-head {
   display: flex;
   align-items: center;

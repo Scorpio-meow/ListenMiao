@@ -173,8 +173,7 @@ def _build(
         log.error(
             "把 %s %s 失敗（結束代碼 %d），完整錯誤輸出：\n%s", spec.id, action, proc.returncode, proc.stderr.strip()
         )
-        tail = "\n".join(proc.stderr.strip().splitlines()[-5:])
-        raise PreparationError(f"把 {spec.id} {action} 失敗：{tail}")
+        raise PreparationError(f"把 {spec.id} {action} 失敗，原因記在服務日誌")
     log_stderr(log, f"把 {spec.id} {action}", proc.stderr)
     marker = {"model": spec.id, "revision": spec.local.revision, "weight_format": weight_format}
     (partial / _MARKER).write_text(json.dumps(marker, ensure_ascii=False), encoding="utf-8")
@@ -204,7 +203,8 @@ def _compress_in_process(base: Path, target: Path, weight_format: str) -> None:
 def inside(root: Path, raw: str) -> Path:
     path = os.path.realpath(raw)
     if not path.startswith(os.path.join(os.path.realpath(root), "")):
-        raise PreparationError(f"{raw} 不在 {root} 裡")
+        log.error("%s 不在 %s 裡", raw, root)
+        raise PreparationError(f"{Path(raw).name} 不在模型資料夾裡")
     return Path(path)
 
 

@@ -4,6 +4,7 @@ import argparse
 import contextlib
 import functools
 import hashlib
+import importlib.util
 import json
 import os
 import re
@@ -15,7 +16,7 @@ import tomllib
 import urllib.error
 import urllib.request
 import zipfile
-from pathlib import Path, PurePosixPath
+from pathlib import Path, PurePosixPath, PureWindowsPath
 
 ROOT = Path(__file__).resolve().parent.parent
 MANIFEST = "listenmiao-manifest.json"
@@ -34,6 +35,15 @@ _ANY_ADDRESS = {"0.0.0.0": "127.0.0.1", "::": "::1"}
 _MAC_TORCH_INDEX = "cpu"
 _SKILL_FOLDERS = (".claude/skills", ".agents/skills")
 _ALWAYS_NEW = ("pyproject.toml", "uv.lock")
+_BYTECODE_FOLDER = "__pycache__"
+_BYTECODE_SUFFIX = ".pyc"
+_WITHOUT_BYTECODE = shutil.ignore_patterns(_BYTECODE_FOLDER, f"*{_BYTECODE_SUFFIX}")
+_UPDATER = "update.py"
+_ISSUER = "https://token.actions.githubusercontent.com"
+_WORKFLOW = ".github/workflows/release.yml"
+_STATEMENT = "application/vnd.in-toto+json"
+_BUNDLE_LIMIT = 16 * 1024 * 1024
+_SIGSTORE = re.compile(r"sigstore(?![\w.-])")
 
 
 class UpdateError(RuntimeError):
@@ -131,6 +141,112 @@ def _download(url: str, target: Path) -> None:
         partial.unlink(missing_ok=True)
 
 
+def _unsnappy(data: bytes) -> bytes:
+    try:
+        size, shift, at = 0, 0, 0
+        while data[at] & 0x80:
+            size |= (data[at] & 0x7F) << shift
+            shift, at = shift + 7, at + 1
+        size |= data[at] << shift
+        at += 1
+        if size > _BUNDLE_LIMIT:
+            raise ValueError(size)
+        out = bytearray()
+        while at < len(data):
+            tag, kind = data[at], data[at] & 3
+            at += 1
+            if kind == 0:
+                length = tag >> 2
+                if length >= 60:
+                    width = length - 59
+                    length = int.from_bytes(data[at : at + width], "little")
+                    at += width
+                out += data[at : at + length + 1]
+                at += length + 1
+                continue
+            if kind == 1:
+                length, offset = 4 + ((tag >> 2) & 7), (tag >> 5) << 8 | data[at]
+                at += 1
+            else:
+                width = 2 if kind == 2 else 4
+                length, offset = (tag >> 2) + 1, int.from_bytes(data[at : at + width], "little")
+                at += width
+            if not 0 < offset <= len(out) or len(out) + length > size:
+                raise ValueError(offset)
+            for _ in range(length):
+                out.append(out[-offset])
+        if len(out) != size:
+            raise ValueError(len(out))
+    except (IndexError, ValueError) as exc:
+        raise UpdateError("GitHub 給的來源證明格式不對") from exc
+    return bytes(out)
+
+
+def _bundles(repo: str, sha256: str) -> list[bytes]:
+    try:
+        found = _api(f"/repos/{repo}/attestations/sha256:{sha256}").get("attestations", [])
+    except _NotFound:
+        return []
+    bundles = []
+    for item in found:
+        if item.get("bundle"):
+            bundles.append(json.dumps(item["bundle"]).encode())
+        elif item.get("bundle_url"):
+            try:
+                with _open(item["bundle_url"], "application/octet-stream") as response:
+                    stored = response.read(_BUNDLE_LIMIT)
+            except OSError as exc:
+                raise UpdateError(f"下載來源證明失敗：{exc}") from exc
+            bundles.append(_unsnappy(stored))
+    return bundles
+
+
+def _provenance(repo: str, sha256: str, identity: str) -> None:
+    from sigstore.errors import Error
+    from sigstore.models import Bundle
+    from sigstore.verify import Verifier
+    from sigstore.verify.policy import Identity
+
+    bundles = _bundles(repo, sha256)
+    if not bundles:
+        raise UpdateError("GitHub 上找不到它的來源證明")
+    try:
+        verifier = Verifier.production()
+    except (Error, OSError) as exc:
+        raise UpdateError(f"無法更新 Sigstore 的信任資料（{exc}）") from exc
+    policy = Identity(identity=identity, issuer=_ISSUER)
+    reasons = []
+    for raw in bundles:
+        try:
+            kind, payload = verifier.verify_dsse(Bundle.from_json(raw), policy)
+            subjects = json.loads(payload)["subject"] if kind == _STATEMENT else []
+            matched = any(subject["digest"].get("sha256") == sha256 for subject in subjects)
+        except Exception as exc:
+            reasons.append(str(exc).partition("\n")[0])
+            continue
+        if matched:
+            return
+        reasons.append("證明的對象不是這個檔案")
+    raise UpdateError(f"來源證明不是 {identity} 替這個檔案簽發的：{'；'.join(dict.fromkeys(reasons))}")
+
+
+def _attested(root: Path, path: Path, name: str, repo: str, tag: str) -> None:
+    installed = importlib.util.find_spec("sigstore") is not None
+    if not installed and not any(_SIGSTORE.match(item) for item in project(root)["project"]["dependencies"]):
+        print(
+            f"警告：目前裝的版本還沒有 sigstore，這次沒辦法驗證 {name} 的來源證明；更新完成後，之後的每次更新都會驗證",
+            file=sys.stderr,
+        )
+        return
+    try:
+        if not installed:
+            raise UpdateError("找不到 sigstore，請重跑安裝腳本")
+        _provenance(repo, digest(path), f"https://github.com/{repo}/{_WORKFLOW}@refs/tags/{tag}")
+    except (UpdateError, ImportError) as exc:
+        path.unlink()
+        raise UpdateError(f"沒辦法確認 {name} 是 {repo} 的發布流程建置的，沒有更動任何檔案：{exc}") from exc
+
+
 def _release(data: dict) -> dict:
     tag = data["tag_name"]
     return {
@@ -187,9 +303,17 @@ def request_update(root: Path) -> None:
 
 def _inside(base: Path, relative: str) -> Path:
     parts = PurePosixPath(relative)
-    if parts.is_absolute() or ".." in parts.parts or not parts.parts:
+    path = base.joinpath(*parts.parts)
+    if (
+        "\\" in relative
+        or PureWindowsPath(relative).anchor
+        or parts.is_absolute()
+        or ".." in parts.parts
+        or not parts.parts
+        or not path.resolve().is_relative_to(base.resolve())
+    ):
         raise UpdateError(f"檔案清單裡有不合法的路徑：{relative}")
-    return base.joinpath(*parts.parts)
+    return path
 
 
 class _Digests:
@@ -311,6 +435,18 @@ def service_running(root: Path) -> bool:
         return False
 
 
+def _bytecode(relative: Path) -> bool:
+    return _BYTECODE_FOLDER in relative.parts or relative.suffix == _BYTECODE_SUFFIX
+
+
+def _skill_files(directory: Path) -> dict[str, str]:
+    return {
+        path.relative_to(directory).as_posix(): digest(path)
+        for path in sorted(directory.rglob("*"))
+        if path.is_file() and not _bytecode(path.relative_to(directory))
+    }
+
+
 def _shipped_skill(manifest: dict) -> dict[str, str]:
     prefix = f"skills/{SKILL}/"
     return {
@@ -330,12 +466,12 @@ def _refresh_skills(old: dict, staging: Path, home: Path) -> list[str]:
         target = home / folder / SKILL
         if _linked(target) or not (target / "SKILL.md").is_file():
             continue
-        if _files(target) != _shipped_skill(old):
+        if _skill_files(target) != _shipped_skill(old):
             notes.append(f"沒有更新 Skill：{target} 和 {old['version']} 附的版本不同")
             continue
         try:
             shutil.rmtree(target)
-            shutil.copytree(staging / "skills" / SKILL, target)
+            shutil.copytree(staging / "skills" / SKILL, target, ignore=_WITHOUT_BYTECODE)
         except OSError as exc:
             notes.append(f"沒有更新 Skill：{target}（{exc}）")
             continue
@@ -374,6 +510,7 @@ def apply(root: Path, home: Path, ask) -> dict:
     if digest(archive) != expected:
         archive.unlink()
         raise UpdateError("下載的檔案和檢查碼不符，沒有更動任何檔案；請稍後再試")
+    _attested(root, archive, name, repo, newest["tag"])
     staging = work / "new"
     shutil.rmtree(staging, ignore_errors=True)
     _extract(archive, staging)
@@ -421,6 +558,21 @@ def apply(root: Path, home: Path, ask) -> dict:
         "superseded": steps["supersede"],
         "skills": skills,
     }
+
+
+def fetch_updater(root: Path) -> None:
+    repo = repository(root)
+    newest = latest_release(repo)
+    if _UPDATER not in newest["assets"]:
+        raise UpdateError(f"{newest['tag']} 的發布頁面缺少 {_UPDATER}")
+    work = root / WORK
+    work.mkdir(exist_ok=True)
+    target = work / _UPDATER
+    target.unlink(missing_ok=True)
+    unverified = work / f"{_UPDATER}.unverified"
+    _download(newest["assets"][_UPDATER], unverified)
+    _attested(root, unverified, _UPDATER, repo, newest["tag"])
+    unverified.replace(target)
 
 
 def rollback(root: Path) -> None:
@@ -476,14 +628,14 @@ def skill_targets(home: Path) -> list[Path]:
 
 def install_skills(root: Path, targets: list[Path]) -> None:
     for target in targets:
-        shutil.copytree(root / "skills" / SKILL, target)
+        shutil.copytree(root / "skills" / SKILL, target, ignore=_WITHOUT_BYTECODE)
 
 
 def _confirm(question: str, default: bool) -> bool:
     try:
         answer = input(f"{question} {'[Y/n]' if default else '[y/N]'} ").strip().lower()
     except EOFError:
-        return default
+        return False
     return default if not answer else answer in ("y", "yes")
 
 
@@ -507,6 +659,8 @@ def _run(args: argparse.Namespace) -> None:
             print(f"{relative} 改過，保留你的版本；新版放在 {relative}.new")
         for note in result["skills"]:
             print(note)
+    elif args.command == "fetch":
+        fetch_updater(root)
     elif args.command == "rollback":
         rollback(root)
         print("已還原成更新前的檔案")
@@ -529,6 +683,7 @@ def main() -> None:
     commands = parser.add_subparsers(dest="command", required=True)
     applying = commands.add_parser("apply", help="下載並套用最新版")
     applying.add_argument("--yes", action="store_true", help="不詢問，直接更新")
+    commands.add_parser("fetch", help="下載最新版的更新程式，驗證來源證明後放到 .update/update.py")
     commands.add_parser("rollback", help="還原成上一次更新前的檔案")
     commands.add_parser("group", help="印出已安裝的 PyTorch 對應的套件組別")
     commands.add_parser("skills", help="詢問後把 Agent Skill 裝到 Claude Code 與共用的 Skill 資料夾")

@@ -110,7 +110,7 @@ def test_replies_missing_expected_fields_are_reported_as_remote_errors(monkeypat
         _run(monkeypatch, no_job_id)
     with pytest.raises(backend_remote.RemoteError, match="job_id"):
         _run(monkeypatch, null_job_id, replace(REMOTE, job_timeout_seconds=0.2))
-    with pytest.raises(backend_remote.RemoteError, match="start_time"):
+    with pytest.raises(backend_remote.RemoteError, match="段落格式不符"):
         _run(monkeypatch, no_start_time)
 
 
@@ -165,3 +165,22 @@ def test_segments_out_of_order_are_sorted_by_start_time(monkeypatch):
 
 def test_a_reply_without_segments_gives_an_empty_transcript(monkeypatch):
     assert _transcribe(monkeypatch, [], 100.0) == ([], "")
+
+
+def test_remote_replies_stay_out_of_errors_and_non_finite_times_are_refused(monkeypatch, caplog):
+    def failing(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(500, text="Traceback: /srv/asr/secret.py line 3\n偽造的一行")
+
+    with caplog.at_level("WARNING", logger="app.backend_remote"):
+        with pytest.raises(backend_remote.RemoteError) as raised:
+            _run(monkeypatch, failing)
+    assert "secret" not in str(raised.value)
+    assert all("\n" not in r.getMessage() for r in caplog.records)
+
+    def not_a_number(request: httpx.Request) -> httpx.Response:
+        if request.method == "POST":
+            return httpx.Response(200, json={"job_id": "j1"})
+        return httpx.Response(200, text='{"status": "done", "segments": [{"start_time": NaN, "text": "一"}]}')
+
+    with pytest.raises(backend_remote.RemoteError, match="段落格式不符"):
+        _run(monkeypatch, not_a_number)

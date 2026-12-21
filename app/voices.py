@@ -79,9 +79,10 @@ class VoiceLibrary:
         self._lock = threading.Lock()
         self._voices: list[dict] = json.loads(path.read_text(encoding="utf-8"))["voices"] if path.exists() else []
 
-    def _save(self) -> None:
+    def _save(self, voices: list[dict]) -> None:
         self._path.parent.mkdir(parents=True, exist_ok=True)
-        write_atomic(self._path, json.dumps({"voices": self._voices}, ensure_ascii=False))
+        write_atomic(self._path, json.dumps({"voices": voices}, ensure_ascii=False))
+        self._voices = voices
 
     def entries(self) -> list[dict]:
         with self._lock:
@@ -165,10 +166,12 @@ class VoiceLibrary:
     def remember(self, name: str, voiceprint: Voiceprint) -> dict:
         now = time.time()
         with self._lock:
-            voice = next((v for v in self._voices if v["name"] == name), None)
-            if voice is None:
-                voice = {"id": secrets.token_hex(8), "name": name, "samples": 0, "created_at": now}
-                self._voices.append(voice)
+            existing = next((v for v in self._voices if v["name"] == name), None)
+            voice = (
+                dict(existing)
+                if existing is not None
+                else {"id": secrets.token_hex(16), "name": name, "samples": 0, "created_at": now}
+            )
             if _outdated(voice):
                 voice["samples"] = 0
                 combined = voiceprint
@@ -177,7 +180,11 @@ class VoiceLibrary:
             voice["voiceprint"] = combined.keep_last(_MAX_VOICE_MEMBERS).to_json()
             voice["samples"] += 1
             voice["updated_at"] = now
-            self._save()
+            self._save(
+                [voice if v is existing else v for v in self._voices]
+                if existing is not None
+                else [*self._voices, voice]
+            )
             log.info("語者庫記住聲紋 %s（第 %d 次）", voice["id"], voice["samples"])
             return {"id": voice["id"], "name": voice["name"], "samples": voice["samples"]}
 
@@ -186,7 +193,6 @@ class VoiceLibrary:
             remaining = [v for v in self._voices if v["id"] != voice_id]
             if len(remaining) == len(self._voices):
                 return False
-            self._voices = remaining
-            self._save()
+            self._save(remaining)
             log.info("語者庫刪除聲紋 %s", voice_id)
             return True

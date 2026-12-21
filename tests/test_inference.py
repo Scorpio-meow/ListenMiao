@@ -43,7 +43,7 @@ def test_hardware_failure_says_tuning_only_when_tuning_ran(monkeypatch, tmp_path
     settings = SimpleNamespace(hardware_profile=path)
     catalog = SimpleNamespace(models=[SimpleNamespace(local=object())])
     events = queue.Queue()
-    assert inference_module._hardware_config(settings, catalog, events) == (None, "自動調校失敗：顯示卡驅動錯誤")
+    assert inference_module._hardware_config(settings, catalog, events) == (None, "自動調校失敗：原因記在服務日誌")
     path.write_text('{"settings": {}, "tuning": null}', encoding="utf-16")
     _, message = inference_module._hardware_config(settings, catalog, events)
     assert message.startswith("硬體設定失敗：")

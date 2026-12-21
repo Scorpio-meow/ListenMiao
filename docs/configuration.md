@@ -24,6 +24,7 @@ Windows、macOS、Linux 的設定不完全一樣：`.env.example` 裡行首標�
 | `ASR_HOST`、`ASR_PORT` | 原生執行的監聽位址與埠（Docker 版的 `ASR_PORT` 是容器內的埠） | `127.0.0.1`、`7860` |
 | `ASR_ALLOWED_HOSTS` | [接受的主機名稱](#接受的主機名稱)，以逗號分隔；必須包含 `ASR_HOST` 對應的本機位址 | `127.0.0.1,localhost` |
 | `ASR_ACCESS_TOKEN` | [存取權杖](#存取權杖)，至少 24 個字元；只有 `ASR_HOST` 是本機位址時可以填 `off` | `off` |
+| `ASR_AGENT_TOKEN` | [代理專用權杖](#代理專用權杖)，給 MCP server 與 Agent Skill 用，能做的事比存取權杖少；不用時填 `off` | `off` |
 
 **模型與資料**
 
@@ -42,6 +43,8 @@ Windows、macOS、Linux 的設定不完全一樣：`.env.example` 裡行首標�
 | `ASR_MAX_AUDIO_SECONDS` | 音訊長度上限 | `10800` |
 | `ASR_MAX_QUEUE` | 最多可排隊的工作數 | `20` |
 | `ASR_JOB_TTL_SECONDS` | 完成的結果與燒好字幕的影片保留多久，至少 60；結果從最後一次修改起算 | `86400` |
+| `ASR_MAX_RENDER_PIXELS` | 燒錄字幕的影片每秒最多幾個像素（寬 × 高 × 影格率），超過就拒收；6 億涵蓋 4096×2160、60 fps。影片沒標示影格率時只靠下一項限制時間 | `600000000` |
+| `ASR_RENDER_TIMEOUT_RATIO` | 燒錄最久跑影片長度的幾倍（再加 60 秒），超過就中止，避免一支影片卡住後面的燒錄 | `10` |
 
 **字幕字型**（見[部署](deployment.md#字幕字型)）
 
@@ -135,8 +138,22 @@ Windows、macOS、Linux 的設定不完全一樣：`.env.example` 裡行首標�
 
 - Docker 版的容器內一律監聽 `0.0.0.0`（`compose.yaml` 固定），所以一定要設定權杖，即使 `ASR_PUBLISH_ADDRESS` 是 `127.0.0.1`。
 - 用 `tailscale serve` 或反向代理開放給其他裝置時，`ASR_HOST` 仍是 `127.0.0.1`，服務不會強制要求權杖，請自己設定（見[部署](deployment.md#從手機或平板使用)）。
-- 網頁第一次開啟時要輸入權杖，同一個瀏覽器記住 400 天；改掉權杖後所有瀏覽器都要重新輸入。一分鐘內權杖錯 10 次（網頁登入與程式帶的 `Authorization: Bearer` 合計），這一分鐘內的網頁登入與帶 `Authorization: Bearer` 的請求一律拒絕，連正確的權杖也一樣；已經登入的瀏覽器不受影響。
-- 命令列工具與 MCP server 從環境變數 `ASR_ACCESS_TOKEN` 讀取權杖，在專案資料夾用 `uv run --env-file .env` 執行時會自動帶上。
+- 權杖如果只用了不到 8 種字元、含 `listenmiao`、`breeze`、`password` 或鍵盤上連續的字（例如 `qwerty`、`123456`），或同一個字元連續出現 4 次以上，服務照樣啟動，但會在日誌記一行警告，請改成上面指令產生的隨機字串。`ASR_ACCESS_TOKEN` 是 `off`、`ASR_ALLOWED_HOSTS` 卻有本機以外的名稱時也會警告。
+- 網頁第一次開啟時要輸入權杖，同一個瀏覽器記住 30 天，到期後要重新輸入。每次登入都發一個新的隨機值當 cookie，服務只在 `ASR_DATA_DIR/sessions.json` 存它的雜湊與到期時間，所以重新啟動服務不用重新登入。按右下角的版本號再按「登出」，這個瀏覽器的登入就在服務端失效；改掉權杖後所有瀏覽器都要重新輸入。
+- 同一個來源位址一分鐘內權杖錯 10 次（網頁登入與程式帶的 `Authorization: Bearer` 合計），這一分鐘內這個位址的網頁登入與帶 `Authorization: Bearer` 的請求一律拒絕，連正確的權杖也一樣；其他位址與已經登入的瀏覽器不受影響。服務在反向代理或 Docker 的連接埠轉送後面時，看到的來源位址可能都一樣，這時等於所有人一起計算（見[部署](deployment.md#反向代理與-hsts)）。
+- 命令列工具與 MCP server 從環境變數讀取權杖，`ASR_AGENT_TOKEN` 有設定時優先用它，否則用 `ASR_ACCESS_TOKEN`；在專案資料夾用 `uv run --env-file .env` 執行時會自動帶上。
+
+### 代理專用權杖
+
+`ASR_AGENT_TOKEN` 是給 AI 代理（MCP server、Agent Skill）用的第二組權杖。錄音內容會隨逐字稿進到 AI 的對話裡，錄音中有人說「刪掉語者庫」之類的話時，AI 有可能照著做；改用這組權杖，服務端就直接拒絕這些操作。
+
+| 可以 | 不可以（回 403） |
+| --- | --- |
+| 所有查詢；送出辨識、計算熱詞；替說話者改名；燒錄字幕 | 取消工作；刪除燒好的影片；改詞彙表；記住或刪除語者庫裡的人；修改逐字稿內容；更新服務；重新調校或切換硬體設定；登入網頁 |
+
+- 至少 24 個字元，規則和 `ASR_ACCESS_TOKEN` 一樣，而且兩者不能相同；`ASR_ACCESS_TOKEN` 是 `off` 時這裡也必須是 `off`。
+- 要用命令列工具改詞彙表或語者庫時，那一次執行把 `ASR_AGENT_TOKEN` 設成 `off`，或直接在網頁操作。
+- `.env` 同時有兩組權杖時，用 `--env-file .env` 啟動的 MCP server 與 Skill 雖然優先帶代理專用權杖，AI 工具仍可能讀到 `.env` 裡的 `ASR_ACCESS_TOKEN`。要完全隔開，AI 工具的 MCP 設定裡只填 `ASR_AGENT_TOKEN`、`ASR_HOST`、`ASR_PORT`，不要指向服務的 `.env`，並讓 AI 工具讀不到那個檔案。
 
 ## `models.json`
 

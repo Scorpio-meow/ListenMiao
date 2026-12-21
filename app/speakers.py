@@ -21,7 +21,6 @@ from .voices import Match, VoiceLibrary, Voiceprint
 log = logging.getLogger(__name__)
 
 _PACKAGE_ROOT = Path(__file__).resolve().parent.parent
-_STDERR_TAIL_LINES = 5
 _STDERR_KEEP_LINES = 200
 NO_SPEECH = "沒有偵測到可分辨的說話聲音"
 
@@ -104,8 +103,7 @@ class DiarizationRun:
         if code != 0 or self._result is None:
             if self._stderr:
                 log.error("分辨說話者的子行程失敗（結束代碼 %d），錯誤輸出：\n%s", code, "\n".join(self._stderr))
-            detail = "；".join(list(self._stderr)[-_STDERR_TAIL_LINES:]) or f"結束碼 {code}"
-            raise DiarizationError(f"分辨說話者失敗：{detail}")
+            raise DiarizationError(f"分辨說話者失敗（結束碼 {code}），原因記在服務日誌")
         log_stderr(log, "分辨說話者的子行程", "\n".join(self._stderr))
         return self._result
 
@@ -174,7 +172,7 @@ class SpeakerService:
                 self._paths = (download_hub_file(self._config.segmentation), download_hub_file(self._config.embedding))
             except Exception as exc:
                 log.exception("下載分辨說話者的模型失敗")
-                message = f"無法下載分辨說話者的模型：{exc}"
+                message = "無法下載分辨說話者的模型，請確認網路連線，原因記在服務日誌"
                 self._set_status("failed", message)
                 raise DiarizationError(message) from exc
             self._set_status("ready", None)

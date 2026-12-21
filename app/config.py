@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import ipaddress
+import math
 import os
 import re
 import socket
@@ -30,12 +31,27 @@ def _require_int(name: str, minimum: int) -> int:
     return value
 
 
+def _require_positive_number(name: str) -> float:
+    raw = _require(name)
+    try:
+        value = float(raw)
+    except ValueError as exc:
+        raise ConfigError(f"{name} 必須是數字，目前是 {raw!r}") from exc
+    if not math.isfinite(value) or value <= 0:
+        raise ConfigError(f"{name} 必須大於 0，目前是 {raw!r}")
+    return value
+
+
 SWITCH = {"on": True, "off": False}
 WATCH_OFF = "off"
 MODEL_IDLE_OFF = "off"
 MIN_MODEL_IDLE_SECONDS = 60
 ACCESS_TOKEN_OFF = "off"
 MIN_ACCESS_TOKEN_LENGTH = 24
+MIN_TOKEN_DISTINCT_CHARACTERS = 8
+_GUESSABLE_PARTS = ("listenmiao", "breeze", "password", "qwerty", "asdfgh", "zxcvbn", "123456", "abcdef")
+_REPEATED_CHARACTER_LIMIT = 4
+_REPEATED_CHARACTER = re.compile(rf"(.)\1{{{_REPEATED_CHARACTER_LIMIT - 1},}}")
 LOCAL_ALIASES = {"0.0.0.0": "127.0.0.1", "::": "::1"}
 _HOST_HEADER = re.compile(r"(\[[^\]]*\]|[^:\[\]]*)(?::\d*)?")
 _HOST_NAME = re.compile(r"[a-z0-9_-]+(?:\.[a-z0-9_-]+)*")
@@ -121,11 +137,42 @@ def _load_access_token(host: str) -> str | None:
             f"請設成至少 {MIN_ACCESS_TOKEN_LENGTH} 個字元的隨機字串，"
             '例如在專案資料夾執行 uv run --no-sync python -c "import secrets; print(secrets.token_urlsafe(32))"'
         )
-    if len(raw) < MIN_ACCESS_TOKEN_LENGTH:
-        raise ConfigError(f"ASR_ACCESS_TOKEN 至少要 {MIN_ACCESS_TOKEN_LENGTH} 個字元，目前只有 {len(raw)} 個")
-    if not raw.isascii() or not raw.isprintable() or " " in raw:
-        raise ConfigError("ASR_ACCESS_TOKEN 只能用英文字母、數字與符號，不能有空白或中文")
+    _check_token("ASR_ACCESS_TOKEN", raw)
     return raw
+
+
+def _check_token(name: str, raw: str) -> None:
+    if len(raw) < MIN_ACCESS_TOKEN_LENGTH:
+        raise ConfigError(f"{name} 至少要 {MIN_ACCESS_TOKEN_LENGTH} 個字元，目前只有 {len(raw)} 個")
+    if not raw.isascii() or not raw.isprintable() or " " in raw:
+        raise ConfigError(f"{name} 只能用英文字母、數字與符號，不能有空白或中文")
+
+
+def _load_agent_token(access_token: str | None) -> str | None:
+    raw = _require("ASR_AGENT_TOKEN")
+    if raw == ACCESS_TOKEN_OFF:
+        return None
+    if access_token is None:
+        raise ConfigError(
+            f"ASR_ACCESS_TOKEN 是 {ACCESS_TOKEN_OFF} 時服務不檢查權杖，ASR_AGENT_TOKEN 限制不了任何操作；"
+            f"請把 ASR_AGENT_TOKEN 也設成 {ACCESS_TOKEN_OFF}，或替 ASR_ACCESS_TOKEN 設一個權杖"
+        )
+    _check_token("ASR_AGENT_TOKEN", raw)
+    if raw == access_token:
+        raise ConfigError("ASR_AGENT_TOKEN 不能和 ASR_ACCESS_TOKEN 相同，請另外產生一個")
+    return raw
+
+
+def weak_token(token: str) -> str | None:
+    distinct = len(set(token))
+    if distinct < MIN_TOKEN_DISTINCT_CHARACTERS:
+        return f"只用了 {distinct} 種字元"
+    lowered = token.lower()
+    if any(part in lowered for part in _GUESSABLE_PARTS):
+        return "含有產品名稱、password 或鍵盤上連續的字"
+    if _REPEATED_CHARACTER.search(token):
+        return f"有同一個字元連續出現 {_REPEATED_CHARACTER_LIMIT} 次以上"
+    return None
 
 
 @dataclass(frozen=True)
@@ -144,6 +191,7 @@ class Settings:
     port: int
     allowed_hosts: frozenset[str]
     access_token: str | None
+    agent_token: str | None
     models_file: Path
     data_dir: Path
     hardware_profile: Path
@@ -151,6 +199,8 @@ class Settings:
     max_audio_seconds: int
     max_queue: int
     job_ttl_seconds: int
+    max_render_pixels: int
+    render_timeout_ratio: float
     subtitle_font: str
     subtitle_fonts_dir: Path
     log_level: str
@@ -203,6 +253,10 @@ class Settings:
     def performance_file(self) -> Path:
         return self.data_dir / "performance.json"
 
+    @property
+    def sessions_file(self) -> Path:
+        return self.data_dir / "sessions.json"
+
 
 def _load_watch() -> WatchSettings | None:
     raw = _require("ASR_WATCH_DIR")
@@ -229,11 +283,13 @@ def _load_model_idle_seconds() -> int | None:
 
 def load_settings() -> Settings:
     host = _require("ASR_HOST")
+    access_token = _load_access_token(host)
     settings = Settings(
         host=host,
         port=_require_int("ASR_PORT", 1),
         allowed_hosts=_load_allowed_hosts(host),
-        access_token=_load_access_token(host),
+        access_token=access_token,
+        agent_token=_load_agent_token(access_token),
         models_file=Path(_require("ASR_MODELS_FILE")),
         data_dir=Path(_require("ASR_DATA_DIR")),
         hardware_profile=Path(_require("ASR_HARDWARE_PROFILE")),
@@ -241,6 +297,8 @@ def load_settings() -> Settings:
         max_audio_seconds=_require_int("ASR_MAX_AUDIO_SECONDS", 1),
         max_queue=_require_int("ASR_MAX_QUEUE", 1),
         job_ttl_seconds=_require_int("ASR_JOB_TTL_SECONDS", 60),
+        max_render_pixels=_require_int("ASR_MAX_RENDER_PIXELS", 1),
+        render_timeout_ratio=_require_positive_number("ASR_RENDER_TIMEOUT_RATIO"),
         subtitle_font=_require("ASR_SUBTITLE_FONT"),
         subtitle_fonts_dir=_require_dir("ASR_SUBTITLE_FONTS_DIR"),
         log_level=_require_log_level("ASR_LOG_LEVEL"),

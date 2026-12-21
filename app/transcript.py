@@ -1,6 +1,22 @@
 from __future__ import annotations
 
+import re
 from dataclasses import asdict, dataclass
+
+_INVISIBLE = re.compile(
+    "[\x00-\x1f\x7f-\x9f\u00ad\u0600-\u0605\u061c\u06dd\u070f\u180e\u200b-\u200f\u202a-\u202e"
+    "\u2060-\u206f\ufe00-\ufe0f\ufeff\ufff9-\ufffb\ud800-\udfff\U000110bd\U0001d173-\U0001d17a"
+    "\U000e0000-\U000e007f\U000e0100-\U000e01ef]"
+)
+_WHITESPACE = re.compile(r"\s+")
+
+
+def visible(text: str) -> str:
+    return _INVISIBLE.sub("", text)
+
+
+def plain_line(text: str) -> str:
+    return " ".join(visible(_WHITESPACE.sub(" ", text)).split())
 
 
 @dataclass(frozen=True)

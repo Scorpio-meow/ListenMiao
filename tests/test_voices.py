@@ -123,3 +123,20 @@ def test_without_drops_only_the_shared_vectors():
     assert kept.similarity(_print(ALICE)) == pytest.approx(1.0)
     assert len(kept.weights) == 1
     assert _print(BOB).without([_print(BOB)]) is None
+
+
+def test_a_voice_that_cannot_be_saved_is_not_remembered(tmp_path, monkeypatch):
+    from app import voices as voices_module
+
+    library = VoiceLibrary(tmp_path / "voices.json")
+    library.remember("Alice", _print(ALICE))
+
+    def disk_full(target, text):
+        raise OSError("No space left on device")
+
+    monkeypatch.setattr(voices_module, "write_atomic", disk_full)
+    with pytest.raises(OSError):
+        library.remember("Alice", _print(BOB))
+    with pytest.raises(OSError):
+        library.remember("Bob", _print(BOB))
+    assert [(v["name"], v["samples"]) for v in library.entries()] == [("Alice", 1)]

@@ -5,14 +5,12 @@ Set-Location $root
 if (-not (Select-String -Path pyproject.toml -Pattern '^name = "listenmiao"$' -Quiet)) {
     throw "找不到 ListenMiao：這支腳本要放在 ListenMiao 資料夾的 scripts 裡執行"
 }
-$homepage = Select-String -Path pyproject.toml -Pattern '^Homepage = "(.+)"$'
-if (-not $homepage) {
-    throw "這個版本的 pyproject.toml 沒有記錄下載位置（0.3.0 以前的版本），請到 GitHub 的 Releases 頁面手動下載新版"
-}
-New-Item -ItemType Directory -Force .update | Out-Null
 $updater = Join-Path $root ".update\update.py"
-Write-Host "下載最新的更新程式…"
-Invoke-WebRequest "$($homepage.Matches[0].Groups[1].Value)/releases/latest/download/update.py" -OutFile $updater -UseBasicParsing
+Write-Host "下載最新的更新程式並驗證來源證明…"
+uv run --no-sync python -m app.update --root . fetch
+if ($LASTEXITCODE -ne 0) {
+    exit $LASTEXITCODE
+}
 
 uv run --no-sync python $updater --root . apply
 if ($LASTEXITCODE -ne 0) {

@@ -78,7 +78,46 @@ $dataDir = uv run --no-sync --env-file .env python -c "import json, os; print(js
 if ($LASTEXITCODE -ne 0) {
     throw "無法從 .env 讀出 ASR_DATA_DIR"
 }
-$logs = Join-Path ($dataDir | ConvertFrom-Json) "logs"
+$data = $dataDir | ConvertFrom-Json
+$logs = Join-Path $data "logs"
+
+function Protect-Private([string]$path, [string]$inherit) {
+    $owners = @([Security.Principal.WindowsIdentity]::GetCurrent().User.Value, "S-1-5-18", "S-1-5-32-544") | Sort-Object -Unique
+    $flags = if ($inherit) { "ContainerInherit, ObjectInherit" } else { "None" }
+    $acl = Get-Acl -LiteralPath $path
+    $rules = @($acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier]))
+    $holders = ($rules | ForEach-Object { $_.IdentityReference.Value } | Sort-Object) -join ","
+    $loose = @($rules | Where-Object {
+        $_.AccessControlType -ne "Allow" -or $_.FileSystemRights -ne "FullControl" -or
+        $_.InheritanceFlags -ne $flags -or $_.PropagationFlags -ne "None"
+    })
+    if ($acl.AreAccessRulesProtected -and -not $loose -and $holders -eq ($owners -join ",")) {
+        return $false
+    }
+    icacls $path /reset /Q | Out-Null
+    if ($LASTEXITCODE -eq 0) {
+        icacls $path /inheritance:r /grant:r ($owners | ForEach-Object { "*${_}:${inherit}F" }) /Q | Out-Null
+    }
+    if ($LASTEXITCODE -ne 0) {
+        throw "icacls 結束代碼 $LASTEXITCODE"
+    }
+    return $true
+}
+
+New-Item -ItemType Directory -Force $data | Out-Null
+$tightened = @()
+foreach ($item in (".env", ""), ($data, "(OI)(CI)")) {
+    try {
+        if (Protect-Private $item[0] $item[1]) {
+            $tightened += $item[0]
+        }
+    } catch {
+        Show-Warning "無法把 $($item[0]) 改成只有你的帳號能存取：$_"
+    }
+}
+if ($tightened) {
+    Write-Host "已把 $($tightened -join ' 與 ') 改成只有你的帳號、SYSTEM 與 Administrators 能存取"
+}
 
 function Test-Service {
     try {

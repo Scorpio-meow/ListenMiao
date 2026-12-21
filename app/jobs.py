@@ -15,7 +15,7 @@ from enum import StrEnum
 from pathlib import Path
 
 from .files import write_atomic
-from .glossary import GlossaryStore
+from .glossary import GlossaryError, GlossaryStore
 from .inference import InferenceClient, InferenceError
 from .logsetup import remove_tree
 from .punctuation import PunctuationError, PunctuationService
@@ -63,6 +63,8 @@ _SPEAKER_ID = re.compile(r"S[1-9][0-9]{0,3}")
 _TIME_SLACK_SECONDS = 0.01
 _PROGRESS_LOG_STEPS = 10
 _HEARTBEAT_SECONDS = 300
+_JOB_UNEXPECTED = "辨識時發生未預期的錯誤，原因記在服務日誌"
+_SPEAKERS_UNEXPECTED = "沒辦法開始分辨說話者，原因記在服務日誌"
 
 
 @dataclass
@@ -135,6 +137,7 @@ class JobQueue:
         self._ttl_seconds = ttl_seconds
         self._jobs: dict[str, Job] = {}
         self._pending: deque[str] = deque()
+        self._reserved = 0
         self._active_run: DiarizationRun | None = None
         self._stopping = False
         self._cond = threading.Condition()
@@ -231,6 +234,17 @@ class JobQueue:
         if restored:
             log.info("已載入 %d 筆保存的辨識結果", restored)
 
+    def reserve(self) -> None:
+        with self._cond:
+            self._purge_expired()
+            if len(self._pending) + self._reserved >= self._max_queue:
+                raise QueueFull(f"目前排隊中與上傳中的工作已達上限 {self._max_queue} 筆，請稍後再試")
+            self._reserved += 1
+
+    def release(self) -> None:
+        with self._cond:
+            self._reserved -= 1
+
     def require_room(self) -> None:
         with self._cond:
             self._purge_expired()
@@ -248,7 +262,7 @@ class JobQueue:
         punctuation: bool,
         hotwords: str,
     ) -> Job:
-        job_id = secrets.token_hex(12)
+        job_id = secrets.token_hex(16)
         audio_path = self._work_dir / f"{job_id}.f32"
         os.replace(decoded, audio_path)
         with self._cond:
@@ -373,13 +387,18 @@ class JobQueue:
         if not any(s.id == speaker_id for s in speakers):
             raise SpeakerNotFound(f"這個工作沒有說話者 {speaker_id}")
         updated = [replace(s, **changes) if s.id == speaker_id else s for s in speakers]
-        job.transcript = replace(job.transcript, speakers=updated)
-        self._touch(job)
+        self._change(job, replace(job.transcript, speakers=updated))
 
-    def _touch(self, job: Job) -> None:
+    def _change(self, job: Job, transcript: Transcript) -> None:
+        before = (job.transcript, job.revision, job.edited_at)
+        job.transcript = transcript
         job.revision += 1
         job.edited_at = time.time()
-        self._persist(job)
+        try:
+            self._persist(job)
+        except BaseException:
+            job.transcript, job.revision, job.edited_at = before
+            raise
 
     def rename_speaker(self, job_id: str, speaker_id: str, name: str) -> Job:
         with self._cond:
@@ -397,8 +416,7 @@ class JobQueue:
                 raise SegmentNotFound(f"這個工作沒有第 {index + 1} 段字幕")
             if segments[index].text != text:
                 updated = [replace(s, text=text) if i == index else s for i, s in enumerate(segments)]
-                job.transcript = replace(job.transcript, segments=updated, text="\n".join(s.text for s in updated))
-                self._touch(job)
+                self._change(job, replace(job.transcript, segments=updated, text="\n".join(s.text for s in updated)))
                 log.info("工作 %s 修改第 %d 段文字（第 %d 版）", job.id, index + 1, job.revision)
             return job
 
@@ -418,13 +436,9 @@ class JobQueue:
                     speaking[segment.speaker] += segment.end - segment.start
                 used = {segment.speaker for segment in segments}
                 speakers = [replace(s, seconds=round(speaking[s.id], 1)) for s in speakers if s.id in used] or None
-            job.transcript = replace(
-                current,
-                segments=segments,
-                speakers=speakers,
-                text="\n".join(s.text for s in segments),
+            self._change(
+                job, replace(current, segments=segments, speakers=speakers, text="\n".join(s.text for s in segments))
             )
-            self._touch(job)
             log.info(
                 "工作 %s 的字幕已更新（第 %d 版）：%d 段，說話者 %s",
                 job.id,
@@ -581,7 +595,7 @@ class JobQueue:
             log.exception("工作 %s 無法開始分辨說話者", job.id)
             with self._cond:
                 job.speakers_progress = None
-            return None, str(exc)
+            return None, str(exc) if isinstance(exc, DiarizationError) else _SPEAKERS_UNEXPECTED
         log.info(
             "工作 %s 開始分辨說話者（%s）", job.id, "自動判斷人數" if num_speakers is None else f"{num_speakers} 人"
         )
@@ -698,13 +712,13 @@ class JobQueue:
             threading.Thread(target=self._heartbeat, args=(job, stop), name="job-heartbeat", daemon=True).start()
             try:
                 self._process(job)
-            except Exception as exc:
+            except Exception:
                 log.exception("工作 %s 的處理流程發生未預期的錯誤", job.id)
                 with self._cond:
                     self._active_run = None
                     if not job.done:
                         job.status = JobStatus.FAILED
-                        job.error = f"處理流程發生未預期的錯誤：{exc}"
+                        job.error = "處理流程發生未預期的錯誤，原因記在服務日誌"
                     if job.finished_at is None:
                         job.finished_at = time.time()
                     job.stage = None
@@ -769,7 +783,7 @@ class JobQueue:
                 log.error("工作 %s 失敗：%s", job.id, exc, exc_info=not isinstance(exc, InferenceError))
                 with self._cond:
                     job.status = JobStatus.FAILED
-                    job.error = str(exc)
+                    job.error = str(exc) if isinstance(exc, InferenceError | GlossaryError) else _JOB_UNEXPECTED
         finally:
             if run is not None:
                 run.kill()

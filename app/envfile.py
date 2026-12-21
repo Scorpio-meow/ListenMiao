@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 import re
 import sys
 from pathlib import Path
@@ -7,6 +8,7 @@ from pathlib import Path
 _ASSIGNMENT = re.compile(r"^\s*([A-Za-z_][A-Za-z0-9_]*)\s*=")
 _ONLY_ON = re.compile(r"^#\[(windows|macos|linux)\] (.*)$")
 _PLATFORMS = {"win32": "windows", "darwin": "macos", "linux": "linux"}
+_OWNER_ONLY = 0o600
 
 
 def _name(line: str) -> str | None:
@@ -28,6 +30,7 @@ def lines_for(example: Path, platform: str) -> list[str]:
 
 def create(example: Path, target: Path, platform: str) -> None:
     with target.open("x", encoding="utf-8", newline="") as out:
+        target.chmod(_OWNER_ONLY)
         out.write("".join(f"{line}\n" for line in lines_for(example, platform)))
 
 
@@ -46,6 +49,13 @@ def add_missing(example: Path, target: Path, platform: str) -> list[str]:
     return [_name(line) for line in missing]
 
 
+def tighten(target: Path) -> bool:
+    if os.name != "posix" or not target.stat().st_mode & 0o077:
+        return False
+    target.chmod(_OWNER_ONLY)
+    return True
+
+
 def main() -> None:
     example, target = Path(sys.argv[1]), Path(sys.argv[2])
     if sys.platform not in _PLATFORMS:
@@ -57,6 +67,8 @@ def main() -> None:
         return
     for name in add_missing(example, target, platform):
         print(f"{target} 缺少 {name}，已依 {example} 的預設值補上")
+    if tighten(target):
+        print(f"已把 {target} 改成只有你的帳號能讀寫")
 
 
 if __name__ == "__main__":
