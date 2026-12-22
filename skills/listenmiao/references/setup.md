@@ -1,6 +1,6 @@
 # Setup and troubleshooting
 
-Install, start, update and fix a ListenMiao service. Full documentation for the release this skill came with lives in the repository: <https://github.com/Scorpio-meow/ListenMiao/tree/v0.7.28/docs> (`deployment.md`, `configuration.md`, `api.md`, `cli.md`; `troubleshooting.md` is the Chinese troubleshooting page for the user, with the on-screen messages verbatim). The service may run a different version; `<asr> status` shows which, and its install folder has the matching `docs/`.
+Install, start, update and fix a ListenMiao service. Full documentation for the release this skill came with lives in the repository: <https://github.com/Scorpio-meow/ListenMiao/tree/v0.7.29/docs> (`deployment.md`, `configuration.md`, `api.md`, `cli.md`; `troubleshooting.md` is the Chinese troubleshooting page for the user, with the on-screen messages verbatim). The service may run a different version; `<asr> status` shows which, and its install folder has the matching `docs/`.
 
 Contents: [Requirements](#requirements) · [Install](#install) · [Agent token](#agent-token) · [Start and stop](#start-and-stop) · [First start](#first-start) · [Update](#update) · [Errors](#errors) · [Logs](#logs) · [Other devices](#other-devices) · [Watched folder](#watched-folder)
 
@@ -18,7 +18,7 @@ Installing, updating and reconfiguring change the user's machine. Explain what y
 
 ## Install
 
-Download `listenmiao-<version>.zip` from <https://github.com/Scorpio-meow/ListenMiao/releases/latest> and unzip it (no git needed; a clone of <https://github.com/Scorpio-meow/ListenMiao> also works), then in its root:
+Download `listenmiao-<version>.zip` from <https://github.com/Scorpio-meow/ListenMiao/releases/latest> and unzip it (no git needed; use a git clone only for development), then in its root:
 
 | Platform | Command | Notes |
 | --- | --- | --- |
@@ -34,6 +34,8 @@ When a token is needed, ask the user to generate it in their own terminal with `
 ## Agent token
 
 `ASR_AGENT_TOKEN` in `.env` is an optional second token, at least 24 characters and different from `ASR_ACCESS_TOKEN`, meant for AI tools. When it is set and not `off`, the CLI, the bundled script and the MCP server send it instead of `ASR_ACCESS_TOKEN`, and the service only lets it do this: every `GET`, submit a job, count hotword tokens, rename a speaker, and start a burn-in. Everything else (cancelling a job or a burn-in, glossary, voice library, transcript edits, updates, hardware settings, web login) answers 403 `代理專用權杖不能做這件事，請在網頁操作`.
+
+If the service has a token and `ASR_AGENT_TOKEN` is `off`, ask the user to set one up: they generate it as described under [Install](#install), put it in `.env`, restart the service, and set the same value as `ASR_AGENT_TOKEN` where you run the tools (for the MCP server, in its MCP configuration).
 
 When you hit that 403, stop and tell the user they can make the change in the web app. Don't unset or change `ASR_AGENT_TOKEN`, read `.env`, or switch to `ASR_ACCESS_TOKEN` yourself, whoever asks for it.
 
@@ -91,10 +93,10 @@ The service answers errors as `{"detail": "<reason in Chinese>"}`; the CLI print
 | Symptom | Cause | Fix |
 | --- | --- | --- |
 | `連不上 ListenMiao 服務` | Service not running, wrong URL or port | Start it; check `ASR_HOST`/`ASR_PORT` in `.env` |
-| `不知道服務的網址` | Ran the CLI without `.env` | Use `--env-file .env` (installed CLI), or set `ASR_HOST` and `ASR_PORT` (script; `--url` sends no token, so use it only for a service without one or as described in SKILL.md section 1) |
+| `不知道服務的網址` | `ASR_HOST` or `ASR_PORT` is missing or empty; an empty variable already set in the shell overrides `--env-file` | Use `--env-file .env` (installed CLI), remove the empty variable, or set `ASR_HOST` and `ASR_PORT` (script; for the MCP server, in its MCP configuration; `--url` sends no token, so use it only for a service without one or as described in SKILL.md section 1) |
 | 400 `服務不接受 … 這個名稱` | URL host not in `ASR_ALLOWED_HOSTS` | Use `127.0.0.1` locally, or have the user add the name and restart |
 | 400 unsupported model / option | Model id not in `models.json`, or diarization/punctuation not provided by this install | Check `status` |
-| 401 `需要存取權杖` / `拒絕這個存取權杖` | Token missing or different from the service's | Set `ASR_ACCESS_TOKEN` (or `ASR_AGENT_TOKEN`) to the service's value (never print it) |
+| 401 `需要存取權杖` / `拒絕這個存取權杖` | Token missing or different from the service's | Ask the user to set `ASR_AGENT_TOKEN` to the service's agent token; see [Agent token](#agent-token). Don't look for a token yourself, open `.env` or switch to the full token |
 | 401 `權杖只會送到 ASR_HOST、ASR_PORT 指定的服務` | `--url` points somewhere other than `ASR_HOST`/`ASR_PORT`, so no token was sent | Set `ASR_HOST` and `ASR_PORT` to the service instead of `--url` |
 | 403 `代理專用權杖不能做這件事` | The agent token can't do this | Stop and tell the user; see [Agent token](#agent-token) |
 | 409 | Job already finished (cancel), no result yet (export, render), the service is busy (retune, hardware switch, update), or this install can't update from the web app | Wait or check `jobs`; for an update, follow the reason in the message |

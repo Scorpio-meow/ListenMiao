@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import subprocess
 import sys
@@ -11,6 +12,8 @@ import psutil
 
 from .config import ConfigError
 from .files import write_atomic
+
+log = logging.getLogger(__name__)
 
 MEMORY_SHARE = {"openvino": 0.5, "torch": 0.8}
 ENGINES = ("openvino", "torch")
@@ -39,8 +42,10 @@ def gpu_free_bytes(device: str) -> int:
         check=False,
     )
     if proc.returncode != 0:
-        tail = [line for line in proc.stderr.splitlines() if line.strip()][-1:] or [f"結束代碼 {proc.returncode}"]
-        raise GpuQueryError(f"無法讀取 {device} 的剩餘顯示記憶體：{tail[0][:300]}")
+        log.warning(
+            "讀取 %s 的剩餘顯示記憶體失敗（結束代碼 %d），錯誤輸出：\n%s", device, proc.returncode, proc.stderr.strip()
+        )
+        raise GpuQueryError(f"無法讀取 {device} 的剩餘顯示記憶體（原因記在服務日誌）")
     return int(proc.stdout.strip().splitlines()[-1])
 
 

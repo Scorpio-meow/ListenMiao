@@ -155,13 +155,15 @@ def _completed(returncode: int, stdout: str, stderr: str):
     return lambda args, **kwargs: subprocess.CompletedProcess(args, returncode, stdout, stderr)
 
 
-def test_gpu_free_memory_is_read_in_a_separate_process(monkeypatch):
+def test_gpu_free_memory_is_read_in_a_separate_process(monkeypatch, caplog):
     monkeypatch.setattr(hardware.subprocess, "run", _completed(0, "8589934592\n", ""))
     assert gpu_free_bytes("cuda:1") == 8 * 1024**3
     stderr = "Traceback\nRuntimeError: CUDA error: no device\n"
     monkeypatch.setattr(hardware.subprocess, "run", _completed(1, "", stderr))
-    with pytest.raises(GpuQueryError, match="cuda:1 的剩餘顯示記憶體：RuntimeError: CUDA error: no device"):
+    with pytest.raises(GpuQueryError) as raised:
         gpu_free_bytes("cuda:1")
+    assert str(raised.value) == "無法讀取 cuda:1 的剩餘顯示記憶體（原因記在服務日誌）"
+    assert "CUDA error: no device" in caplog.text
 
 
 def test_resident_models_follow_free_gpu_memory(monkeypatch):

@@ -244,11 +244,12 @@ def test_detect_hardware_reports_this_machine_from_a_separate_process():
     assert hardware["usable_threads"] >= 1
 
 
-def test_a_failed_hardware_detection_stops_tuning_with_the_reason(monkeypatch):
+def test_a_failed_hardware_detection_stops_tuning_and_logs_the_reason(monkeypatch, caplog):
     failed = subprocess.CompletedProcess(args=[], returncode=1, stdout="", stderr="Traceback\nRuntimeError: 驅動錯誤\n")
     monkeypatch.setattr(tune.subprocess, "run", lambda *args, **kwargs: failed)
-    with pytest.raises(tune.TuningError, match="偵測硬體失敗：RuntimeError: 驅動錯誤"):
+    with pytest.raises(tune.TuningError, match="偵測硬體失敗（結束碼 1），原因記在服務日誌"):
         tune._detect_in_subprocess()
+    assert "驅動錯誤" in caplog.text
 
 
 def _benchmark_with(monkeypatch, tmp_path, proc: subprocess.CompletedProcess) -> dict:
@@ -269,7 +270,10 @@ def test_benchmark_returns_the_measurement_or_why_it_failed(monkeypatch, tmp_pat
     measured = subprocess.CompletedProcess([], 0, stdout='{"transcribe_seconds": 3.0}\n', stderr="")
     assert _benchmark_with(monkeypatch, tmp_path, measured) == {"status": "measured", "transcribe_seconds": 3.0}
     crashed = subprocess.CompletedProcess([], 3, stdout="", stderr="")
-    assert _benchmark_with(monkeypatch, tmp_path, crashed) == {"status": "failed", "reason": "執行失敗：結束代碼 3"}
+    assert _benchmark_with(monkeypatch, tmp_path, crashed) == {
+        "status": "failed",
+        "reason": "執行失敗（結束碼 3），原因記在服務日誌",
+    }
 
 
 SPEC = ModelSpec(

@@ -15,7 +15,7 @@
 
 `ASR_ACCESS_TOKEN` 是 `off` 時不檢查，兩種都不用帶。
 
-[`ASR_AGENT_TOKEN`](configuration.md#代理專用權杖) 是給 AI 代理用的第二組權杖，同樣放在 `Authorization: Bearer`。它只能做這些事：所有 `GET`，以及送出辨識（`POST /api/jobs`）、計算熱詞（`POST /api/hotwords/count`）、替說話者改名（`PATCH /api/jobs/{id}/speakers/{speaker_id}`）、燒錄字幕（`POST /api/jobs/{id}/renders`）。其他寫入（包括取消工作與刪除燒好的影片）回 403 與 `{"detail": "代理專用權杖不能做這件事，請在網頁操作"}`，也不能用來登入網頁。
+[`ASR_AGENT_TOKEN`](configuration.md#代理專用權杖) 是給 AI 代理用的第二組權杖，同樣放在 `Authorization: Bearer`。它只能做這些事：所有 `GET`，以及送出辨識（`POST /api/jobs`）、計算熱詞（`POST /api/hotwords/count`）、替說話者改名（`PATCH /api/jobs/{id}/speakers/{speaker_id}`）、燒錄字幕（`POST /api/jobs/{id}/renders`）。其他寫入（包括取消工作、刪除燒好的影片與登出其他瀏覽器）回 403 與 `{"detail": "代理專用權杖不能做這件事，請在網頁操作"}`，也不能用來登入網頁。
 
 ```bash
 curl -H "Authorization: Bearer $ASR_ACCESS_TOKEN" http://127.0.0.1:7860/api/jobs
@@ -29,8 +29,9 @@ curl -H "Authorization: Bearer $ASR_ACCESS_TOKEN" http://127.0.0.1:7860/api/jobs
 | --- | --- |
 | 400 | 請求的 `Host` 標頭（網址裡的主機名稱）不在 `.env` 的 `ASR_ALLOWED_HOSTS` 裡；任何路徑都一樣，curl 等程式也是，見[設定](configuration.md#接受的主機名稱)；或需要權杖的請求帶了一個以上的 `Authorization` 標頭：`{"detail": "請求只能帶一個 Authorization 標頭"}` |
 | 401 | 需要權杖卻沒有帶正確的權杖：`{"detail": "需要存取權杖"}` 與 `WWW-Authenticate: Bearer` |
-| 403 | 瀏覽器從其他網站送來的 `POST`、`PUT`、`PATCH`、`DELETE`：有 `Sec-Fetch-Site` 時它是 `cross-site` 或 `same-site`；以 http 從其他電腦開啟、瀏覽器不送這個標頭時，`Origin` 的主機名稱與埠號和 `Host` 不同，或 `Origin` 是 `null`。curl 等不帶 `Origin` 的程式不受影響。或用代理專用權杖做它不能做的事 |
-| 411 | `POST`、`PUT`、`PATCH`、`DELETE` 用了分段傳送（`Transfer-Encoding`）；上傳檔案與 `POST /api/session` 沒有 `Content-Length` 也是 411 |
+| 403 | 瀏覽器從其他網站送來的 `POST`、`PUT`、`PATCH`、`DELETE`：有 `Sec-Fetch-Site` 時它是 `cross-site` 或 `same-site`；以 http 從其他電腦開啟、瀏覽器不送這個標頭時，`Origin` 的主機名稱與埠號和 `Host` 不同、是 `null` 或格式不對。curl 等不帶 `Origin` 的程式不受影響。或用代理專用權杖做它不能做的事 |
+| 408 | 請求內容傳到一半，超過 60 秒沒有收到任何資料；服務停止接收並關閉連線，請重新送出。持續有資料進來的慢速上傳不受影響 |
+| 411 | `POST`、`PUT`、`PATCH`、`DELETE` 用了分段傳送（`Transfer-Encoding`）；上傳檔案（`POST /api/jobs`、`POST /api/jobs/{id}/renders`）與 `POST /api/session` 沒有 `Content-Length` 也是 411 |
 | 413 | 請求內容超過上限，還沒讀內容就拒絕：`PUT /api/jobs/{id}/transcript` 約 140 MB，其他 JSON 請求約 1.3 MB，上傳檔案見各端點 |
 | 422 | 欄位缺少或型別錯誤，`detail` 是陣列，每項有 `type`、`loc`、`msg`，不會回傳送來的值；數字欄位不接受 `NaN` 與 `Infinity` |
 | 500 | 服務發生未預期的錯誤：`{"detail": "服務發生未預期的錯誤，原因記在服務日誌"}`，細節只記在日誌 |
@@ -55,6 +56,8 @@ curl -o meeting.srt http://127.0.0.1:7860/api/jobs/<id>/export/srt
 | `GET` | [`/metrics`](#get-metrics) | 給監控系統抓取的指標 |
 | `POST` | [`/api/session`](#post-apisession) | 用存取權杖登入網頁 |
 | `DELETE` | [`/api/session`](#delete-apisession) | 登出網頁 |
+| `GET` | [`/api/sessions`](#get-apisessions) | 目前有幾個瀏覽器登入中 |
+| `DELETE` | [`/api/sessions`](#delete-apisessions) | 登出其他瀏覽器 |
 | `POST` | [`/api/client-errors`](#post-apiclient-errors) | 網頁回報錯誤到日誌 |
 | `GET` | [`/api/config`](#get-apiconfig) | 模型、硬體與各項功能的狀態，匯出格式與上限 |
 | `GET` | [`/api/update`](#get-apiupdate) | 檢查有沒有新版 |
@@ -114,7 +117,7 @@ curl -o meeting.srt http://127.0.0.1:7860/api/jobs/<id>/export/srt
 **請求：** JSON `{"token": "<ASR_ACCESS_TOKEN 的值>"}`，權杖前後的空白與換行會先去掉。
 
 **回應：**
-- 204：設定登入 cookie，`HttpOnly`、`SameSite=Strict`、保留 30 天。網頁以 HTTP 開啟時叫 `breeze_asr_session`；以 HTTPS 開啟時叫 `__Host-breeze_asr_session` 並加上 `Secure`。每次登入都是新的隨機值，不是權杖本身；服務只在 `ASR_DATA_DIR/sessions.json` 存它的雜湊與到期時間，重新啟動後仍然有效，改掉 `ASR_ACCESS_TOKEN` 後全部失效。
+- 204：設定登入 cookie，`HttpOnly`、`SameSite=Strict`、保留 30 天。網頁以 HTTP 開啟時叫 `breeze_asr_session`；以 HTTPS 開啟時叫 `__Host-breeze_asr_session` 並加上 `Secure`。每次登入都是新的隨機值，不是權杖本身，同一個瀏覽器原本的登入同時失效；服務只在 `ASR_DATA_DIR/sessions.json` 存它的雜湊與到期時間，重新啟動後仍然有效，改掉 `ASR_ACCESS_TOKEN` 後全部失效。
 - 401：權杖不正確
 - 403：輸入的是 `ASR_AGENT_TOKEN`，代理專用權杖不能登入網頁
 - 404：服務沒有設定存取權杖（`ASR_ACCESS_TOKEN=off`）
@@ -128,6 +131,20 @@ curl -o meeting.srt http://127.0.0.1:7860/api/jobs/<id>/export/srt
 
 **回應：**
 - 204：已登出；沒有登入時也一樣
+- 404：服務沒有設定存取權杖（`ASR_ACCESS_TOKEN=off`）
+
+### GET /api/sessions
+
+**回應：**
+- 200：`{"count": 2}`，目前登入中的瀏覽器數，包含送出這個請求的瀏覽器；服務不記錄是哪些裝置
+- 404：服務沒有設定存取權杖（`ASR_ACCESS_TOKEN=off`）
+
+### DELETE /api/sessions
+
+讓送出這個請求的瀏覽器以外的登入全部在服務端失效。用 `Authorization: Bearer` 呼叫而沒有帶登入 cookie 時，所有瀏覽器都會登出。代理專用權杖不能用。
+
+**回應：**
+- 200：`{"count": 1}`，剩下幾個瀏覽器登入中
 - 404：服務沒有設定存取權杖（`ASR_ACCESS_TOKEN=off`）
 
 ### POST /api/client-errors
@@ -218,7 +235,7 @@ curl -o meeting.srt http://127.0.0.1:7860/api/jobs/<id>/export/srt
 - 取代規則最多 500 條；`find` 不可空白，`find` 與 `replace` 各最多 100 字；`replace` 可以是空字串（刪掉那段文字）；兩者相同的規則會略過。
 - 連續空白與換行會合併成一個空格。
 
-取代規則會自動套用到之後完成的辨識結果（在加標點之前），依清單順序逐條取代；已有的結果不受影響。
+取代規則會自動套用到之後完成的辨識結果（在加標點之前）：每個位置只套清單裡第一條符合的規則，取代後的文字不會再被其他規則取代。已有的結果不受影響。
 
 **回應：**
 - 200：儲存後的詞彙表

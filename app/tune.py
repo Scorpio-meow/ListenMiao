@@ -165,11 +165,6 @@ def _run_module(timeout: int, module: str, *args: str) -> subprocess.CompletedPr
     )
 
 
-def _stderr_tail(proc: subprocess.CompletedProcess) -> str:
-    lines = [line for line in proc.stderr.strip().splitlines() if line.strip()]
-    return lines[-1][:300] if lines else f"結束代碼 {proc.returncode}"
-
-
 def _last_json_line(proc: subprocess.CompletedProcess) -> dict:
     return json.loads(proc.stdout.strip().splitlines()[-1])
 
@@ -181,7 +176,7 @@ def _detect_in_subprocess() -> dict:
         raise TuningError(f"偵測硬體超過 {_DETECT_TIMEOUT_SECONDS} 秒仍未完成") from exc
     if proc.returncode != 0:
         log.error("偵測硬體失敗（結束代碼 %d），完整錯誤輸出：\n%s", proc.returncode, proc.stderr.strip())
-        raise TuningError(f"偵測硬體失敗：{_stderr_tail(proc)}")
+        raise TuningError(f"偵測硬體失敗（結束碼 {proc.returncode}），原因記在服務日誌")
     log_stderr(log, "偵測硬體", proc.stderr)
     return _last_json_line(proc)
 
@@ -380,7 +375,7 @@ def _benchmark(candidate: _Candidate, model_dir: Path, spec: ModelSpec, settings
         log.warning(
             "實測 %s 失敗（結束代碼 %d），完整錯誤輸出：\n%s", candidate.label, proc.returncode, proc.stderr.strip()
         )
-        return {"status": "failed", "reason": f"執行失敗：{_stderr_tail(proc)}"}
+        return {"status": "failed", "reason": f"執行失敗（結束碼 {proc.returncode}），原因記在服務日誌"}
     log_stderr(log, f"實測 {candidate.label}", proc.stderr)
     return {"status": "measured", **_last_json_line(proc)}
 

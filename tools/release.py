@@ -90,7 +90,7 @@ def notes(tag: str) -> str:
 
 
 def pins(text: str, repo: str) -> list[str]:
-    pattern = rf"{re.escape(repo)}(?:@|/tree/|/blob/|/)(v\d+(?:\.\d+)+)|--pin (v\d+(?:\.\d+)+)"
+    pattern = rf"{re.escape(repo)}(?:@|/tree/|/blob/|/)(v\d+(?:\.\d+)+)|--(?:pin|branch) (v\d+(?:\.\d+)+)"
     return [link or flag for link, flag in re.findall(pattern, text)]
 
 

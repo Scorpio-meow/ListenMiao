@@ -103,6 +103,7 @@ jobs:
         uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302
         with:
           images: ghcr.io/${{ github.repository }}
+          flavor: latest=${{ matrix.variant == 'cpu' && 'auto' || 'false' }}
           tags: |
             type=semver,pattern={{version}},suffix=-${{ matrix.variant }}
             type=raw,value=${{ matrix.variant }}
@@ -112,7 +113,9 @@ jobs:
           context: .
           platforms: linux/amd64
           build-args: TORCH_GROUP=${{ matrix.torch-group }}
+          no-cache: true
           push: true
+          sbom: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
       - id: image

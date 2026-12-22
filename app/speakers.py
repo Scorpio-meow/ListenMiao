@@ -4,7 +4,6 @@ import collections
 import contextlib
 import json
 import logging
-import os
 import subprocess
 import sys
 import threading
@@ -14,6 +13,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 
 from .catalog import HubFile, SpeakerConfig
+from .config import environment_without_secrets
 from .logsetup import log_stderr
 from .transcript import Segment, Speaker, Transcript
 from .voices import Match, VoiceLibrary, Voiceprint
@@ -61,7 +61,7 @@ class DiarizationRun:
             text=True,
             encoding="utf-8",
             errors="replace",
-            env={**os.environ, "PYTHONIOENCODING": "utf-8"},
+            env={**environment_without_secrets(), "PYTHONIOENCODING": "utf-8"},
         )
         self._readers = [
             threading.Thread(target=self._read_stdout, name="diarization-stdout", daemon=True),

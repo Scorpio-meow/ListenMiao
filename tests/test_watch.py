@@ -1,3 +1,4 @@
+import errno
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -121,7 +122,7 @@ def test_results_that_cannot_be_written_are_retried_without_transcribing_again(t
     job.transcript = Transcript("你好", [Segment(0.0, 1.0, "你好", None)], 1.0, 0.1, None, None)
 
     def refuse(path, content):
-        raise OSError("資料夾唯讀")
+        raise OSError(errno.EROFS, "資料夾唯讀", "/srv/secret/a.wav.txt")
 
     with monkeypatch.context() as patched, caplog.at_level("WARNING", logger="app.watch"):
         patched.setattr(watch_module, "write_atomic", refuse)
@@ -129,6 +130,7 @@ def test_results_that_cannot_be_written_are_retried_without_transcribing_again(t
             watcher.scan()
     assert submitted == [source]
     assert "資料夾唯讀" in watcher.status()["error"]
+    assert "secret" not in watcher.status()["error"]
     assert sum("資料夾唯讀" in record.getMessage() for record in caplog.records) == 1
     watcher.scan()
     assert output_path(source, "srt").exists()
@@ -151,7 +153,7 @@ def test_a_file_whose_error_cannot_be_written_does_not_block_the_files_after_it(
 
     def refuse(path, content):
         refused.append(path.name)
-        raise OSError("資料夾唯讀")
+        raise OSError(errno.EROFS, "資料夾唯讀", "/srv/secret/a.wav.txt")
 
     watcher = FolderWatcher(WatchSettings(tmp_path, "org/model", "auto", True, ("srt",), 1), queue, enqueue, "Font")
     broken = tmp_path / "a.wav"
@@ -193,7 +195,7 @@ def test_a_hotword_rejection_whose_error_file_cannot_be_written_is_retried(tmp_p
         return job
 
     def refuse(path, content):
-        raise OSError("資料夾唯讀")
+        raise OSError(errno.EROFS, "資料夾唯讀", "/srv/secret/a.wav.txt")
 
     watcher = FolderWatcher(WatchSettings(tmp_path, "org/model", "auto", True, ("srt",), 1), queue, enqueue, "Font")
     source = tmp_path / "a.wav"
@@ -224,7 +226,7 @@ def test_a_remembered_rejection_is_judged_again_once_the_folder_is_writable(tmp_
         return job
 
     def refuse(path, content):
-        raise OSError("磁碟已滿")
+        raise OSError(errno.ENOSPC, "磁碟已滿")
 
     watcher = FolderWatcher(WatchSettings(tmp_path, "org/model", "auto", True, ("srt",), 1), queue, enqueue, "Font")
     source = tmp_path / "a.wav"

@@ -48,7 +48,7 @@ A local web app for transcribing speech with the Breeze ASR 25/26 models: wavefo
 
 ### 2. 安裝並啟動
 
-安裝腳本會自動安裝 [uv](https://docs.astral.sh/uv/) 與符合顯示卡的 PyTorch（CPU、CUDA 或 ROCm），並從 `.env.example` 建立 `.env`。
+安裝腳本會自動安裝 [uv](https://docs.astral.sh/uv/) 與符合顯示卡的 PyTorch（CPU、CUDA 或 ROCm），並從 `.env.example` 建立 `.env`。預設只有這台電腦連得到、不用權杖；電腦有別人的帳號時，請在啟動前設定[存取權杖](docs/configuration.md#存取權杖)，否則其他帳號開網頁就能讀你的逐字稿。
 
 **Windows**：在專案根目錄開 PowerShell 執行下面的指令，裝好後點桌面的「ListenMiao」捷徑啟動。
 
@@ -93,7 +93,7 @@ NVIDIA、AMD 顯示卡與 GitHub 發布的映像檔，見[部署](docs/deploymen
 服務啟動後，安裝 [Agent Skill](docs/cli.md#agent-skill)，Claude Code、Codex 等 AI 工具就能幫你轉逐字稿、替說話者改名、整理會議紀錄與燒錄字幕。
 
 ```bash
-bunx skills add Scorpio-meow/ListenMiao@v0.7.28 --skill listenmiao -g
+bunx skills add Scorpio-meow/ListenMiao@v0.7.29 --skill listenmiao -g
 ```
 
 指令裡的 `@v版本` 固定裝那個發布版的 Skill（需要 `skills` 1.8.0 以上）。沒有 [Bun](https://bun.sh) 的話，把 `bunx` 換成 `npx`。各工具的資料夾、手動安裝與更新方式見[安裝 Skill](docs/cli.md#安裝-skill)。服務設了存取權杖時，可以另外設一組只給 AI 用的[代理專用權杖](docs/configuration.md#代理專用權杖)，AI 就不能改詞彙表、語者庫或服務設定。

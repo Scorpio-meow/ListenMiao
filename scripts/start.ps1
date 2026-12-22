@@ -81,15 +81,30 @@ if ($LASTEXITCODE -ne 0) {
 $data = $dataDir | ConvertFrom-Json
 $logs = Join-Path $data "logs"
 
+function Get-RealPath([string]$path) {
+    $full = [IO.Path]::GetFullPath([IO.Path]::Combine((Get-Location).ProviderPath, $path)) -replace "(?<=[^:])\\$"
+    $item = Get-Item -LiteralPath $full -Force
+    while ($item.LinkType -in "Junction", "SymbolicLink") {
+        $item = Get-Item -LiteralPath ([IO.Path]::Combine((Split-Path -LiteralPath $item.FullName), @($item.Target)[0])) -Force
+    }
+    return $item.FullName
+}
+
+function Read-Access([string]$path) {
+    if ($PSVersionTable.PSEdition -eq "Core") {
+        return Get-Acl -LiteralPath $path
+    }
+    if ([IO.Directory]::Exists($path)) {
+        return [IO.Directory]::GetAccessControl($path, "Access")
+    }
+    return [IO.File]::GetAccessControl($path, "Access")
+}
+
 function Protect-Private([string]$path, [string]$inherit) {
     $owners = @([Security.Principal.WindowsIdentity]::GetCurrent().User.Value, "S-1-5-18", "S-1-5-32-544") | Sort-Object -Unique
     $flags = if ($inherit) { "ContainerInherit, ObjectInherit" } else { "None" }
-    $acl = if ($PSVersionTable.PSEdition -eq "Core") {
-        Get-Acl -LiteralPath $path
-    } else {
-        $full = [IO.Path]::GetFullPath([IO.Path]::Combine((Get-Location).ProviderPath, $path))
-        if ([IO.Directory]::Exists($full)) { [IO.Directory]::GetAccessControl($full, "Access") } else { [IO.File]::GetAccessControl($full, "Access") }
-    }
+    $path = Get-RealPath $path
+    $acl = Read-Access $path
     $rules = @($acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier]))
     $holders = ($rules | ForEach-Object { $_.IdentityReference.Value } | Sort-Object) -join ","
     $loose = @($rules | Where-Object {
@@ -107,6 +122,43 @@ function Protect-Private([string]$path, [string]$inherit) {
         throw "icacls 結束代碼 $LASTEXITCODE"
     }
     return $true
+}
+
+function Get-OtherWriter([string]$path) {
+    $ignored = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value, "S-1-5-18", "S-1-5-32-544", "S-1-3-0"
+    $writing = [int][Security.AccessControl.FileSystemRights]"Write, Delete, DeleteSubdirectoriesAndFiles, ChangePermissions, TakeOwnership" -bor 0x50000000
+    $rules = (Read-Access $path).GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])
+    return $rules | Where-Object {
+        $_.AccessControlType -eq "Allow" -and ([int]$_.FileSystemRights -band $writing) -and $_.IdentityReference.Value -notin $ignored
+    } | ForEach-Object { $_.IdentityReference.Value } | Sort-Object -Unique
+}
+
+function Protect-Program([string]$path) {
+    $path = Get-RealPath $path
+    $others = @(Get-OtherWriter $path)
+    if (-not $others) {
+        return $false
+    }
+    $me = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+    icacls $path /inheritance:d /Q | Out-Null
+    if ($LASTEXITCODE -eq 0) {
+        icacls $path /remove:g ($others | ForEach-Object { "*$_" }) /grant:r "*${me}:(OI)(CI)F" ($others | ForEach-Object { "*${_}:(OI)(CI)RX" }) /Q | Out-Null
+    }
+    if ($LASTEXITCODE -ne 0) {
+        throw "icacls 結束代碼 $LASTEXITCODE"
+    }
+    if (Get-OtherWriter $path) {
+        throw "其他帳號仍能修改"
+    }
+    return $true
+}
+
+try {
+    if (Protect-Program $root) {
+        Write-Host "已把 ListenMiao 資料夾改成只有你的帳號、SYSTEM 與 Administrators 能修改，其他帳號只能讀取"
+    }
+} catch {
+    Show-Warning "無法把 ListenMiao 資料夾改成其他帳號只能讀取：$_"
 }
 
 New-Item -ItemType Directory -Force $data | Out-Null

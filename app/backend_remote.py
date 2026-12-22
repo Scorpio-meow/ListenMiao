@@ -1,11 +1,13 @@
 from __future__ import annotations
 
 import io
+import json
 import logging
 import math
 import time
 import wave
 from collections.abc import Callable
+from urllib.parse import quote
 
 import httpx
 import numpy as np
@@ -21,6 +23,8 @@ log = logging.getLogger(__name__)
 _DONE = "done"
 _FAILED = frozenset({"error", "failed", "cancelled", "canceled"})
 _LOGGED_REPLY_CHARACTERS = 300
+_MAX_REPLY_MB = 64
+_MAX_REPLY_BYTES = _MAX_REPLY_MB * 1024 * 1024
 
 
 class RemoteError(RuntimeError):
@@ -41,7 +45,7 @@ def _wav_bytes(audio: np.ndarray) -> bytes:
 def _client(remote: RemoteBackend) -> httpx.Client:
     return httpx.Client(
         base_url=remote.url,
-        headers={"Authorization": f"Bearer {remote.api_key}"},
+        headers={"Authorization": f"Bearer {remote.api_key}", "Accept-Encoding": "identity"},
         timeout=remote.timeout_seconds,
     )
 
@@ -50,21 +54,35 @@ def _shown(text: str) -> str:
     return one_line(text[:_LOGGED_REPLY_CHARACTERS])
 
 
-def _check(response: httpx.Response, action: str) -> dict:
-    if response.status_code >= 400:
-        log.warning("遠端服務%s失敗（HTTP %d）：%s", action, response.status_code, _shown(response.text))
-        raise RemoteError(f"遠端服務{action}失敗（HTTP {response.status_code}），原因記在服務日誌")
+def _request(client: httpx.Client, seconds: float, action: str, method: str, path: str, **content) -> object:
+    with client.stream(method, path, **content) as response:
+        if response.headers.get("content-encoding", "identity") != "identity":
+            log.warning("遠端服務%s的回應用了沒有要求的壓縮格式", action)
+            raise RemoteError(f"遠端服務{action}的回應用了沒有要求的壓縮格式")
+        deadline = time.monotonic() + seconds
+        body = bytearray()
+        for chunk in response.iter_bytes():
+            body += chunk
+            if len(body) > _MAX_REPLY_BYTES:
+                log.warning("遠端服務%s的回應超過 %d MB，已停止讀取", action, _MAX_REPLY_MB)
+                raise RemoteError(f"遠端服務{action}的回應超過 {_MAX_REPLY_MB} MB")
+            if time.monotonic() > deadline:
+                raise httpx.ReadTimeout(f"超過 {seconds:g} 秒還沒收完回應")
+    status = response.status_code
+    if status >= 400:
+        log.warning("遠端服務%s失敗（HTTP %d）：%s", action, status, _shown(body.decode("utf-8", errors="replace")))
+        raise RemoteError(f"遠端服務{action}失敗（HTTP {status}），原因記在服務日誌")
     try:
-        return response.json()
+        return json.loads(body)
     except ValueError as exc:
-        log.warning("遠端服務%s的回應不是 JSON（HTTP %d）：%s", action, response.status_code, _shown(response.text))
-        raise RemoteError(f"遠端服務{action}的回應不是 JSON（HTTP {response.status_code}）") from exc
+        log.warning("遠端服務%s的回應不是 JSON（HTTP %d，%d 位元組）", action, status, len(body))
+        raise RemoteError(f"遠端服務{action}的回應不是 JSON（HTTP {status}）") from exc
 
 
-def _reply(response: httpx.Response, action: str) -> dict:
-    data = _check(response, action)
+def _reply(client: httpx.Client, seconds: float, action: str, method: str, path: str, **content) -> dict:
+    data = _request(client, seconds, action, method, path, **content)
     if not isinstance(data, dict):
-        log.warning("遠端服務%s的回應不是 JSON 物件：%s", action, _shown(response.text))
+        log.warning("遠端服務%s的回應不是 JSON 物件，而是 %s", action, type(data).__name__)
         raise RemoteError(f"遠端服務{action}的回應不是 JSON 物件")
     return data
 
@@ -74,13 +92,16 @@ def _chunk(item: dict) -> tuple[float, float | None, str]:
     end = float(item["end_time"]) if item.get("end_time") is not None else None
     if not math.isfinite(start) or (end is not None and not math.isfinite(end)):
         raise ValueError(f"時間不是有限的數字：{start!r}、{end!r}")
-    return start, end, str(item.get("text", ""))
+    text = item.get("text")
+    if text is not None and not isinstance(text, str):
+        raise TypeError("text 不是文字")
+    return start, end, text or ""
 
 
 def check_health(remote: RemoteBackend) -> None:
     try:
         with _client(remote) as client:
-            _check(client.get("/health"), "健康檢查")
+            _request(client, remote.timeout_seconds, "健康檢查", "GET", "/health")
     except httpx.HTTPError as exc:
         log.warning("連不上遠端服務 %s：%s", remote.url, exc)
         raise RemoteError("連不上遠端服務，原因記在服務日誌") from exc
@@ -98,25 +119,31 @@ def transcribe(
     try:
         with _client(remote) as client:
             created = _reply(
-                client.post(
-                    "/v1/transcribe/jobs",
-                    data=fields,
-                    files={"file": ("audio.wav", _wav_bytes(audio), "audio/wav")},
-                ),
+                client,
+                remote.timeout_seconds,
                 "建立工作",
+                "POST",
+                "/v1/transcribe/jobs",
+                data=fields,
+                files={"file": ("audio.wav", _wav_bytes(audio), "audio/wav")},
             )
             job_id = created.get("job_id")
-            if job_id in (None, ""):
-                log.warning("遠端服務建立工作的回應沒有 job_id：%s", _shown(str(created)))
-                raise RemoteError("遠端服務建立工作的回應沒有 job_id")
+            if not str(job_id if job_id is not None else "").strip("."):
+                log.warning("遠端服務建立工作的回應沒有可用的 job_id")
+                raise RemoteError("遠端服務建立工作的回應沒有可用的 job_id")
             log.info("遠端服務 %s 建立工作 %s", remote.url, _shown(str(job_id)))
+            job_path = f"/v1/transcribe/jobs/{quote(str(job_id), safe='')}"
             deadline = time.monotonic() + remote.job_timeout_seconds
             failing_since = None
             while True:
                 try:
                     job = _reply(
-                        client.get(f"/v1/transcribe/jobs/{job_id}", params={"include_segments": "true"}),
+                        client,
+                        remote.timeout_seconds,
                         "查詢工作",
+                        "GET",
+                        job_path,
+                        params={"include_segments": "true"},
                     )
                 except httpx.TransportError as exc:
                     now = time.monotonic()
@@ -152,7 +179,7 @@ def transcribe(
     try:
         chunks = [_chunk(item) for item in job.get("segments") or []]
     except (KeyError, TypeError, ValueError) as exc:
-        log.warning("遠端服務回傳的段落格式不符：%s", _shown(repr(exc)))
+        log.warning("遠端服務回傳的段落格式不符（%s）", type(exc).__name__)
         raise RemoteError("遠端服務回傳的段落格式不符，原因記在服務日誌") from exc
     segments = chunk_segments(sorted(chunks, key=lambda chunk: chunk[0]), audio_seconds)
     return segments, "\n".join(s.text for s in segments)

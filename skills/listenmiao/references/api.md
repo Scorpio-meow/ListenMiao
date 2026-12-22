@@ -1,14 +1,14 @@
 # HTTP API
 
-Use the API only for what `<asr>` does not cover: editing segment text or timing, counting hotword tokens, and (when the user asks) retuning, switching the hardware profile or updating. The full, machine-readable spec is `docs/openapi.yaml` in the install folder, which matches the running service, or <https://raw.githubusercontent.com/Scorpio-meow/ListenMiao/v0.7.28/docs/openapi.yaml> for the release this skill came with; it is long, so search it for the operation you need instead of reading it whole.
+Use the API only for what `<asr>` does not cover: editing segment text or timing, counting hotword tokens, and (when the user asks) retuning, switching the hardware profile or updating. The full, machine-readable spec is `docs/openapi.yaml` in the install folder, which matches the running service, or <https://raw.githubusercontent.com/Scorpio-meow/ListenMiao/v0.7.29/docs/openapi.yaml> for the release this skill came with; it is long, so search it for the operation you need instead of reading it whole.
 
 All paths except `/metrics` are under `/api` on the service URL. Errors come back as `{"detail": "<reason>"}` (422 validation errors: `detail` is a list).
 
 ## Authentication and host names
 
-- When the service has an access token, send `Authorization: Bearer <token>` on every request except `GET /api/health` and `GET /metrics`: `$ASR_AGENT_TOKEN` when it is set and not `off`, otherwise `$ASR_ACCESS_TOKEN`. Reference the environment variable; never paste the token into a command line you show the user, and send it only to the service named by `ASR_HOST` and `ASR_PORT`.
+- When the service has an access token, send `Authorization: Bearer <token>` on every request except `GET /api/health` and `GET /metrics`: `$ASR_AGENT_TOKEN` when it is set and not `off`, otherwise `$ASR_ACCESS_TOKEN` if the user already put it in your environment. If neither is set, ask the user to set `ASR_AGENT_TOKEN`; don't look for a token or open `.env`. Reference the environment variable; never paste the token into a command line you show the user, and send it only to the service named by `ASR_HOST` and `ASR_PORT`.
 - The agent token (`ASR_AGENT_TOKEN`) may only make `GET` requests, `POST /api/jobs`, `POST /api/hotwords/count`, `PATCH /api/jobs/{id}/speakers/{speaker_id}` and `POST /api/jobs/{id}/renders`. Every other write, including cancelling a job or a burn-in, answers 403 `代理專用權杖不能做這件事，請在網頁操作`: stop and tell the user (see `setup.md`, Agent token) instead of switching tokens.
-- `POST /api/session` and `DELETE /api/session` are the web app's login and logout. Login sets a cookie that is new on every login, lasts 30 days and survives service restarts; logout invalidates it on the server and clears it. The agent token can't log in. Clients with a bearer token don't need either.
+- `POST /api/session` and `DELETE /api/session` are the web app's login and logout. Login sets a cookie that is new on every login, lasts 30 days and survives service restarts; logout invalidates it on the server and clears it. `GET /api/sessions` counts the logged-in browsers and `DELETE /api/sessions` logs out all the others. The agent token can't log in or log others out. Clients with a bearer token don't need either.
 - The `Host` you connect with must be in `ASR_ALLOWED_HOSTS`, otherwise every request gets 400. Locally use `127.0.0.1` or `localhost`.
 
 ## Non-ASCII request bodies on Windows

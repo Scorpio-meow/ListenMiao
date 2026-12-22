@@ -408,3 +408,12 @@ def test_uploads_in_progress_count_toward_the_queue_limit(tmp_path):
         queue.reserve()
     queue.release()
     queue.reserve()
+
+
+def test_an_upload_in_progress_keeps_the_service_busy(tmp_path):
+    queue = _queue(tmp_path, FakeInference(finish=True))
+    assert not queue.busy()
+    queue.reserve()
+    assert queue.busy()
+    queue.release()
+    assert not queue.busy()

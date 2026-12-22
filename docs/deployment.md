@@ -13,9 +13,14 @@
 | [macOS 安裝腳本](#macos-安裝腳本) | Apple Silicon 的 Mac | 不用 GPU，以 CPU（OpenVINO）推論 |
 | [Docker](#docker) | 伺服器 | 沒有顯示卡用 `compose.yaml`；NVIDIA 再疊加 `compose.cuda.yaml`，AMD（只限 Linux 主機）再疊加 `compose.rocm.yaml`。不支援 Intel 內顯，Docker Desktop 上只能用 CPU |
 
+不論用哪種方式，先看兩件事：
+
+- 正式使用請下載 [Releases](https://github.com/Scorpio-meow/ListenMiao/releases/latest) 的 `listenmiao-<版本>.zip`，不要用 `git clone`。clone 的資料夾裡有 `.git`，服務行程讀得到裡面的完整歷史與遠端網址（網址裡可能帶著 GitHub 權杖）；zip 只有執行需要的檔案。clone 留給開發用。
+- 電腦上有別人的帳號時，請先設定 [`ASR_ACCESS_TOKEN`](configuration.md#存取權杖)。預設的 `off` 讓這台電腦的每個帳號都能用瀏覽器開啟 `http://127.0.0.1:7860`，讀取、修改所有逐字稿與語者庫；[檔案權限](#檔案權限)擋不住這條路。
+
 ## Windows 安裝腳本
 
-從 [Releases](https://github.com/Scorpio-meow/ListenMiao/releases/latest) 下載 `listenmiao-<版本>.zip` 解壓縮（不需要 git；也可以 clone 本專案）後，在專案根目錄的 PowerShell 執行：
+從 [Releases](https://github.com/Scorpio-meow/ListenMiao/releases/latest) 下載 `listenmiao-<版本>.zip` 解壓縮（不需要 git）後，在專案根目錄的 PowerShell 執行：
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File scripts\install.ps1
@@ -142,7 +147,7 @@ ASR_RENDER_GID=110
 
 | 標籤 | PyTorch |
 | --- | --- |
-| `ghcr.io/<owner>/<repo>:cpu` | CPU |
+| `ghcr.io/<owner>/<repo>:cpu`、`ghcr.io/<owner>/<repo>:latest` | CPU |
 | `ghcr.io/<owner>/<repo>:cuda` | CUDA 13.0 |
 | `ghcr.io/<owner>/<repo>:rocm` | ROCm 7.2 |
 
@@ -169,11 +174,15 @@ docker compose up -d --no-build
 手動驗證需要安裝 [GitHub CLI](https://cli.github.com/)，指令照 [`gh attestation verify`](https://cli.github.com/manual/gh_attestation_verify) 的說明：
 
 ```bash
-gh attestation verify listenmiao-<版本>.zip --repo <owner>/<repo>
-gh attestation verify oci://ghcr.io/<owner>/<repo>:cpu --repo <owner>/<repo>
+gh attestation verify listenmiao-<版本>.zip --repo <owner>/<repo> --cert-identity "https://github.com/<owner>/<repo>/.github/workflows/release.yml@refs/tags/v<版本>"
+gh attestation verify oci://ghcr.io/<owner>/<repo>:<版本>-cpu --repo <owner>/<repo> --cert-identity "https://github.com/<owner>/<repo>/.github/workflows/release.yml@refs/tags/v<版本>"
 ```
 
-驗證通過會列出證明對應的工作流程與提交；失敗時不要使用該檔案。映像檔的標籤可以被改指，要固定在驗證過的內容，可以改用 `ghcr.io/<owner>/<repo>@sha256:<digest>` 這種寫法設定 `ASR_IMAGE`。
+`--cert-identity` 限定簽發者是這個版本標籤上的發布流程，和更新程式檢查的一樣；只給 `--repo` 的話，這個 repo 裡任何一個工作流程簽發的證明都會通過。網址裡 `<owner>/<repo>` 的大小寫要和 GitHub 上相同，`ghcr.io` 後面的則一律小寫。
+
+驗證通過會列出證明對應的工作流程與提交；失敗時不要使用該檔案。映像檔的標籤可以被改指，要固定在驗證過的內容，可以改用 `ghcr.io/<owner>/<repo>@sha256:<digest>` 這種寫法設定 `ASR_IMAGE`，驗證時也把 `:<版本>-cpu` 換成 `@sha256:<digest>`。
+
+0.7.28 之後的映像檔另外附上 SBOM（映像檔裡所有套件與版本的清單），用 `docker buildx imagetools inspect ghcr.io/<owner>/<repo>:cpu --format "{{json .SBOM}}"` 查看。
 
 ### 容器加固
 
@@ -183,6 +192,7 @@ gh attestation verify oci://ghcr.io/<owner>/<repo>:cpu --repo <owner>/<repo>
 - `security_opt: ["no-new-privileges:true"]`：行程不能靠 setuid 之類的方式取得更多權限。
 - `logging: {driver: local}`：容器的終端機輸出改用 Docker 的 [`local` 日誌驅動程式](https://docs.docker.com/engine/logging/drivers/local/)保存，自動輪替並壓縮，預設每個容器保留約 100 MB。Docker 預設的 `json-file` 不輪替，不帶權杖也送得到的請求（例如被拒絕的請求，每次都會記一行日誌）可能慢慢塞滿主機磁碟。
 - 基底映像與 uv 映像在 `Dockerfile` 的 `FROM` 以 `標籤@sha256:…` 固定，Dependabot 的 `docker` 項目會定期提出更新 digest 的 pull request，Python 基底映像的更新不受 7 天冷卻期延後；Python 只跟著 3.12 的更新，不會自動升到 3.13 以上。
+- 建置時會先裝好 Debian 當下的更新（`apt-get upgrade`），發布流程每次都重新執行這一步；自己建置時 Docker 會沿用上次的結果，要拿到新的更新請用 `docker compose build --pull --no-cache`。執行時用不到的 uv 與 pip 不留在映像檔裡。
 
 這次沒有加 `read_only: true`。推論子行程會把 OpenVINO 的用量回報設定寫進家目錄（見 [PRIVACY.md](../PRIVACY.md)），唯讀根目錄會有哪些寫入失敗還沒實測，所以先不加；要自行嘗試的話，需要另外把家目錄與 `/tmp` 掛成可寫的 `tmpfs`，並先確認辨識、轉換模型與燒錄字幕都能完成。
 
@@ -193,6 +203,28 @@ gh attestation verify oci://ghcr.io/<owner>/<repo>:cpu --repo <owner>/<repo>
 ### 權杖與 Docker secrets
 
 `.env` 透過 `env_file` 讀進容器後，`ASR_ACCESS_TOKEN` 會出現在容器的環境變數裡，能執行 `docker inspect listenmiao` 的人都看得到。多人共用的主機上，請限制誰能使用 Docker（加入 `docker` 群組等同於 root），或改用 [Docker secrets](https://docs.docker.com/compose/how-tos/use-secrets/) 把權杖掛成 `/run/secrets/` 底下的檔案。目前服務只從環境變數讀權杖，不會讀 secrets 檔案，所以這次沒有提供現成的設定；單人使用的主機上影響不大。
+
+### 模型下載完後擋下對外連線
+
+所有模型都準備好之後，辨識、分辨說話者與自動標點都不需要連到外面。Linux 主機上可以把容器的對外連線擋掉：
+
+1. 在 `.env` 加上 `HF_HUB_OFFLINE=1`，Hugging Face 的程式就只用已經下載的檔案；執行 `docker compose up -d` 重新建立容器。
+2. 在主機的防火牆擋下容器網段主動發起的連線，網段填 `.env` 的 `ASR_DOCKER_SUBNET`：
+
+   ```bash
+   sudo iptables -I DOCKER-USER -s 192.168.202.0/24 ! -d 192.168.202.0/24 -m conntrack --ctstate NEW -j REJECT
+   ```
+
+3. 確認連不出去，這行指令應該以錯誤結束：
+
+   ```bash
+   docker compose exec listenmiao python -c "import urllib.request; urllib.request.urlopen('https://huggingface.co', timeout=5)"
+   ```
+
+- `DOCKER-USER` 是 Docker 留給使用者放規則的地方，見 Docker 的[防火牆說明](https://docs.docker.com/engine/network/firewall-iptables/)。瀏覽器連進來的請求與回應不受影響。
+- 這條規則重新開機後會消失，要在 Docker 啟動後再加一次。它擋不住容器連到這台主機本身的服務。
+- `models.json` 有 `remote` 模型時要另外放行那台服務；疊加 `compose.remote-net.yaml` 時容器多一個網段，那個網段也要加規則。網頁上的「檢查更新」會連不上 GitHub。
+- 換模型或刪掉快取之後需要重新下載，先拿掉規則與 `HF_HUB_OFFLINE=1`。
 
 ## 第一次啟動
 
@@ -242,7 +274,7 @@ uv sync --frozen
 
 NVIDIA 顯示卡改用 `uv sync --frozen --no-default-groups --group cu130`（AMD 換成 `rocm72`），或重跑安裝腳本。
 
-**Docker**：`git pull` 後 `docker compose up -d --build`；用發布的映像檔則是 `docker compose pull`、`docker compose up -d --no-build`。
+**Docker**：下載新版的 zip 解壓縮，把 `.env`（和你改過的 `models.json`）搬過去，再執行 `docker compose up -d --build`，資料留在 volume 裡不用搬；用 git 取得的改成 `git pull` 後執行同一個指令；用發布的映像檔則是 `docker compose pull`、`docker compose up -d --no-build`。
 
 > [!IMPORTANT]
 > 新版本可能新增 `.env` 變數，見 [CHANGELOG](../CHANGELOG.md)。安裝腳本只在 `.env` 不存在時才建立它；已有 `.env` 時，安裝與啟動腳本會把還沒有的變數依 `.env.example` 補在檔尾並列出來（只取這台電腦的系統用得到的），已經設定的值不會被改。Docker 不經過啟動腳本，缺少新的變數時服務會拒絕啟動並說出缺少哪一個；照 `.env.example` 手動補上，或在主機上執行 `uv run --no-sync python -m app.envfile .env.example .env`。
@@ -267,10 +299,31 @@ NVIDIA 顯示卡改用 `uv sync --frozen --no-default-groups --group cu130`（AM
 
 ### 反向代理與 HSTS
 
-HTTPS 反向代理放在另一個容器（或另一台主機）時，要注意兩件事。
+反向代理要照下面設定。以 nginx 為例，放在提供 HTTPS 的 `server` 區塊裡：
+
+```nginx
+location / {
+    proxy_pass http://127.0.0.1:7860;
+    proxy_set_header Host $http_host;
+    proxy_set_header X-Forwarded-For $remote_addr;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_read_timeout 600s;
+    client_max_body_size 2100m;
+    add_header Strict-Transport-Security "max-age=31536000" always;
+}
+```
+
+- `Host` 要照瀏覽器送來的轉送，連埠號一起。改送代理自己的名稱時，那個名稱不在 `ASR_ALLOWED_HOSTS` 裡就全部回 400；在裡面的話網頁打得開，但服務會把 `Origin` 對不上的登入與寫入當成來自其他網站，回 403。
+- `X-Forwarded-For` 要用連線的來源位址蓋掉，不要把用戶端送來的值照轉或接在後面：這個標頭誰都能自己填，照轉的話，日誌的來源位址與權杖錯誤次數都能偽造。
+- 讀取逾時要夠長：`POST /api/jobs` 要等上傳的檔案解碼完才回應，中間不會送出任何資料，nginx 預設等 60 秒就斷線，長錄音會失敗。上面設 10 分鐘；服務自己最久會等 `ASR_MAX_AUDIO_SECONDS` 加 120 秒，磁碟很慢時可以照這個數字設。
+- 上傳大小的上限要比 `ASR_MAX_UPLOAD_MB` 大一點；nginx 預設只收 1 MB。
+- 不要把 `/api/` 的 http 請求轉址到 https：命令列工具或腳本填錯成 `http://` 時，權杖在轉址之前就已經以明文送出，轉址只會讓人沒發現。http 只轉址網頁，`/api/` 直接拒絕（例如回 403），或乾脆不開 http 的埠。
+- 給 ListenMiao 一個自己的主機名稱（例如 `asr.example.com`）。cookie 不分埠號，同一個名稱上其他埠的服務也會收到 ListenMiao 的登入 cookie，拿到的人就能用它登入。
+
+HTTPS 反向代理放在另一個容器（或另一台主機）時，另外要注意來源位址；HSTS 則不論放哪裡都要看。
 
 - 來源位址：uvicorn 預設只信任 `127.0.0.1` 與 `::1` 送來的 `X-Forwarded-For`、`X-Forwarded-Proto`（見 uvicorn 的[設定說明](https://www.uvicorn.org/settings/)：`--forwarded-allow-ips` 預設讀 `$FORWARDED_ALLOW_IPS`，沒設定才用這兩個位址）。代理在別的容器時，日誌的來源位址會是代理的位址，HTTPS 的判斷也不準；權杖錯誤次數也依來源位址計算，所有人共用代理的位址，一個人連錯 10 次，所有人都要等一分鐘。在 `.env` 設定 `FORWARDED_ALLOW_IPS=<代理容器的位址>`（可以是 IP 或網段，多個用逗號分隔；代理容器的位址要固定，例如在 `ASR_DOCKER_SUBNET` 內指定）。不要設成 `*`，除非服務只有代理連得到：任何能直接連到服務的人都能偽造來源位址。
-- HSTS：`Strict-Transport-Security` 交給 HTTPS 反向代理送，ListenMiao 本身不送。HSTS 會套用到整個主機名稱的所有埠，ListenMiao 不知道同一個名稱下還有哪些 http 服務，送出去可能讓同一台電腦上其他只提供 http 的服務打不開。在代理設定時先用較短的 `max-age` 試，確認沒問題再拉長，不要加 `preload`（加入瀏覽器的預載清單後很難撤回）。
+- HSTS：`Strict-Transport-Security` 交給 HTTPS 反向代理送，ListenMiao 本身不送。HSTS 會套用到整個主機名稱的所有埠，ListenMiao 不知道同一個名稱下還有哪些 http 服務，送出去可能讓同一台電腦上其他只提供 http 的服務打不開。在代理設定時先用較短的 `max-age`（例如 300 秒）試，確認沒問題再拉長到一年（`max-age=31536000`）。只有這個名稱底下所有子網域都提供 HTTPS 時才加 `includeSubDomains`，否則只有 http 的子網域會打不開；不要加 `preload`（加入瀏覽器的預載清單後很難撤回）。
 
 ## 從手機或平板使用
 
@@ -345,9 +398,24 @@ ASR_WATCH_SOURCE=/srv/recordings
 
 ## 檔案權限
 
-`.env` 裡有存取權杖與金鑰，資料目錄（`ASR_DATA_DIR`）裡有錄音、逐字稿、語者庫的聲紋與日誌，都只該讓執行服務的帳號讀寫。用啟動腳本啟動時，每次都會檢查這兩者的權限：Windows 只要和下面不同、Linux 與 macOS 只要群組或其他人有任何權限，就改掉並印出一行「已把 … 改成只有你的帳號…」；資料目錄還不存在時會先建立。手動放寬的權限，下次啟動會被改回來。
+`.env` 裡有存取權杖與金鑰，資料目錄（`ASR_DATA_DIR`）裡有錄音、逐字稿、語者庫的聲紋與日誌，都只該讓執行服務的帳號讀寫。用啟動腳本啟動時，每次都會檢查這兩者的權限：Windows 只要和下面不同、Linux 與 macOS 只要群組或其他人有任何權限，就改掉並印出一行「已把 … 改成只有你的帳號…」；資料目錄還不存在時會先建立，是連結（symlink 或 Windows 的 junction）時改的是它指向的資料夾。
+
+**一份 ListenMiao 只給一個帳號執行。** 啟動腳本把 `.env` 與資料目錄留給啟動它的帳號，所以兩個帳號共用同一個資料夾時：
+
+- 第二個帳號讀不到 `.env`，會啟動失敗。
+- 在 Windows 上，第二個帳號用系統管理員身分啟動時，權限會改成它的，換第一個帳號打不開。
+- 手動把權限加回去沒有用，下次啟動會被改回來。
+
+要給兩個帳號用，選一種做法：由一個帳號執行、設定 `ASR_ACCESS_TOKEN`，另一個帳號用瀏覽器開啟；或讓每個帳號在自己的使用者資料夾裡各裝一份，`ASR_PORT` 用不同的埠，逐字稿與語者庫也各自分開。
 
 - **Windows**（`scripts\start.ps1`）：用 `icacls` 讓 `.env` 與資料目錄不再繼承上層資料夾的權限，只給目前的帳號、`SYSTEM` 與 `Administrators` 完全控制，資料目錄裡的檔案與子資料夾跟著繼承。直接建在 `C:\` 底下的資料夾（例如 `C:\code`）預設讓所有登入的使用者都能修改裡面的檔案，同一台電腦的其他帳號就讀寫得到權杖、逐字稿與聲紋。安裝腳本建立 `.env` 後也會先收緊一次。改不成時（例如磁碟不支援權限設定）只顯示警告，服務照樣啟動。
+  - **程式資料夾**：安裝與啟動腳本發現其他帳號能修改 ListenMiao 的資料夾時，把那些帳號改成只能讀取和執行，否則他們改掉裡面的程式，下次啟動就會用你的帳號執行。本來就沒有權限的帳號不會多出權限。第一次改要處理 `.venv` 裡的幾萬個檔案，可能要等十幾秒；之後每次啟動只檢查一下。上層資料夾的權限不會動，能修改上層資料夾的帳號仍可能把整個資料夾換掉；最保險的是把 ListenMiao 放在自己的使用者資料夾裡。
+  - **搬進資料目錄的檔案**：Windows 在同一個磁碟裡搬移檔案時會保留原本的權限，從別處搬進 `data` 的逐字稿或語者庫，其他帳號可能還讀得到，啟動腳本也不會發現（它只檢查資料夾本身）。搬完在專案根目錄執行一次下面的指令，讓檔案改用資料目錄的權限；用複製的就沒有這個問題。`ASR_DATA_DIR` 不是 `data` 時換成它的路徑。
+
+    ```powershell
+    icacls data\* /reset /T /Q
+    ```
+
 - **Linux、macOS**（`scripts/start.sh`）：`.env` 改成 `600`、資料目錄改成 `700`。安裝與啟動腳本檢查 `.env` 時（`python -m app.envfile`），群組或其他人讀寫得到的 `.env` 也會改成 `600`。
 - **Docker**：照 [CPU](#cpu) 一節用 `install -m 600` 建立 `.env`；資料在 Docker 的 volume 裡，主機上只有 root 與能使用 Docker 的人存取得到。Windows 的 Docker Desktop 不經過啟動腳本，在專案根目錄的 PowerShell 執行一次：
 
@@ -378,6 +446,8 @@ ASR_WATCH_SOURCE=/srv/recordings
 - Docker 版的 `compose.yaml` 設了 `stop_grace_period: 15s`：`docker compose stop` 或 `down` 時，辨識中的推論子行程最多等 10 秒結束，日誌會記到「推論行程已結束」。直接用 `docker stop` 時請加 `-t 15`（`docker stop -t 15 listenmiao`），否則 Docker 的預設寬限時間過短，服務會在關閉途中被強制結束。
 
 日誌會記上傳的檔名、工作編號與說話者編號，不記字幕內容、熱詞內容與人名。被拒絕的請求：欄位格式不符時只記欄位名稱；其他情況記錯誤訊息，可能帶有送來的模型名稱、說話者編號、語者庫編號這類識別碼。瀏覽器回報的錯誤照錯誤訊息記下（移除控制字元、每欄最多 1000 字，整個服務每分鐘最多 30 則）。MCP server 的日誌在 MCP 用戶端那邊（標準錯誤）。
+
+Hugging Face 的下載程式另外在 `HF_HOME/xet/logs` 寫自己的日誌（`xet_*.log`），記下載的時間、檔案雜湊、這台電腦上的存放路徑與程式版本，沒有錄音、逐字稿與你上傳的檔名；上面的 `ASR_LOG_*` 管不到它，它會自己清掉舊檔。要整理或轉送日誌、或把日誌附給別人看時，別漏了這個資料夾。
 
 日誌檔放在資料目錄裡，沿用它的權限（見[檔案權限](#檔案權限)）：讀得到資料目錄的帳號就讀得到日誌。Docker 版的終端機輸出由 Docker 保存，能執行 `docker compose logs` 的人都看得到。要把日誌另外送到集中保存或查看的系統：Docker 版把 `compose.yaml` 的 `logging` 換成其他[日誌驅動程式](https://docs.docker.com/engine/logging/configure/)（例如 `journald`、`syslog`、`fluentd`）；Linux 原生執行時，用 systemd 服務執行 `scripts/start.sh`，終端機輸出就會進 journald（`journalctl -u <服務名稱>`），再由 journald 轉送。
 
@@ -418,7 +488,7 @@ NVIDIA 卡的顯示記憶體：
 
 - 同一時間只處理一個辨識工作，其餘排隊；燒錄字幕另外排隊，一次燒一支，可以和辨識同時進行。
 - 重新啟動時還在排隊或處理中的工作會消失；已完成的結果儲存在 `ASR_DATA_DIR/results`，到 `ASR_JOB_TTL_SECONDS` 才刪除。
-- 第一次準備模型需要連上 Hugging Face；之後權重都在本機快取，離線環境可設定 `HF_HUB_OFFLINE=1`。
+- 第一次準備模型需要連上 Hugging Face；之後權重都在本機快取，離線環境可設定 `HF_HUB_OFFLINE=1`；要連防火牆一起擋，見[模型下載完後擋下對外連線](#模型下載完後擋下對外連線)。
 - `.env.example` 的上限是單檔 2 GB、3 小時。近 3 小時的錄音辨識加分辨說話者約需 1 小時以上、各行程記憶體峰值合計約 8 GB；記憶體較少的電腦可以調低 `ASR_MAX_AUDIO_SECONDS`。
 
 ## GPU 支援

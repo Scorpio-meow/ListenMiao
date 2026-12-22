@@ -500,9 +500,9 @@ class InferenceClient:
                 broken = False
             try:
                 self._handle(event)
-            except Exception as exc:
+            except Exception:
                 log.exception("處理推論行程傳來的 %s 事件失敗", event[0])
-                self._fail(event, exc)
+                self._fail(event)
 
     def _handle(self, event: tuple) -> None:
         kind = event[0]
@@ -533,13 +533,13 @@ class InferenceClient:
             pending.error = event[2]
             pending.done.set()
 
-    def _fail(self, event: tuple, exc: Exception) -> None:
+    def _fail(self, event: tuple) -> None:
         if event[0] not in ("done", "failed"):
             return
         with self._lock:
             pending = self._pending.get(event[1])
         if pending is not None:
-            pending.error = f"無法讀取推論行程傳回的結果：{exc}"
+            pending.error = "無法讀取推論行程傳回的結果，原因記在服務日誌"
             pending.done.set()
 
     def _restart_after_crash(self) -> None:

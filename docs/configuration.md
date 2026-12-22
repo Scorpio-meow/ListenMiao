@@ -43,7 +43,7 @@ Windows、macOS、Linux 的設定不完全一樣：`.env.example` 裡行首標�
 | `ASR_MAX_AUDIO_SECONDS` | 音訊長度上限 | `10800` |
 | `ASR_MAX_QUEUE` | 最多可排隊的工作數 | `20` |
 | `ASR_JOB_TTL_SECONDS` | 完成的結果與燒好字幕的影片保留多久，至少 60；結果從最後一次修改起算 | `86400` |
-| `ASR_MAX_RENDER_PIXELS` | 燒錄字幕的影片每秒最多幾個像素（寬 × 高 × 影格率），超過就拒收；6 億涵蓋 4096×2160、60 fps。影片沒標示影格率時只靠下一項限制時間 | `600000000` |
+| `ASR_MAX_RENDER_PIXELS` | 燒錄字幕的影片每秒最多幾個像素（寬 × 高 × 影格率），超過就拒收；6 億涵蓋 4096×2160、60 fps。影格率沒標示或低於 24 fps 時以 24 fps 計算，所以單張畫面最多是這個值的 1/24（預設 2500 萬像素）；解碼時超過也會停止 | `600000000` |
 | `ASR_RENDER_TIMEOUT_RATIO` | 燒錄最久跑影片長度的幾倍（再加 60 秒），超過就中止，避免一支影片卡住後面的燒錄 | `10` |
 
 **字幕字型**（見[部署](deployment.md#字幕字型)）
@@ -130,7 +130,8 @@ Windows、macOS、Linux 的設定不完全一樣：`.env.example` 裡行首標�
 | 本機位址：`127.0.0.1`、`::1`、`localhost` | 不檢查權杖 | 檢查 |
 | 其他位址：`0.0.0.0`、`::`、區網 IP、解析不出來的名稱 | 拒絕啟動 | 檢查 |
 
-- 權杖至少 24 個字元，只能用英文字母、數字與符號，不能有空白。用下面的指令產生隨機字串貼到 `.env`；沒有裝 uv 的電腦（例如只跑 Docker）改用 `openssl rand -base64 32`。
+- 這台電腦還有別人的帳號時，即使只在本機使用也請設定權杖：是 `off` 時，同一台電腦的任何帳號打開 `http://127.0.0.1:7860` 就能讀所有逐字稿、刪除語者庫，[檔案權限](deployment.md#檔案權限)擋不住這條路。
+- 權杖至少 24 個字元，只能用英文字母、數字與符號，不能有空白（權杖放在 HTTP 標頭裡傳送，空白與非英文字元在標頭裡會被截掉或改掉）。權杖含有 `$` 時，`.env` 的值要用單引號包起來，不然 `$` 後面的字會被當成變數名稱而消失；下面的指令產生的字串沒有這個問題。用它產生隨機字串貼到 `.env`；沒有裝 uv 的電腦（例如只跑 Docker）改用 `openssl rand -base64 32`。
 
   ```powershell
   uv run --no-sync python -c "import secrets; print(secrets.token_urlsafe(32))"
@@ -138,10 +139,11 @@ Windows、macOS、Linux 的設定不完全一樣：`.env.example` 裡行首標�
 
 - Docker 版的容器內一律監聽 `0.0.0.0`（`compose.yaml` 固定），所以一定要設定權杖，即使 `ASR_PUBLISH_ADDRESS` 是 `127.0.0.1`。
 - 用 `tailscale serve` 或反向代理開放給其他裝置時，`ASR_HOST` 仍是 `127.0.0.1`，服務不會強制要求權杖，請自己設定（見[部署](deployment.md#從手機或平板使用)）。
-- 權杖如果只用了不到 8 種字元、含 `listenmiao`、`breeze`、`password` 或鍵盤上連續的字（例如 `qwerty`、`123456`），或同一個字元連續出現 4 次以上，服務照樣啟動，但會在日誌記一行警告，請改成上面指令產生的隨機字串。`ASR_ACCESS_TOKEN` 是 `off`、`ASR_ALLOWED_HOSTS` 卻有本機以外的名稱時也會警告。
-- 網頁第一次開啟時要輸入權杖，同一個瀏覽器記住 30 天，到期後要重新輸入。每次登入都發一個新的隨機值當 cookie，服務只在 `ASR_DATA_DIR/sessions.json` 存它的雜湊與到期時間，所以重新啟動服務不用重新登入。按右下角的版本號再按「登出」，這個瀏覽器的登入就在服務端失效；改掉權杖後所有瀏覽器都要重新輸入。
+- 權杖如果只用了不到 8 種字元、含 `listenmiao`、`breeze`、常見密碼（例如 `password`、`changeme`）或鍵盤上連續的字（例如 `qwerty`、`123456`），由同一小段文字重複組成，或同一個字元連續出現 4 次以上，服務照樣啟動，但會在日誌記一行警告，請改成上面指令產生的隨機字串。`ASR_ACCESS_TOKEN` 是 `off`、`ASR_ALLOWED_HOSTS` 卻有本機以外的名稱時也會警告。
+- 網頁第一次開啟時要輸入權杖，同一個瀏覽器記住 30 天，到期後要重新輸入。每次登入都發一個新的隨機值當 cookie，服務只在 `ASR_DATA_DIR/sessions.json` 存它的雜湊與到期時間，所以重新啟動服務不用重新登入。按右下角的版本號再按「登出」，這個瀏覽器的登入就在服務端失效；同一個對話框會顯示另外有幾個瀏覽器登入中，按「登出其他瀏覽器」可以讓它們全部失效。改掉權杖後所有瀏覽器都要重新輸入。
+- 瀏覽器的 cookie 不分埠號：同一台電腦用同一個主機名稱、不同埠執行的其他網站，也會收到 ListenMiao 的登入 cookie。同一台主機上有不信任的網頁服務時，請替 ListenMiao 用另一個主機名稱。
 - 同一個來源位址一分鐘內權杖錯 10 次（網頁登入與程式帶的 `Authorization: Bearer` 合計），這一分鐘內這個位址的網頁登入與帶 `Authorization: Bearer` 的請求一律拒絕，連正確的權杖也一樣；其他位址與已經登入的瀏覽器不受影響。服務在反向代理或 Docker 的連接埠轉送後面時，看到的來源位址可能都一樣，這時等於所有人一起計算（見[部署](deployment.md#反向代理與-hsts)）。
-- 命令列工具與 MCP server 從環境變數讀取權杖，`ASR_AGENT_TOKEN` 有設定時優先用它，否則用 `ASR_ACCESS_TOKEN`；在專案資料夾用 `uv run --env-file .env` 執行時會自動帶上。
+- 命令列工具與 MCP server 從環境變數讀取權杖，`ASR_AGENT_TOKEN` 有設定時優先用它，否則用 `ASR_ACCESS_TOKEN`；命令列工具在專案資料夾用 `uv run --env-file .env` 執行時會自動帶上，MCP server 的寫在 [MCP 設定](cli.md#mcp-server)裡。
 
 ### 代理專用權杖
 
@@ -149,11 +151,11 @@ Windows、macOS、Linux 的設定不完全一樣：`.env.example` 裡行首標�
 
 | 可以 | 不可以（回 403） |
 | --- | --- |
-| 所有查詢；送出辨識、計算熱詞；替說話者改名；燒錄字幕 | 取消工作；刪除燒好的影片；改詞彙表；記住或刪除語者庫裡的人；修改逐字稿內容；更新服務；重新調校或切換硬體設定；登入網頁 |
+| 所有查詢；送出辨識、計算熱詞；替說話者改名；燒錄字幕 | 取消工作；登出其他瀏覽器；刪除燒好的影片；改詞彙表；記住或刪除語者庫裡的人；修改逐字稿內容；更新服務；重新調校或切換硬體設定；登入網頁 |
 
 - 至少 24 個字元，規則和 `ASR_ACCESS_TOKEN` 一樣，而且兩者不能相同；`ASR_ACCESS_TOKEN` 是 `off` 時這裡也必須是 `off`。
 - 要用命令列工具改詞彙表或語者庫時，那一次執行把 `ASR_AGENT_TOKEN` 設成 `off`，或直接在網頁操作。
-- `.env` 同時有兩組權杖時，用 `--env-file .env` 啟動的 MCP server 與 Skill 雖然優先帶代理專用權杖，AI 工具仍可能讀到 `.env` 裡的 `ASR_ACCESS_TOKEN`。要完全隔開，AI 工具的 MCP 設定裡只填 `ASR_AGENT_TOKEN`、`ASR_HOST`、`ASR_PORT`，不要指向服務的 `.env`，並讓 AI 工具讀不到那個檔案。
+- `.env` 同時有兩組權杖時，用 `--env-file .env` 啟動的命令列工具與 Skill 雖然優先帶代理專用權杖，AI 工具仍可能讀到 `.env` 裡的 `ASR_ACCESS_TOKEN`。要完全隔開，MCP 設定只填 `ASR_HOST`、`ASR_PORT`、`ASR_AGENT_TOKEN`（見[命令列、MCP 與 Skill](cli.md#mcp-server)），並讓 AI 工具讀不到服務的 `.env`。
 
 ## `models.json`
 
@@ -221,6 +223,8 @@ Windows、macOS、Linux 的設定不完全一樣：`.env.example` 裡行首標�
 | `job_timeout_seconds` | 一個工作最多等多久；遠端服務卡住時，超過就以錯誤結束，不會擋住後面的工作 |
 
 轉呼叫遠端的模型不支援熱詞；自動標點、取代規則與分辨說話者在本服務執行，照常可用。
+
+遠端服務的單次回應最多 64 MB，整個回應要在 `timeout_seconds` 內收完，而且不能壓縮（`Content-Encoding`）；超過或不符時，工作以錯誤結束。
 
 ### `speakers`
 

@@ -239,3 +239,19 @@ def test_md_escapes_links_and_html_from_the_recording():
     text = render(_without_speakers(segments), "md", ExportContext(title="a[1].m4a", font="Font", video_size=None))
     assert text.startswith("# a\\[1\\].m4a\n")
     assert "請點 \\[這裡\\](http://evil.example) 或 \\<img src=x\\>" in text
+
+
+def test_srt_shows_markup_from_the_recording_as_text():
+    segment = Segment(0.0, 1.0, "a < b <font color=red>x</font> {\\\\an8}y".replace("\\\\", chr(92)), None)
+    text = render(Transcript(segment.text, [segment], 1.0, 0.1, None, None), "srt", CONTEXT)
+    assert "a < b ＜font color=red>x＜/font> ｛" + chr(92) + "an8}y" in text
+
+
+def test_every_format_character_is_treated_as_invisible():
+    import unicodedata
+
+    from app.transcript import visible
+
+    hidden = "".join(map(chr, (0x34F, 0x115F, 0x3164, 0xFFA0, 0x2800, 0x180B, 0xE0080, 0xE01F0, 0xFFFE, 0x1FFFF)))
+    formats = "".join(chr(code) for code in range(0x110000) if unicodedata.category(chr(code)) in ("Cc", "Cf"))
+    assert visible(f"看{hidden}{formats}得見") == "看得見"

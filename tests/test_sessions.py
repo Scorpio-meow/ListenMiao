@@ -125,3 +125,17 @@ def test_empty_session_id_is_never_valid(tmp_path):
     store = SessionStore(tmp_path / "sessions.json", TOKEN, _Clock())
     assert not store.valid("")
     assert not store.remove("")
+
+
+def test_other_browsers_can_be_counted_and_logged_out(tmp_path):
+    clock = _Clock()
+    path = tmp_path / "sessions.json"
+    store = SessionStore(path, TOKEN, clock)
+    mine, phone, tablet = store.create(), store.create(), store.create()
+    assert store.count() == 3
+    assert store.keep_only(["", mine]) == 2
+    assert store.valid(mine)
+    assert not store.valid(phone)
+    assert not SessionStore(path, TOKEN, clock).valid(tablet)
+    clock.now += LIFETIME_SECONDS
+    assert store.count() == 0

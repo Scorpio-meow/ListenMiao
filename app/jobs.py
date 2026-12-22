@@ -309,7 +309,11 @@ class JobQueue:
 
     def busy(self) -> bool:
         with self._cond:
-            return bool(self._pending) or any(j.status is JobStatus.RUNNING for j in self._jobs.values())
+            return (
+                bool(self._pending)
+                or self._reserved > 0
+                or any(j.status is JobStatus.RUNNING for j in self._jobs.values())
+            )
 
     def get(self, job_id: str) -> Job | None:
         with self._cond:
@@ -627,9 +631,9 @@ class JobQueue:
             )
         try:
             labelled, voiceprints, ranking = self._speakers.label(transcript, raw)
-        except Exception as exc:
+        except Exception:
             log.exception("工作 %s 標示說話者失敗", job.id)
-            return replace(transcript, speakers_error=f"標示說話者失敗：{exc}")
+            return replace(transcript, speakers_error="標示說話者失敗，原因記在服務日誌")
         for speaker in labelled.speakers or []:
             if ranking[speaker.id]:
                 log.info(

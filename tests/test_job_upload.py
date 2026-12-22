@@ -302,3 +302,51 @@ def test_a_full_queue_rejects_a_watched_file_before_decoding_it(tmp_path, jobs_d
     with pytest.raises(QueueFull):
         enqueues[0](recording)
     assert len(decoded) == 1
+
+
+def test_a_speaker_count_with_thousands_of_digits_is_refused(service):
+    response = service.post(
+        "/api/jobs",
+        data={"model": MODEL, "speakers": "9" * 5000, "punctuation": "off"},
+        files={"file": ("a.wav", _tone(), "audio/wav")},
+    )
+    assert response.status_code == 400
+
+
+def test_an_endless_page_address_is_not_found(service):
+    assert service.get("/" + "a" * 5000).status_code == 404
+    assert service.get("/icon.svg").headers["content-type"] == "image/svg+xml; charset=utf-8"
+
+
+def test_line_separators_and_blank_letters_are_removed_from_names_and_hotwords(service):
+    from app.main import _clean_filename, _hotwords
+
+    assert _clean_filename("folder/週會\u2028\u3164紀錄\ue0100.m4a") == "週會 紀錄\ue0100.m4a"
+    assert _hotwords("喵喵\u200b、\u202e聽寫\n喵") == "喵喵、聽寫 喵"
+
+
+def test_a_watched_file_waits_while_an_upload_holds_the_last_place(tmp_path, jobs_dir, monkeypatch):
+    import dataclasses
+
+    from app import main as main_module
+    from app.config import WatchSettings
+    from app.jobs import QueueFull
+
+    captured = {}
+
+    class Watcher:
+        def __init__(self, _settings, queue, enqueue, _font) -> None:
+            captured.update(queue=queue, enqueue=enqueue)
+
+    monkeypatch.setattr(main_module, "FolderWatcher", Watcher)
+    watch = WatchSettings(tmp_path, MODEL, "off", False, ("txt",), 5)
+    create_app(dataclasses.replace(_settings(tmp_path), watch=watch))
+    source = tmp_path / "a.wav"
+    source.write_bytes(_tone())
+    queue = captured["queue"]
+    queue.reserve()
+    with pytest.raises(QueueFull):
+        captured["enqueue"](source)
+    queue.release()
+    assert captured["enqueue"](source).filename == "a.wav"
+    assert queue.busy()

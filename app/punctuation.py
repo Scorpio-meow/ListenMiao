@@ -3,7 +3,6 @@ from __future__ import annotations
 import contextlib
 import json
 import logging
-import os
 import subprocess
 import sys
 import threading
@@ -12,6 +11,7 @@ from dataclasses import replace
 from pathlib import Path
 
 from .catalog import PunctuationConfig
+from .config import environment_without_secrets
 from .logsetup import log_stderr
 from .speakers import download_hub_file
 from .transcript import Transcript
@@ -93,7 +93,7 @@ class PunctuationService:
             text=True,
             encoding="utf-8",
             errors="replace",
-            env={**os.environ, "PYTHONIOENCODING": "utf-8"},
+            env={**environment_without_secrets(), "PYTHONIOENCODING": "utf-8"},
         )
         with self._lock:
             self._proc = proc

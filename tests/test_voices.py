@@ -140,3 +140,20 @@ def test_a_voice_that_cannot_be_saved_is_not_remembered(tmp_path, monkeypatch):
     with pytest.raises(OSError):
         library.remember("Bob", _print(BOB))
     assert [(v["name"], v["samples"]) for v in library.entries()] == [("Alice", 1)]
+
+
+def test_names_saved_by_older_versions_are_cleaned_when_loaded(tmp_path):
+    path = tmp_path / "voices.json"
+    VoiceLibrary(path).remember("Alice\u3164\u2028", _print(ALICE))
+    assert [v["name"] for v in VoiceLibrary(path).entries()] == ["Alice"]
+
+
+def test_a_voice_can_be_put_back_to_what_it_was(tmp_path):
+    library = VoiceLibrary(tmp_path / "voices.json")
+    alice = library.remember("Alice", _print(ALICE))
+    before = library.snapshot()
+    library.remember("Alice", _print(BOB))
+    bob = library.remember("Bob", _print(BOB))
+    library.restore(alice["id"], before)
+    library.restore(bob["id"], before)
+    assert [(v["name"], v["samples"]) for v in library.entries()] == [("Alice", 1)]

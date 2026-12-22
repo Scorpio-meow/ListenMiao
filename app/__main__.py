@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING
 import uvicorn
 
 from .config import ConfigError, load_settings
-from .logsetup import log_crashes_to, log_to_file, set_level, setup_logging, versions
+from .logsetup import log_crashes_to, log_to_file, one_line, set_level, setup_logging, versions
 from .main import create_app
 
 if TYPE_CHECKING:
@@ -24,6 +24,7 @@ log = logging.getLogger(__name__)
 _CRASH_LOG = "listenmiao-crash.log"
 _PACKAGES = ("uvicorn", "fastapi", "sherpa-onnx", "imageio-ffmpeg", "huggingface-hub")
 _CTRL_CLOSE_EVENT = 2
+_SHUTDOWN_SECONDS = 10
 _console_handlers: list[object] = []
 
 
@@ -45,10 +46,11 @@ def _watch_console_close(on_close: Callable[[], None]) -> None:
     _console_handlers.append(handler)
 
 
-class _QuietPolling(logging.Filter):
+class _AccessLog(logging.Filter):
     def filter(self, record: logging.LogRecord) -> bool:
         if isinstance(record.args, tuple) and len(record.args) == 5:
-            _, method, path, _, status = record.args
+            client, method, path, http_version, status = record.args
+            record.args = (one_line(client), method, path, http_version, status)
             polling = path in ("/api/config", "/api/jobs") or (
                 path.startswith(("/api/jobs/", "/api/renders/"))
                 and not path.endswith("/file")
@@ -86,7 +88,7 @@ def main() -> None:
         sys.exit(f"設定錯誤：{exc}")
     set_level(settings.log_level)
     path = settings.logs_dir / "listenmiao.log"
-    file_log = log_to_file(path, None, settings.log_file_bytes, settings.log_file_count)
+    log_to_file(path, None, settings.log_file_bytes, settings.log_file_count)
     log_crashes_to(settings.logs_dir / _CRASH_LOG, "主服務行程", settings.log_file_bytes)
     log.info(
         "日誌同時寫入 %s（推論子行程寫入同一資料夾的 inference.log，原生程式碼當掉時的呼叫堆疊寫入 %s 與 inference-crash.log）",
@@ -127,10 +129,10 @@ def main() -> None:
         port=settings.port,
         log_level=settings.log_level.lower(),
         server_header=False,
+        log_config=None,
+        timeout_graceful_shutdown=_SHUTDOWN_SECONDS,
     )
-    logging.getLogger("uvicorn.access").addFilter(_QuietPolling())
-    for name in ("uvicorn", "uvicorn.access"):
-        logging.getLogger(name).addHandler(file_log)
+    logging.getLogger("uvicorn.access").addFilter(_AccessLog())
     sockets = _bind(settings.host, settings.port)
     server = uvicorn.Server(config)
     if args.updatable:

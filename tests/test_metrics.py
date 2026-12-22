@@ -64,7 +64,7 @@ def test_failed_jobs_add_no_audio_or_processing_time(tmp_path):
 
 
 def test_renders_count_waiting_and_finished_work(tmp_path):
-    renders = RenderQueue(tmp_path / "renders", tmp_path, 5, 60, 10.0)
+    renders = RenderQueue(tmp_path / "renders", tmp_path, 5, 60, 10.0, 25_000_000)
     render_id, directory = renders.new_directory()
     renders.submit(render_id, directory, "job", "subtitles", "a.mp4", 1.0)
     assert renders.stats() == RenderStats(queued=1, running=0, finished={})

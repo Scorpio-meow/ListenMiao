@@ -299,7 +299,7 @@ def test_rejected_writes_are_logged_without_the_token(guarded, caplog):
         _login(guarded, TOKEN)
     messages = [r.getMessage() for r in caplog.records]
     assert "POST /api/jobs 被拒絕（401）：Authorization 標頭的存取權杖不正確（testclient）" in messages
-    assert "POST /api/jobs 被拒絕（401）：沒有帶正確的存取權杖" in messages
+    assert "POST /api/jobs 被拒絕（401）：沒有帶正確的存取權杖（testclient）" in messages
     assert "POST /api/session 被拒絕（401）：存取權杖不正確（testclient）" in messages
     assert any(m.startswith("以存取權杖登入") for m in messages)
     assert not any(TOKEN in m or "wrong-token" in m for m in messages)
@@ -332,6 +332,7 @@ AGENT_DENIED = {
     ("PUT", "/api/jobs/{job_id}/transcript"),
     ("POST", "/api/voices"),
     ("DELETE", "/api/voices/{voice_id}"),
+    ("DELETE", "/api/sessions"),
 }
 
 
@@ -463,7 +464,7 @@ def test_client_sends_the_token():
 
 def test_client_explains_a_missing_token():
     client, check = _client(None)
-    with pytest.raises(ServiceError, match="需要存取權杖：請把環境變數 ASR_ACCESS_TOKEN"):
+    with pytest.raises(ServiceError, match="需要存取權杖：請使用者把環境變數 ASR_AGENT_TOKEN"):
         client.jobs()
     assert check.seen == [None]
 
@@ -527,3 +528,29 @@ def test_update_checks_are_reused_for_a_while(open_service, monkeypatch):
     assert open_service.get("/api/update").status_code == 200
     assert open_service.get("/api/update").status_code == 200
     assert len(calls) == 1
+
+
+def test_logging_in_again_replaces_the_old_login_of_the_same_browser(guarded):
+    assert _login(guarded, TOKEN).status_code == 204
+    first = guarded.cookies["breeze_asr_session"]
+    assert _login(guarded, TOKEN).status_code == 204
+    assert guarded.get("/api/sessions").json() == {"count": 1}
+    guarded.cookies.clear()
+    guarded.cookies.set("breeze_asr_session", first)
+    assert guarded.get("/api/jobs").status_code == 401
+
+
+def test_other_browsers_are_logged_out_but_not_this_one(guarded):
+    _login(guarded, TOKEN)
+    phone = TestClient(guarded.app)
+    _login(phone, TOKEN)
+    assert guarded.get("/api/sessions").json() == {"count": 2}
+    assert guarded.delete("/api/sessions").json() == {"count": 1}
+    assert guarded.get("/api/jobs").status_code == 200
+    assert phone.get("/api/jobs").status_code == 401
+
+
+def test_sessions_are_not_visible_without_a_login_or_a_configured_token(guarded, open_service):
+    assert guarded.get("/api/sessions").status_code == 401
+    assert guarded.delete("/api/sessions").status_code == 401
+    assert open_service.get("/api/sessions").status_code == 404

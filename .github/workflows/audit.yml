@@ -2,7 +2,7 @@ name: Audit
 
 on:
   schedule:
-    - cron: "17 3 * * 1"
+    - cron: "17 3 * * *"
   workflow_dispatch:
 
 permissions:
@@ -24,6 +24,7 @@ jobs:
       contents: read
       packages: read
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       - id: image
         run: echo "name=ghcr.io/${GITHUB_REPOSITORY,,}:cpu" >> "$GITHUB_OUTPUT"
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550
@@ -37,5 +38,6 @@ jobs:
           version: v0.77.0
           scanners: vuln
           ignore-unfixed: true
+          trivyignores: .trivyignore.yaml
           exit-code: "1"
           timeout: 30m

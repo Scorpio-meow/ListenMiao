@@ -1295,6 +1295,12 @@ body.locked > :not(#login-dialog):not(#announcer) {
   visibility: hidden;
 }
 
+.logout-pending {
+  max-width: 32rem;
+  margin: 20vh auto 0;
+  padding: 0 16px;
+}
+
 .dialog-head {
   display: flex;
   align-items: center;

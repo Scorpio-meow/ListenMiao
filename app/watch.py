@@ -31,6 +31,10 @@ def error_path(source: Path) -> Path:
     return source.with_name(source.name + ERROR_SUFFIX)
 
 
+def _reason(exc: OSError) -> str:
+    return exc.strerror or type(exc).__name__
+
+
 class FolderWatcher:
     def __init__(
         self,
@@ -66,7 +70,7 @@ class FolderWatcher:
     def status(self) -> dict:
         with self._lock:
             return {
-                "directory": str(self._settings.directory),
+                "directory": self._settings.directory.name,
                 "model": self._settings.model,
                 "speakers": self._settings.speakers,
                 "punctuation": self._settings.punctuation,
@@ -117,7 +121,7 @@ class FolderWatcher:
             try:
                 self._finish(source, job)
             except OSError as exc:
-                unwritten.append(f"{source.name}（{exc}）")
+                unwritten.append(f"{one_line(source.name)}（{_reason(exc)}）")
                 continue
             with self._lock:
                 del self._active[source]
@@ -138,7 +142,7 @@ class FolderWatcher:
                 write_atomic(probe, source.name)
                 probe.unlink()
             except OSError as failed:
-                return f"{source.name}（無法辨識；{failed}）"
+                return f"{one_line(source.name)}（無法辨識；{_reason(failed)}）"
             self._rejected.discard(source)
         try:
             job = self._enqueue(source)
@@ -153,7 +157,7 @@ class FolderWatcher:
             except OSError as failed:
                 if isinstance(exc, AudioDecodeError):
                     self._rejected.add(source)
-                return f"{one_line(source.name)}（{exc}；{failed}）"
+                return f"{one_line(source.name)}（{exc}；{_reason(failed)}）"
             log.warning("監看資料夾：%s 無法辨識（%s）", one_line(source.name), exc)
             return None
         self._deferred.discard(source)
@@ -167,7 +171,7 @@ class FolderWatcher:
             candidates = self._candidates()
         except OSError as exc:
             self._check_active()
-            self._set_error(f"無法讀取監看資料夾：{exc}")
+            self._set_error(f"無法讀取監看資料夾：{_reason(exc)}")
             return
         unwritten = self._check_active()
         current = {}

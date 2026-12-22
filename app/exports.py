@@ -32,6 +32,8 @@ _ASS_WIDE_WIDTHS = frozenset("WFA")
 _ASS_COLUMNS_PER_EM = 2
 _ASS_LINE_BREAK = "\\N"
 _MD_SPECIAL = re.compile(r"[\\\[\]<>]")
+_SRT_TAG = re.compile(r"<(?=[/A-Za-z])")
+_SRT_OVERRIDE = re.compile(r"\{(?=\\)")
 _NO_LINE_START = frozenset(",.;:!?)]}%、。，．；：！？）］｝」』】〕〉》…～")
 _NO_LINE_END = frozenset("([{（［｛「『【〔〈《")
 _PARAGRAPH_SECONDS = 120
@@ -67,6 +69,10 @@ def _clock(seconds: float) -> str:
 
 def _vtt_escape(text: str) -> str:
     return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
+
+def _srt_escape(text: str) -> str:
+    return _SRT_OVERRIDE.sub("｛", _SRT_TAG.sub("＜", text))
 
 
 def _ass_escape(text: str) -> str:
@@ -292,7 +298,7 @@ def render(transcript: Transcript, fmt: str, context: ExportContext) -> str | by
     if fmt == "srt":
         blocks = [
             f"{i}\n{_timestamp(seg.start, ',')} --> {_timestamp(seg.end, ',')}\n"
-            f"{f'{name(seg.speaker)}：' if seg.speaker else ''}{seg.text}\n"
+            f"{f'{_srt_escape(name(seg.speaker))}：' if seg.speaker else ''}{_srt_escape(seg.text)}\n"
             for i, seg in enumerate(segments, start=1)
         ]
         return "\n".join(blocks)

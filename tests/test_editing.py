@@ -288,3 +288,61 @@ def test_saving_keeps_a_deleted_voice_as_unlinked_instead_of_rejecting(tmp_path,
     assert response.status_code == 200
     assert received["segments"] == [Segment(0.12, 1.0, "你好 世界", "S1")]
     assert received["speakers"] == [Speaker("S1", "小明", 0.0, None, None)]
+
+
+def test_a_voice_link_is_dropped_when_the_name_belongs_to_someone_else(tmp_path, monkeypatch):
+    import numpy as np
+
+    from app.catalog import load_catalog
+    from app.voices import VoiceLibrary, Voiceprint
+    from tests.test_access_token import ROOT
+
+    slug = load_catalog(ROOT / "models.json").speakers.embedding.slug
+    voice = VoiceLibrary(tmp_path / "voices" / f"{slug}.json").remember(
+        "小明", Voiceprint(np.ones((1, 2), dtype=np.float32), np.ones(1, dtype=np.float32))
+    )
+    received = {}
+
+    class RecordingQueue:
+        def __init__(self, *_args) -> None:
+            pass
+
+        def reserve(self) -> None:
+            pass
+
+        def release(self) -> None:
+            pass
+
+        def replace_transcript(self, job_id, revision, segments, speakers):
+            received.update(speakers=speakers)
+            return job_id
+
+        def speaker_voice(self, job_id, speaker_id):
+            return "小華", Voiceprint(np.ones((1, 2), dtype=np.float32), np.ones(1, dtype=np.float32))
+
+        def recording_voiceprints(self, job_id):
+            return []
+
+        def link_voice(self, job_id, speaker_id, voice_id):
+            raise OSError("磁碟已滿")
+
+        def describe(self, job_id):
+            return {"id": job_id}
+
+    monkeypatch.setattr(main_module, "JobQueue", RecordingQueue)
+    client = TestClient(_app(tmp_path, None), raise_server_exceptions=False)
+    body = {
+        "revision": 0,
+        "segments": [{"start": 0.0, "end": 1.0, "text": "你好", "speaker": "S1"}],
+        "speakers": [
+            {"id": "S1", "name": "小明", "voice_id": voice["id"], "similarity": 0.9},
+            {"id": "S2", "name": "老闆", "voice_id": voice["id"], "similarity": 0.9},
+        ],
+    }
+    assert client.put("/api/jobs/abc/transcript", json=body).status_code == 200
+    assert received["speakers"] == [
+        Speaker("S1", "小明", 0.0, voice["id"], 0.9),
+        Speaker("S2", "老闆", 0.0, None, None),
+    ]
+    assert client.post("/api/voices", json={"job_id": "abc", "speaker_id": "S1"}).status_code == 500
+    assert [v["name"] for v in client.get("/api/voices").json()["voices"]] == ["小明"]

@@ -1,0 +1,5 @@
+vulnerabilities:
+  - id: CVE-2026-145808
+    purls: ["pkg:pypi/transformers"]
+    expired_at: 2027-03-22
+    statement: 漏洞在 transformers serve 指令；ListenMiao 不執行這個指令。和 osv-scanner.toml 的 GHSA-p9cj-vqc4-6qf6 是同一個漏洞。

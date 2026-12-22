@@ -1,0 +1,9 @@
+[[IgnoredVulns]]
+id = "GHSA-p9cj-vqc4-6qf6"
+effectiveUntil = 2027-03-22
+reason = "漏洞在 transformers serve 指令；ListenMiao 只用 from_pretrained 與 pipeline 載入模型，不執行這個指令。修正版 5.25.0 還不能用：optimum-intel 2.4.1 要求 transformers 低於 5.16。"
+
+[[IgnoredVulns]]
+id = "GHSA-rr9w-vmjp-9cg9"
+effectiveUntil = 2027-03-22
+reason = "漏洞在 Pillow 的 ImageMath；ListenMiao 只用 Pillow 開啟自己的系統匣圖示，不用 ImageMath。還沒有修正版。"

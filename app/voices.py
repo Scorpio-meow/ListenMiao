@@ -12,6 +12,7 @@ from pathlib import Path
 import numpy as np
 
 from .files import write_atomic
+from .transcript import plain_line
 
 log = logging.getLogger(__name__)
 
@@ -77,12 +78,22 @@ class VoiceLibrary:
     def __init__(self, path: Path) -> None:
         self._path = path
         self._lock = threading.Lock()
-        self._voices: list[dict] = json.loads(path.read_text(encoding="utf-8"))["voices"] if path.exists() else []
+        stored: list[dict] = json.loads(path.read_text(encoding="utf-8"))["voices"] if path.exists() else []
+        self._voices = [{**voice, "name": plain_line(voice["name"]) or voice["name"]} for voice in stored]
 
     def _save(self, voices: list[dict]) -> None:
         self._path.parent.mkdir(parents=True, exist_ok=True)
         write_atomic(self._path, json.dumps({"voices": voices}, ensure_ascii=False))
         self._voices = voices
+
+    def snapshot(self) -> list[dict]:
+        with self._lock:
+            return self._voices
+
+    def restore(self, voice_id: str, before: list[dict]) -> None:
+        previous = [voice for voice in before if voice["id"] == voice_id]
+        with self._lock:
+            self._save([kept for voice in self._voices for kept in (previous if voice["id"] == voice_id else [voice])])
 
     def entries(self) -> list[dict]:
         with self._lock:

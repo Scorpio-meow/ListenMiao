@@ -138,3 +138,135 @@ def test_weak_token_heuristics_and_open_hosts_without_a_token(caplog):
     with caplog.at_level("WARNING", logger="app.main"):
         _warn_weak_settings(settings, [])
     assert [r.getMessage() for r in caplog.records if "asr.lan" in r.getMessage()]
+
+
+def test_malformed_origin_or_host_is_refused_instead_of_failing():
+    assert _write(b"http://[", b"192.168.60.41:7860") == 403
+    assert _write(b"http://192.168.60.41:7860", b"[") == 403
+
+
+def _stalled_upload(service, messages: list[dict]) -> int:
+    sent = []
+    waiting = iter(messages)
+
+    async def receive():
+        for message in waiting:
+            return message
+        await asyncio.Event().wait()
+
+    async def send(message):
+        sent.append(message)
+
+    headers = [
+        (b"host", b"testserver"),
+        (b"content-length", b"1000"),
+        (b"content-type", b"multipart/form-data; boundary=x"),
+    ]
+    scope = {
+        "type": "http",
+        "http_version": "1.1",
+        "scheme": "http",
+        "server": ("testserver", 80),
+        "client": ("192.0.2.1", 1),
+        "method": "POST",
+        "path": "/api/jobs",
+        "raw_path": b"/api/jobs",
+        "root_path": "",
+        "query_string": b"",
+        "headers": headers,
+    }
+    asyncio.run(service(scope, receive, send))
+    return sent[0]
+
+
+def test_an_upload_that_stops_sending_gives_its_place_back(tmp_path, monkeypatch):
+    from app import main as main_module
+    from tests.test_access_token import _app
+
+    monkeypatch.setattr(main_module, "_BODY_IDLE_SECONDS", 0.1)
+    service = _app(tmp_path, None)
+    started = [{"type": "http.request", "body": b"--x\r\n", "more_body": True}]
+    for _ in range(3):
+        answer = _stalled_upload(service, started)
+        assert answer["status"] == 408
+        assert (b"connection", b"close") in answer["headers"]
+
+
+def test_waiting_for_a_disconnect_after_the_body_is_not_timed(monkeypatch):
+    from app import main as main_module
+
+    monkeypatch.setattr(main_module, "_BODY_IDLE_SECONDS", 0.05)
+
+    async def exchange() -> list[str]:
+        async def receive():
+            if not seen:
+                return {"type": "http.request", "body": b"", "more_body": False}
+            await asyncio.sleep(0.2)
+            return {"type": "http.disconnect"}
+
+        seen = []
+        patient = main_module._until_stalled(receive)
+        seen.append((await patient())["type"])
+        seen.append((await patient())["type"])
+        return seen
+
+    assert asyncio.run(exchange()) == ["http.request", "http.disconnect"]
+
+
+def test_failed_update_checks_are_remembered_and_do_not_pile_up():
+    import threading
+
+    import pytest
+
+    from app import update
+    from app.main import _UpdateChecks
+
+    calls = []
+
+    def offline():
+        calls.append(1)
+        raise update.UpdateError("連不上 GitHub")
+
+    checks = _UpdateChecks(600, 60)
+    for _ in range(3):
+        with pytest.raises(update.UpdateError, match="連不上 GitHub"):
+            checks.get(offline)
+    assert len(calls) == 1
+    assert _UpdateChecks(600, 0).get(lambda: {"latest": "1"}) == {"latest": "1"}
+
+    started, release = threading.Event(), threading.Event()
+
+    def slow():
+        started.set()
+        release.wait(5)
+        return {"latest": "2"}
+
+    busy = _UpdateChecks(600, 60)
+    answers = []
+    first = threading.Thread(target=lambda: answers.append(busy.get(slow)))
+    first.start()
+    assert started.wait(5)
+    with pytest.raises(update.UpdateError, match="正在檢查更新"):
+        busy.get(slow)
+    release.set()
+    first.join(5)
+    assert answers == [{"latest": "2"}]
+    assert busy.get(offline) == {"latest": "2"}
+
+
+def test_a_host_name_that_resolves_to_this_computer_still_needs_a_token(monkeypatch, caplog):
+    from app import main as main_module
+
+    monkeypatch.setattr(main_module, "is_loopback", lambda _host: True)
+    names = frozenset({"127.0.0.1", "::1", "localhost", "debian-pc"})
+    with caplog.at_level("WARNING", logger="app.main"):
+        _warn_weak_settings(SimpleNamespace(access_token=None, agent_token=None, allowed_hosts=names), [])
+    [message] = [r.getMessage() for r in caplog.records]
+    assert "本機以外的名稱 debian-pc；" in message
+
+
+def test_repeated_and_common_phrases_count_as_weak_tokens():
+    from app.config import weak_token
+
+    assert weak_token("k3Jq9V_xk3Jq9V_xk3Jq9V_xk3J") is not None
+    assert weak_token("CorrectHorseBatteryStaple") is not None

@@ -46,6 +46,7 @@ const WAVEFORM_MAX_SECONDS = 1800;
 const STALE_RELEASE_DAYS = 90;
 const DAY_MS = 86_400_000;
 const RESTART_POLL_MS = 2000;
+const LOGOUT_RETRY_MS = 5000;
 const RESTART_TIMEOUT_MS = 15 * 60_000;
 const WAVEFORM_MAX_BYTES = 512 * 1024 * 1024;
 const WAVEFORM_SAMPLE_RATE = 8000;
@@ -81,6 +82,7 @@ const state = {
   renders: new Map(),
   recording: null,
   uploading: false,
+  loggingOut: false,
   openTicket: 0,
   peaks: null,
   waveToken: 0,
@@ -112,6 +114,7 @@ function storageRemove(key) {
 const CLIENT_ERROR_LIMIT = 20;
 const reportedErrors = new Set();
 function reportClientError(kind, message, source) {
+  if (state.loggingOut) return;
   const key = `${kind}|${message}|${source}`;
   if (reportedErrors.has(key) || reportedErrors.size >= CLIENT_ERROR_LIMIT) return;
   reportedErrors.add(key);
@@ -245,9 +248,16 @@ function setEta(ratio) {
 function loginOpen() {
   return $("login-dialog").open;
 }
+function unsavedWork() {
+  return !!state.recording || state.uploading || unsentRecording() || unsavedEdits() || $("glossary-dialog").open;
+}
 function requireLogin() {
   const dialog = $("login-dialog");
-  if (dialog.open) return;
+  if (dialog.open || state.loggingOut) return;
+  if (state.config && !unsavedWork()) {
+    location.reload();
+    return;
+  }
   document.body.classList.add("locked");
   setStatus("需要存取權杖", "", "error");
   dialog.showModal();
@@ -303,7 +313,7 @@ function bindLogin() {
   });
 }
 async function refreshConfig() {
-  if (loginOpen()) return;
+  if (state.loggingOut || loginOpen()) return;
   let config;
   try {
     const res = await fetch("/api/config", { cache: "no-store" });
@@ -383,16 +393,59 @@ function renderStaticInfo(config) {
   renderVersion(config.version);
   $("logout-row").hidden = !config.login;
 }
+function renderSessions(count) {
+  $("logout-note").textContent =
+    count > 1 ? `這個瀏覽器已用存取權杖登入，另外還有 ${count - 1} 個瀏覽器也登入中。` : "這個瀏覽器已用存取權杖登入。";
+  $("logout-others").hidden = count < 2;
+}
+async function loadSessions() {
+  if (!state.config?.login) return;
+  try {
+    renderSessions((await api("/api/sessions")).count);
+  } catch (err) {
+    $("logout-note").textContent = `無法查詢登入中的瀏覽器：${err.message}`;
+  }
+}
+async function logoutOthers() {
+  const button = $("logout-others");
+  button.disabled = true;
+  try {
+    renderSessions((await api("/api/sessions", { method: "DELETE" })).count);
+    announce("已登出其他瀏覽器");
+  } catch (err) {
+    $("logout-note").textContent = `其他瀏覽器還沒登出：${err.message}`;
+  } finally {
+    button.disabled = false;
+  }
+}
+async function endSession() {
+  const response = await fetch("/api/session", { method: "DELETE", cache: "no-store" }).catch(() => null);
+  if (response?.ok) return null;
+  return response ? `服務沒有完成登出（HTTP ${response.status}）` : "無法連線到服務";
+}
 async function logout() {
   const button = $("logout-btn");
   button.disabled = true;
-  const response = await fetch("/api/session", { method: "DELETE", cache: "no-store" }).catch(() => null);
-  if (!response?.ok) {
+  let failure = await endSession();
+  if (failure && unsavedWork()) {
     button.disabled = false;
-    $("logout-note").textContent = response
-      ? `服務沒有完成登出（HTTP ${response.status}），還在登入狀態，請再試一次`
-      : "無法連線到服務，還沒有登出";
+    $("logout-note").textContent = `${failure}，還在登入狀態，請再試一次`;
     return;
+  }
+  if (failure) {
+    state.loggingOut = true;
+    state.job = null;
+    state.renders.clear();
+    clearAudio();
+    const note = el("p", "logout-pending");
+    note.setAttribute("role", "alert");
+    document.body.replaceChildren(note);
+    while (failure) {
+      const message = `${failure}，這個瀏覽器還在登入狀態。畫面上的內容已經清掉，請讓這個頁面開著，會自動再試，登出後會回到登入畫面。`;
+      if (note.textContent !== message) note.textContent = message;
+      await new Promise((resolve) => setTimeout(resolve, LOGOUT_RETRY_MS));
+      failure = await endSession();
+    }
   }
   location.reload();
 }
@@ -419,8 +472,8 @@ async function checkUpdate() {
   try {
     const found = await api("/api/update");
     const notes = $("update-notes");
-    notes.href = found.url;
-    notes.hidden = false;
+    notes.hidden = !found.url.startsWith("https://github.com/");
+    if (!notes.hidden) notes.href = found.url;
     if (!found.newer) {
       result.textContent = `已是最新版（GitHub 上最新是 v${found.latest}）。`;
       return;
@@ -751,10 +804,14 @@ function bindDialogs() {
     $("hardware-dialog").showModal();
     refreshPerformance();
   });
-  $("version-btn").addEventListener("click", () => $("about-dialog").showModal());
+  $("version-btn").addEventListener("click", () => {
+    loadSessions();
+    $("about-dialog").showModal();
+  });
   $("update-check").addEventListener("click", checkUpdate);
   $("update-apply").addEventListener("click", applyUpdate);
   $("logout-btn").addEventListener("click", logout);
+  twoStepButton($("logout-others"), "確定登出其他", logoutOthers);
   for (const dialog of document.querySelectorAll("dialog:not(#login-dialog)")) {
     let pressed = null;
     dialog.addEventListener("pointerdown", (event) => {
@@ -1247,6 +1304,7 @@ function bindPlayback() {
     if (state.audio) setStatus("瀏覽器無法播放這個格式", "仍可送出辨識", "error");
   });
   audio.addEventListener("emptied", () => {
+    if (state.loggingOut) return;
     $("preview-panel").hidden = true;
     updateTransport();
   });
@@ -1313,6 +1371,7 @@ function bindPlayback() {
     togglePlay();
   });
   new ResizeObserver(() => {
+    if (state.loggingOut) return;
     renderRuler();
     drawWaveform();
   }).observe(tracks);
@@ -1338,7 +1397,7 @@ function bindRecorder() {
     else startRecording();
   });
   window.addEventListener("beforeunload", (event) => {
-    if (state.recording || unsentRecording() || unsavedEdits()) event.preventDefault();
+    if (!state.loggingOut && (state.recording || unsentRecording() || unsavedEdits())) event.preventDefault();
   });
 }
 function recordingName(type) {
@@ -2500,11 +2559,13 @@ async function applyGlossary() {
     setStatus("詞彙表沒有取代規則", "在工具列的「詞彙」新增", "error");
     return;
   }
+  const table = new Map();
+  for (const rule of glossary.replacements) if (!table.has(rule.find)) table.set(rule.find, rule.replace);
+  const pattern = new RegExp([...table.keys()].map(escapeRegExp).join("|"), "gu");
   const draft = currentDraft();
   let changed = 0;
   for (const segment of draft.segments) {
-    let text = segment.text;
-    for (const rule of glossary.replacements) text = text.split(rule.find).join(rule.replace);
+    const text = segment.text.replace(pattern, (found) => table.get(found));
     if (text !== segment.text) changed += 1;
     segment.text = text.replace(/\s+/g, " ").trim();
   }

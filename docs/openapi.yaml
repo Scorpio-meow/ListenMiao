@@ -3,7 +3,7 @@ $self: https://raw.githubusercontent.com/Scorpio-meow/ListenMiao/main/docs/opena
 info:
   title: ListenMiao
   summary: 本機語音辨識服務的 HTTP API：上傳錄音、取得逐字稿、編輯字幕、匯出檔案與燒錄字幕。
-  version: 0.7.28
+  version: 0.7.29
   license:
     name: MIT
     identifier: MIT
@@ -22,7 +22,7 @@ info:
 
     同一個來源位址（IPv6 以 /64 網段計算）一分鐘內權杖錯了 10 次之後（`POST /api/session` 與 `Authorization: Bearer` 合計），這一分鐘內這個位址的登入與帶 `Authorization: Bearer` 的請求一律回 429 與 `{"detail": "嘗試太多次，請一分鐘後再試"}`，連正確的權杖也一樣；其他位址與已經用 cookie 登入的瀏覽器不受影響。服務在反向代理或 Docker 的連接埠轉送後面時，看到的來源位址可能都一樣，這時等於所有人一起計算。
 
-    `.env` 的 `ASR_AGENT_TOKEN` 是給 AI 代理（MCP、Agent Skill）用的第二組權杖，同樣放在 `Authorization: Bearer`。它只能做這些事：所有 `GET`，以及 `POST /api/jobs`、`POST /api/hotwords/count`、`PATCH /api/jobs/{job_id}/speakers/{speaker_id}`、`POST /api/jobs/{job_id}/renders`。其他寫入（取消工作、刪除燒好的影片、改詞彙表、語者庫、逐字稿內容、更新、硬體設定）回 403 與 `{"detail": "代理專用權杖不能做這件事，請在網頁操作"}`，也不能用來登入網頁。
+    `.env` 的 `ASR_AGENT_TOKEN` 是給 AI 代理（MCP、Agent Skill）用的第二組權杖，同樣放在 `Authorization: Bearer`。它只能做這些事：所有 `GET`，以及 `POST /api/jobs`、`POST /api/hotwords/count`、`PATCH /api/jobs/{job_id}/speakers/{speaker_id}`、`POST /api/jobs/{job_id}/renders`。其他寫入（取消工作、刪除燒好的影片、改詞彙表、語者庫、逐字稿內容、更新、硬體設定、登出其他瀏覽器）回 403 與 `{"detail": "代理專用權杖不能做這件事，請在網頁操作"}`，也不能用來登入網頁。
 
     `ASR_ACCESS_TOKEN` 是 `off` 時不檢查，兩種都不用帶（`ASR_AGENT_TOKEN` 也必須是 `off`）。
 
@@ -40,13 +40,13 @@ info:
     | 欄位缺少或型別錯誤 | 422 | `{"detail": [{"loc": [...], "msg": "...", "type": "..."}]}`，`detail` 是陣列 |
     | 路徑不存在 | 404 | `{"detail": "Not Found"}` |
     | 方法不對 | 405 | `{"detail": "Method Not Allowed"}` |
-    | 未預期的錯誤 | 500 | 純文字 `Internal Server Error`，原因寫在 `listenmiao.log` |
+    | 未預期的錯誤 | 500 | `{"detail": "服務發生未預期的錯誤，原因記在服務日誌"}`，細節寫在 `listenmiao.log` |
 
     同一個 422 可能是兩種格式其中之一：欄位本身不合格式時 `detail` 是陣列，欄位格式正確但內容不被接受（例如熱詞太長）時 `detail` 是字串。
 
     ## 拒絕來自其他網站的寫入
 
-    瀏覽器從其他網站送來的 `POST`、`PUT`、`PATCH`、`DELETE`（請求標頭 `Sec-Fetch-Site` 是 `cross-site` 或 `same-site`）一律回 403。curl、Python 等不帶這個標頭的程式不受影響。
+    瀏覽器從其他網站送來的 `POST`、`PUT`、`PATCH`、`DELETE` 一律回 403：有請求標頭 `Sec-Fetch-Site` 時它是 `cross-site` 或 `same-site`；沒有這個標頭（以 http 從其他電腦開啟）時，`Origin` 的主機名稱與埠號和 `Host` 不同、是 `null` 或格式不對。curl、Python 等不帶 `Origin` 的程式不受影響。
 
     ## 只接受允許的主機名稱
 
@@ -60,6 +60,7 @@ info:
     - 音訊長度超過 `ASR_MAX_AUDIO_SECONDS` 回 422；排隊中的工作達到 `ASR_MAX_QUEUE` 回 503。
     - 其他 `POST`、`PUT`、`PATCH`、`DELETE` 的內容有固定上限，依欄位的字數上限換算：`PUT /api/jobs/{job_id}/transcript` 約 140 MB（20000 段，每段 500 字），其餘約 1.3 MB（詞彙表 500 條取代規則與 1000 字熱詞）。`Content-Length` 超過時還沒讀內容就回 413；用了分段傳送（`Transfer-Encoding`）時一律回 411，就算同時帶了 `Content-Length` 也一樣。
     - 解碼音訊超過 `ASR_MAX_AUDIO_SECONDS` 再加 60 秒還沒完成，或讀取檔案資訊超過 60 秒時，當成無法解析的檔案回 422。
+    - 請求內容傳到一半，超過 60 秒沒有收到任何資料時，停止接收、關閉連線並回 408，佔用的排隊名額也會還回來。持續有資料進來的慢速上傳不受影響。
 
     目前的上限值可從 `GET /api/config` 的 `max_upload_mb`、`max_audio_seconds` 取得。
 
@@ -199,7 +200,7 @@ paths:
                   serializedValue: |
                     # HELP listenmiao_info Version of the running service.
                     # TYPE listenmiao_info gauge
-                    listenmiao_info{version="0.7.28"} 1
+                    listenmiao_info{version="0.7.29"} 1
                     # HELP listenmiao_jobs Transcription jobs waiting in the queue or being processed.
                     # TYPE listenmiao_jobs gauge
                     listenmiao_jobs{status="queued"} 0
@@ -223,7 +224,7 @@ paths:
       tags: [service]
       summary: 用存取權杖登入網頁
       description: |
-        只在 `.env` 設定了 `ASR_ACCESS_TOKEN` 時使用。權杖正確就設定登入 cookie，之後同一個瀏覽器的請求不必再帶權杖。每次登入都發一個新的隨機值，不是權杖本身，也不是由權杖導出；服務只在 `ASR_DATA_DIR/sessions.json` 存它的雜湊與到期時間，重新啟動後仍然有效。
+        只在 `.env` 設定了 `ASR_ACCESS_TOKEN` 時使用。權杖正確就設定登入 cookie，之後同一個瀏覽器的請求不必再帶權杖。每次登入都發一個新的隨機值，不是權杖本身，也不是由權杖導出；同一個瀏覽器原本的登入同時失效。服務只在 `ASR_DATA_DIR/sessions.json` 存它的雜湊與到期時間，重新啟動後仍然有效。
 
         cookie 是 `HttpOnly`、`SameSite=Strict`、保留 30 天，到期後要重新輸入權杖。網頁以 HTTP 開啟時 cookie 叫 `breeze_asr_session`；以 HTTPS 開啟時叫 `__Host-breeze_asr_session` 並加上 `Secure`，同時清掉 HTTP 用的那一個。改掉 `ASR_ACCESS_TOKEN` 後所有瀏覽器都要重新登入。
 
@@ -283,6 +284,8 @@ paths:
                 off:
                   dataValue:
                     detail: 這個服務沒有設定存取權杖
+        "408":
+          $ref: "#/components/responses/Stalled"
         "411":
           $ref: "#/components/responses/LengthRequired"
         "413":
@@ -313,6 +316,8 @@ paths:
       summary: 登出網頁
       description: |
         讓這個瀏覽器的登入 cookie 在服務端失效，並清掉 cookie。同一個 cookie 被複製到別處也一起失效。沒有登入時一樣回 204。
+
+        要登出其他瀏覽器，用 `DELETE /api/sessions`。
       security: []
       responses:
         "204":
@@ -329,6 +334,51 @@ paths:
                 off:
                   dataValue:
                     detail: 這個服務沒有設定存取權杖
+
+  /api/sessions:
+    get:
+      operationId: countSessions
+      tags: [service]
+      summary: 目前有幾個瀏覽器登入中
+      description: 包含送出這個請求的瀏覽器。只回數量，服務不記錄是哪些裝置。
+      responses:
+        "200":
+          summary: 登入中的瀏覽器數
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SessionCount"
+              examples:
+                two:
+                  dataValue:
+                    count: 2
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/LoginOff"
+    delete:
+      operationId: deleteOtherSessions
+      tags: [service]
+      summary: 登出其他瀏覽器
+      description: |
+        讓送出這個請求的瀏覽器以外的登入全部在服務端失效，回傳剩下幾個。用 `Authorization: Bearer` 呼叫而沒有帶登入 cookie 時，所有瀏覽器都會登出。代理專用權杖不能用。
+      responses:
+        "200":
+          summary: 剩下幾個瀏覽器登入中
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SessionCount"
+              examples:
+                onlyThis:
+                  dataValue:
+                    count: 1
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/CrossSite"
+        "404":
+          $ref: "#/components/responses/LoginOff"
 
   /api/client-errors:
     post:
@@ -629,7 +679,7 @@ paths:
       description: |
         整份取代詞彙表。熱詞與每條規則的連續空白、換行會先合併成一個空格再檢查長度；`find` 與 `replace` 相同的規則會略過。
 
-        取代規則會套用到之後完成的辨識結果（在加標點之前），依清單順序逐條取代；某段字幕取代後變成空白就會被刪掉。已有的結果不受影響。熱詞是網頁建立工作時預先帶入的值，監看資料夾也會用它。
+        取代規則會套用到之後完成的辨識結果（在加標點之前），每個位置只套清單裡第一條符合的規則，取代後的文字不會再被其他規則取代；某段字幕取代後變成空白就會被刪掉。已有的結果不受影響。熱詞是網頁建立工作時預先帶入的值，監看資料夾也會用它。
       requestBody:
         required: true
         content:
@@ -879,6 +929,8 @@ paths:
           $ref: "#/components/responses/Unauthorized"
         "403":
           $ref: "#/components/responses/CrossSite"
+        "408":
+          $ref: "#/components/responses/Stalled"
         "411":
           $ref: "#/components/responses/LengthRequired"
         "413":
@@ -1441,6 +1493,8 @@ paths:
           $ref: "#/components/responses/JobNotFound"
         "409":
           $ref: "#/components/responses/NoResult"
+        "408":
+          $ref: "#/components/responses/Stalled"
         "411":
           $ref: "#/components/responses/LengthRequired"
         "413":
@@ -1845,7 +1899,7 @@ components:
                 detail: 需要存取權杖
     CrossSite:
       summary: 來自其他網站的請求
-      description: 瀏覽器帶來的 `Sec-Fetch-Site` 是 `cross-site` 或 `same-site`。
+      description: 瀏覽器帶來的 `Sec-Fetch-Site` 是 `cross-site` 或 `same-site`；沒有這個標頭時，`Origin` 和 `Host` 不同。
       content:
         application/json:
           schema:
@@ -1867,9 +1921,6 @@ components:
                   - type: missing
                     loc: [body, message]
                     msg: Field required
-                    input:
-                      kind: error
-                      source: app.js:10:5
     JobNotFound:
       summary: 找不到工作，或已過期
       content:
@@ -1922,6 +1973,26 @@ components:
             unavailable:
               dataValue:
                 detail: 這個服務沒有提供分辨說話者
+    LoginOff:
+      summary: 服務沒有設定存取權杖
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+          examples:
+            off:
+              dataValue:
+                detail: 這個服務沒有設定存取權杖
+    Stalled:
+      summary: 上傳中斷，超過 60 秒沒有收到資料
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+          examples:
+            stalled:
+              dataValue:
+                detail: 超過 60 秒沒有收到資料，已停止接收，請重新送出
     LengthRequired:
       summary: 請求用了分段傳送或缺少 Content-Length
       content:
@@ -2231,6 +2302,15 @@ components:
         token:
           type: string
           description: "`.env` 的 `ASR_ACCESS_TOKEN`"
+
+    SessionCount:
+      type: object
+      required: [count]
+      properties:
+        count:
+          type: integer
+          minimum: 0
+          description: 登入中的瀏覽器數
 
     ClientErrorReport:
       type: object
@@ -2739,7 +2819,7 @@ components:
       properties:
         directory:
           type: string
-          description: 監看的資料夾
+          description: 監看的資料夾名稱，不含路徑
         model:
           type: string
         speakers:
@@ -3213,7 +3293,7 @@ components:
           maxLength: 1000
           description: 熱詞，例如「與會者有王小明、陳美玲，會中提到 Kubernetes。」；不給或空字串表示不用。連續空白合併後最多 1000 字，且不可超過模型的 token 上限（見 `POST /api/hotwords/count`）。轉呼叫外部服務的模型不能給。
         file:
-          description: 音訊或影片檔，ffmpeg 讀得到的格式都可以（m4a、mp3、wav、flac、ogg、opus、webm、mp4、mov、mkv…）
+          description: 音訊或影片檔。服務依內容判斷格式，只接受 WAV、W64、MP3、FLAC、Ogg（含 Opus）、Matroska／WebM、MP4／MOV／M4A、AAC、AMR、ASF（WMA、WMV）、AIFF、CAF、AVI、FLV、MPEG-PS、MPEG-TS、AC-3、E-AC-3、WavPack、APE，其他格式（例如播放清單）回 422
           contentMediaType: application/octet-stream
     CreateRenderForm:
       type: object
@@ -3242,7 +3322,7 @@ components:
           maximum: 1
         error:
           type: [string, "null"]
-          description: 失敗原因（ffmpeg 錯誤輸出的最後幾行）
+          description: 失敗原因，只說哪一步失敗；ffmpeg 的錯誤輸出記在服務日誌
         filename:
           type: string
           description: 下載時的檔名

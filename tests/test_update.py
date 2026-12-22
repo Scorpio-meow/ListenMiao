@@ -1,8 +1,12 @@
+import io
 import json
 import re
 import shutil
 import sys
+import urllib.request
 import zipfile
+from email.message import Message
+from http.client import IncompleteRead
 from pathlib import Path
 
 import pytest
@@ -21,6 +25,7 @@ PYPROJECT = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
 REPO = "Scorpio-meow/ListenMiao"
 GITHUB_ACTIONS = "https://token.actions.githubusercontent.com"
 OIDC_ISSUER = x509.ObjectIdentifier("1.3.6.1.4.1.57264.1.1")
+OPEN = update._open
 SIGNED: dict[str, list[dict]] = {}
 NEW_ZIP = "dist/v0.6.0/listenmiao-0.6.0.zip"
 
@@ -90,12 +95,12 @@ def _bundle(raw: bytes) -> dict:
 def attestations(monkeypatch):
     SIGNED.clear()
     api = update._api
-    opener = update._open
+    check_url = update._check_url
     prefix = f"/repos/{REPO}/attestations/sha256:"
 
     def offline(url: str, accept: str):
         assert url.startswith("file:"), f"測試不能連網：{url}"
-        return opener(url, accept)
+        return OPEN(url, accept)
 
     def github(path: str):
         if not path.startswith(prefix):
@@ -105,6 +110,7 @@ def attestations(monkeypatch):
         return {"attestations": [{"bundle": bundle} for bundle in SIGNED[path.removeprefix(prefix)]]}
 
     monkeypatch.setattr(update, "_open", offline)
+    monkeypatch.setattr(update, "_check_url", lambda url: None if url.startswith("file:") else check_url(url))
     monkeypatch.setattr(update, "_api", github)
     monkeypatch.setattr(Verifier, "production", classmethod(lambda cls, offline=False: _Verifier()))
     monkeypatch.setattr(Bundle, "from_json", classmethod(lambda cls, raw: _bundle(raw)))
@@ -442,7 +448,7 @@ def test_attestations_github_stores_apart_are_downloaded_and_unpacked(tmp_path, 
 
 def test_snappy_copies_are_unpacked_and_broken_data_is_refused():
     assert update._unsnappy(b"\x0f\x08abc\x15\x03\x0a\x0c\x00") == b"abcabcabcabcabc"
-    for broken in (b"", b"\x80", b"\x05\x08abc", b"\x0c\x08abc\x15\x09"):
+    for broken in (b"", b"\x80", b"\x05\x08abc", b"\x0c\x08abc\x15\x09", b"\x83\x80\x80\x80\x80\x00\x08abc"):
         with pytest.raises(update.UpdateError, match="格式不對"):
             update._unsnappy(broken)
 
@@ -543,6 +549,15 @@ def test_fetch_puts_the_attested_updater_where_the_update_script_runs_it(tmp_pat
     assert _snapshot(root / update.WORK) == {"update.py": b"print('new updater')"}
 
 
+def test_fetch_refuses_an_attested_updater_older_than_this_install(tmp_path, monkeypatch):
+    root, updater = _release_with_updater(tmp_path, monkeypatch)
+    _sign(updater, "v0.6.0")
+    _tree(root, {}, "0.6.1")
+    with pytest.raises(update.UpdateError, match=r"0\.6\.0 比已安裝的 0\.6\.1 舊"):
+        update.fetch_updater(root)
+    assert not (root / update.WORK).exists()
+
+
 @pytest.mark.parametrize("tag", ["v0.5.0", None])
 def test_fetch_leaves_no_updater_to_run_when_its_attestation_does_not_match(tmp_path, monkeypatch, tag):
     root, updater = _release_with_updater(tmp_path, monkeypatch)
@@ -582,6 +597,112 @@ def test_a_link_inside_the_folder_cannot_lead_out_of_it(tmp_path):
     assert update._inside(base, "app/a.py") == base / "app" / "a.py"
     with pytest.raises(update.UpdateError, match="不合法的路徑"):
         update._inside(base, "linked/x")
+
+
+@pytest.mark.parametrize("limit", ["_RELEASE_FILE_LIMIT", "_RELEASE_SIZE_LIMIT"])
+def test_an_archive_with_too_much_in_it_is_refused_before_anything_is_written(tmp_path, monkeypatch, limit):
+    archive = tmp_path / "release.zip"
+    with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as bundle:
+        for name in ("a", "b", "c"):
+            bundle.writestr(f"listenmiao-0.6.0/{name}", b"0" * 1000)
+    monkeypatch.setattr(update, limit, {"_RELEASE_FILE_LIMIT": 3, "_RELEASE_SIZE_LIMIT": 3000}[limit])
+    update._extract(archive, tmp_path / "fits")
+    assert len(list((tmp_path / "fits").iterdir())) == 3
+    monkeypatch.setattr(update, limit, getattr(update, limit) - 1)
+    with pytest.raises(update.UpdateError, match="太多或太大"):
+        update._extract(archive, tmp_path / "refused")
+    assert not (tmp_path / "refused").exists()
+
+
+class _Reply(io.BytesIO):
+    msg = "reply"
+
+    def __init__(self, code: int, body: bytes, location: str | None) -> None:
+        super().__init__(body)
+        self.code = code
+        self.headers = Message()
+        if location:
+            self.headers["Location"] = location
+
+    def info(self) -> Message:
+        return self.headers
+
+
+def _github_redirects_to(monkeypatch, location: str) -> list[str]:
+    visited = []
+
+    def https_open(handler, request):
+        visited.append(request.full_url)
+        return _Reply(302, b"", location) if len(visited) == 1 else _Reply(200, b"asset", None)
+
+    monkeypatch.setattr(urllib.request.HTTPSHandler, "https_open", https_open)
+    return visited
+
+
+ASSET = f"https://github.com/{REPO}/releases/download/v0.6.0/update.py"
+STORED = "https://release-assets.githubusercontent.com/github-production-release-asset/1?sig=x"
+
+
+def test_an_asset_github_redirects_to_its_own_storage_is_downloaded(monkeypatch):
+    visited = _github_redirects_to(monkeypatch, STORED)
+    with OPEN(ASSET, "application/octet-stream") as response:
+        assert response.read() == b"asset"
+    assert visited == [ASSET, STORED]
+
+
+ELSEWHERE = [
+    "http://github.com/x",
+    "https://example.com/x",
+    "https://github.com.example.com/x",
+    "https://notgithub.com/x",
+    "https://github.com@example.com/x",
+    "https://other.blob.core.windows.net/x",
+]
+
+
+@pytest.mark.parametrize("url", ELSEWHERE)
+def test_addresses_outside_github_are_never_contacted(monkeypatch, url):
+    visited = _github_redirects_to(monkeypatch, url)
+    with pytest.raises(update.UpdateError, match="下載網址"):
+        OPEN(url, "application/octet-stream")
+    assert visited == []
+    with pytest.raises(update.UpdateError, match="下載網址"):
+        OPEN(ASSET, "application/octet-stream")
+    assert visited == [ASSET]
+
+
+def test_a_malformed_address_is_reported_as_an_update_error(monkeypatch):
+    _github_redirects_to(monkeypatch, "https://[github.com/x")
+    for url in ("https://[github.com/x", ASSET):
+        with pytest.raises(update.UpdateError):
+            OPEN(url, "application/octet-stream")
+
+
+def test_the_place_github_keeps_attestations_is_accepted():
+    update._check_url("https://tmaproduction.blob.core.windows.net/attestations/1/2026/12/21/1.json.sn?sig=x")
+
+
+class _BrokenReply(io.BytesIO):
+    def __init__(self, broken: bytes | Exception) -> None:
+        super().__init__(broken if isinstance(broken, bytes) else b"")
+        self._broken = broken
+
+    def read(self, *size) -> bytes:
+        if isinstance(self._broken, Exception):
+            raise self._broken
+        return super().read(*size)
+
+
+@pytest.mark.parametrize(
+    "broken",
+    [b'{"tag_name": "v0', b"\xff\xfe", IncompleteRead(b"{"), TimeoutError("timed out")],
+    ids=["cut-off", "not-text", "incomplete", "timeout"],
+)
+def test_a_broken_answer_from_github_is_reported_plainly(monkeypatch, broken):
+    monkeypatch.setattr(update, "_open", lambda url, accept: _BrokenReply(broken))
+    for ask in (lambda: update.latest_release(REPO), lambda: update._fetch_json("https://github.com/manifest.json")):
+        with pytest.raises(update.UpdateError, match=r"^GitHub 的回應不完整或格式不對，請稍後再試$"):
+            ask()
 
 
 def test_declining_or_being_current_changes_nothing(tmp_path, monkeypatch):

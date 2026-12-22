@@ -329,18 +329,25 @@ def test_start_ps1_swaps_the_window_shortcut_install_ps1_made_for_this_folder_to
     assert result["installLink"] == result["startLink"]
 
 
-OWNER_ONLY = r"""param([string]$Install, [string]$Start, [string]$Work)
+def link_folder(target: Path, link: Path) -> None:
+    import _winapi
+
+    _winapi.CreateJunction(str(target), str(link))
+
+
+PERMISSION_TOOLS = r"""
 $ErrorActionPreference = "Stop"
 
 function Get-Protect([string]$path) {
     $errors = $null
     $ast = [System.Management.Automation.Language.Parser]::ParseFile($path, [ref]$null, [ref]$errors)
     if ($errors) { throw "cannot parse $path" }
-    $node = $ast.Find({
-        param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq "Protect-Private"
+    $names = "Get-RealPath", "Read-Access", "Protect-Private", "Get-OtherWriter", "Protect-Program"
+    $nodes = $ast.FindAll({
+        param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -in $names
     }, $true)
-    if (-not $node) { throw "no Protect-Private in $path" }
-    $node.Extent.Text
+    if (@($nodes).Count -ne $names.Count) { throw "missing functions in $path" }
+    ($nodes | ForEach-Object { $_.Extent.Text }) -join "`n"
 }
 
 function Read-Rules([string]$path) {
@@ -353,7 +360,12 @@ function Read-Rules([string]$path) {
         } | Sort-Object)
     }
 }
+"""
 
+OWNER_ONLY = (
+    "param([string]$Install, [string]$Start, [string]$Work)"
+    + PERMISSION_TOOLS
+    + r"""
 $code = Get-Protect $Start
 . ([scriptblock]::Create($code))
 Set-Location -LiteralPath $Work
@@ -370,6 +382,8 @@ $calls = [ordered]@{
     dataAgain = Protect-Private "data" "(OI)(CI)"
     elsewhereFirst = Protect-Private $elsewhere "(OI)(CI)"
     elsewhereAgain = Protect-Private $elsewhere "(OI)(CI)"
+    linkedFirst = Protect-Private "twice\" "(OI)(CI)"
+    linkedAgain = Protect-Private "twice" "(OI)(CI)"
 }
 [ordered]@{
     same = $code -eq (Get-Protect $Install)
@@ -379,8 +393,10 @@ $calls = [ordered]@{
     data = Read-Rules "data"
     child = Read-Rules "data\results\a.txt"
     elsewhere = Read-Rules $elsewhere
+    real = Read-Rules "real"
 } | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $Work "result.json") -Encoding UTF8
 """
+)
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="需要 Windows PowerShell")
@@ -388,7 +404,9 @@ def test_protect_private_leaves_the_env_and_the_data_folder_to_this_account_syst
     harness = tmp_path / "owner-only.ps1"
     harness.write_text(OWNER_ONLY, encoding="ascii")
     work = tmp_path / "聽喵 [v2]"
-    work.mkdir()
+    (work / "real").mkdir(parents=True)
+    link_folder(work / "real", work / "linked")
+    link_folder(work / "linked", work / "twice")
     protected = subprocess.run(
         [
             "powershell",
@@ -422,16 +440,195 @@ def test_protect_private_leaves_the_env_and_the_data_folder_to_this_account_syst
         "dataAgain": False,
         "elsewhereFirst": True,
         "elsewhereAgain": False,
+        "linkedFirst": True,
+        "linkedAgain": False,
     }
     assert result["env"]["protected"]
     assert sorted(result["env"]["rules"]) == [f"{sid} Allow FullControl None False" for sid in owners]
-    for folder in ("data", "elsewhere"):
+    for folder in ("data", "elsewhere", "real"):
         assert result[folder]["protected"]
         assert sorted(result[folder]["rules"]) == [
             f"{sid} Allow FullControl ContainerInherit, ObjectInherit False" for sid in owners
         ]
     assert not result["child"]["protected"]
     assert sorted(result["child"]["rules"]) == [f"{sid} Allow FullControl None True" for sid in owners]
+
+
+READ_ONLY = (
+    "param([string]$Start, [string]$Work)"
+    + PERMISSION_TOOLS
+    + r"""
+. ([scriptblock]::Create((Get-Protect $Start)))
+$acl = New-Object Security.AccessControl.DirectorySecurity
+$acl.SetSecurityDescriptorSddlForm("D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1200a9;;;BU)(A;;0x1301bf;;;AU)(A;OICIIO;SDGXGWGR;;;AU)(A;OICIIO;GA;;;CO)", "Access")
+[IO.Directory]::SetAccessControl($Work, $acl)
+Set-Location -LiteralPath $Work
+$null = New-Item -ItemType Directory "program\app", "program\data", "tight", "new-files"
+$null = New-Item -ItemType File "program\app\a.py", "program\.env", "program\data\a.txt"
+icacls program /reset /T /Q | Out-Null
+icacls tight /inheritance:r /grant:r "*S-1-5-18:(OI)(CI)F" "*S-1-1-0:(OI)(CI)RX" "*S-1-3-0:(OI)(CI)(IO)F" /Q | Out-Null
+icacls new-files /inheritance:r /grant:r "*S-1-5-18:(OI)(CI)F" "*S-1-1-0:(OI)(CI)(IO)(GR,GW)" /Q | Out-Null
+$null = Protect-Private "program\.env" ""
+$null = Protect-Private "program\data" "(OI)(CI)"
+$private = "program\.env", "program\data", "program\data\a.txt"
+$before = $private | ForEach-Object { Read-Rules $_ }
+$tight = Read-Rules "tight"
+$calls = [ordered]@{
+    first = Protect-Program "program"
+    again = Protect-Program "program"
+    tight = Protect-Program "tight"
+    newFiles = Protect-Program "new-files"
+}
+[ordered]@{
+    calls = $calls
+    me = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+    program = Read-Rules "program"
+    code = Read-Rules "program\app\a.py"
+    privateBefore = @($before)
+    privateAfter = @($private | ForEach-Object { Read-Rules $_ })
+    tightBefore = $tight
+    tightAfter = Read-Rules "tight"
+} | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $Work "result.json") -Encoding UTF8
+"""
+)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="需要 Windows PowerShell")
+def test_protect_program_leaves_other_accounts_read_only_and_does_not_touch_private_files(tmp_path):
+    harness = tmp_path / "read-only.ps1"
+    harness.write_text(READ_ONLY, encoding="ascii")
+    work = tmp_path / "聽喵 [v2]"
+    work.mkdir()
+    protected = subprocess.run(
+        [
+            "powershell",
+            "-NoProfile",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-File",
+            str(harness),
+            "-Start",
+            str(ROOT / "scripts" / "start.ps1"),
+            "-Work",
+            str(work),
+        ],
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        encoding="oem",
+        errors="replace",
+        timeout=60,
+        check=False,
+    )
+    assert protected.returncode == 0, protected.stdout + protected.stderr
+    result = json.loads((work / "result.json").read_text(encoding="utf-8-sig"))
+    assert result["calls"] == {"first": True, "again": False, "tight": False, "newFiles": True}
+    assert result["program"]["protected"]
+    full = {sid: "FullControl" for sid in (result["me"], "S-1-5-18", "S-1-5-32-544")}
+    others = {sid: "ReadAndExecute, Synchronize" for sid in ("S-1-5-11", "S-1-5-32-545")}
+    kept = [rule for rule in result["program"]["rules"] if not rule.startswith("S-1-3-0 ")]
+    assert sorted(kept) == sorted(
+        f"{sid} Allow {rights} ContainerInherit, ObjectInherit False" for sid, rights in (full | others).items()
+    )
+    assert sorted(set(result["code"]["rules"])) == sorted(
+        f"{sid} Allow {rights} None True" for sid, rights in (full | others).items()
+    )
+    assert result["privateAfter"] == result["privateBefore"]
+    assert result["tightAfter"] == result["tightBefore"]
+    assert not result["tightAfter"]["rules"][0].startswith(result["me"])
+
+
+CHECKING_UV = """import json
+import subprocess
+import sys
+from pathlib import Path
+
+command = " ".join(sys.argv[1:])
+if command.startswith("sync"):
+    listed = subprocess.run(["icacls", "."], capture_output=True, encoding="oem", errors="replace", check=True)
+    Path(ACCESS_LOG).write_text(listed.stdout, encoding="utf-8")
+elif "app.envfile" in command:
+    Path(".env").touch()
+elif "ASR_DATA_DIR" in command:
+    print(json.dumps(DATA_FOLDER))
+elif "ASR_TRAY" in command:
+    print("off")
+elif "service_url" in command:
+    print("http://127.0.0.1:9")
+elif "--updatable" in command:
+    sys.exit(3)
+"""
+
+
+def loose_project(tmp_path: Path) -> tuple[Path, dict[str, str]]:
+    project = tmp_path / "project"
+    (project / "scripts").mkdir(parents=True)
+    for script in ("install.ps1", "start.ps1"):
+        shutil.copy(ROOT / "scripts" / script, project / "scripts" / script)
+    subprocess.run(["icacls", str(project), "/grant", "*S-1-5-11:(OI)(CI)M", "/Q"], capture_output=True, check=True)
+    stub = tmp_path / "bin" / "uv.py"
+    stub.parent.mkdir()
+    body = CHECKING_UV.replace("ACCESS_LOG", repr(str(tmp_path / "access.txt")))
+    stub.write_text(body.replace("DATA_FOLDER", repr(str(project / "data"))), encoding="utf-8")
+    (stub.parent / "uv.cmd").write_text(f'@"{sys.executable}" "{stub}" %*\n', encoding="oem")
+    return project, {**os.environ, "PATH": f"{stub.parent}{os.pathsep}{os.environ['PATH']}"}
+
+
+def run_script(script: Path, env: dict[str, str], *options: str) -> subprocess.CompletedProcess:
+    return subprocess.run(
+        ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(script), *options],
+        env=env,
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        encoding="oem",
+        errors="replace",
+        timeout=120,
+        check=False,
+    )
+
+
+def access_list(path: Path) -> str:
+    return subprocess.run(
+        ["icacls", str(path)], capture_output=True, encoding="oem", errors="replace", check=True
+    ).stdout
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="需要 Windows PowerShell")
+def test_install_ps1_makes_the_program_folder_read_only_for_others_before_installing(tmp_path):
+    project, env = loose_project(tmp_path)
+    assert "(M)" in access_list(project)
+    installed = run_script(project / "scripts" / "install.ps1", env, "-Device", "cpu", "-NoShortcut")
+    assert installed.returncode == 0, installed.stdout + installed.stderr
+    seen_while_installing = (tmp_path / "access.txt").read_text(encoding="utf-8")
+    assert "(OI)(CI)(RX)" in seen_while_installing
+    assert "(M)" not in seen_while_installing
+    assert acl_protected(project / ".env")
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="需要 Windows PowerShell")
+def test_start_ps1_makes_the_program_folder_read_only_for_others_and_says_so_once(tmp_path):
+    project, env = loose_project(tmp_path)
+    (project / ".env").touch()
+    first = run_script(project / "scripts" / "start.ps1", env, "-NoBrowser")
+    assert first.returncode == 3, first.stdout + first.stderr
+    assert "(M)" not in access_list(project)
+    assert "(RX)" not in access_list(project / ".env")
+    assert "(RX)" not in access_list(project / "data")
+    assert first.stdout.count("Administrators") == 2
+    again = run_script(project / "scripts" / "start.ps1", env, "-NoBrowser")
+    assert again.returncode == 3, again.stdout + again.stderr
+    assert "Administrators" not in again.stdout
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="需要 Windows PowerShell")
+def test_start_ps1_warns_and_keeps_starting_when_permissions_cannot_be_changed(tmp_path):
+    project, env = loose_project(tmp_path)
+    (project / ".env").touch()
+    (tmp_path / "bin" / "icacls.cmd").write_text("@exit /b 5\n", encoding="oem")
+    started = run_script(project / "scripts" / "start.ps1", env, "-NoBrowser")
+    assert started.returncode == 3, started.stdout + started.stderr
+    assert "Administrators" not in started.stdout
+    assert started.stdout.count("icacls") == 3
+    assert "(M)" in access_list(project)
 
 
 UPDATING_UV = """import json

@@ -104,7 +104,10 @@ def test_dns_rebinding_cannot_read_or_change_data(service, caplog):
     assert "把 attacker.example 加進服務 .env 的 ASR_ALLOWED_HOSTS" in read.json()["detail"]
     assert service.get("/api/glossary").json()["hotwords"] == ""
     messages = [record.getMessage() for record in caplog.records]
-    assert "PUT /api/glossary 被拒絕（400）：Host 標頭 attacker.example:7860 不在 ASR_ALLOWED_HOSTS 裡" in messages
+    assert (
+        "PUT /api/glossary 被拒絕（400）：Host 標頭 attacker.example:7860 不在 ASR_ALLOWED_HOSTS 裡（testclient）"
+        in messages
+    )
 
 
 def test_valid_token_does_not_bypass_the_host_check(tmp_path):

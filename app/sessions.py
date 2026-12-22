@@ -18,7 +18,8 @@ MAX_SESSIONS = 1000
 _ID_BYTES = 32
 _SALT_BYTES = 16
 _KEY_BYTES = 32
-_SCRYPT_COST = 2**14
+_SCRYPT_COST = 2**17
+_SCRYPT_MEMORY_BYTES = 2**28
 _SCRYPT_BLOCK_SIZE = 8
 _SCRYPT_PARALLELISM = 1
 
@@ -36,6 +37,7 @@ class SessionStore:
             n=_SCRYPT_COST,
             r=_SCRYPT_BLOCK_SIZE,
             p=_SCRYPT_PARALLELISM,
+            maxmem=_SCRYPT_MEMORY_BYTES,
             dklen=_KEY_BYTES,
         )
 
@@ -90,16 +92,25 @@ class SessionStore:
             expires = self._expiry.get(key)
         return expires is not None and expires > self._clock()
 
-    def remove(self, session_id: str) -> bool:
-        if not session_id:
-            return False
-        key = self._digest(session_id)
+    def count(self) -> int:
+        now = self._clock()
+        with self._lock:
+            return sum(1 for expires in self._expiry.values() if expires > now)
+
+    def _discard(self, unwanted: Callable[[str], bool]) -> int:
         with self._write_lock:
             with self._lock:
-                if key not in self._expiry:
-                    return False
-                snapshot = {kept: expires for kept, expires in self._expiry.items() if kept != key}
-            self._save(snapshot)
-            with self._lock:
-                self._expiry.pop(key, None)
-        return True
+                kept = {key: expires for key, expires in self._expiry.items() if not unwanted(key)}
+                removed = len(self._expiry) - len(kept)
+            if removed:
+                self._save(kept)
+                with self._lock:
+                    self._expiry = kept
+        return removed
+
+    def remove(self, session_id: str) -> bool:
+        return bool(session_id) and self._discard(self._digest(session_id).__eq__) > 0
+
+    def keep_only(self, session_ids: list[str]) -> int:
+        kept = {self._digest(session_id) for session_id in session_ids if session_id}
+        return self._discard(lambda key: key not in kept)

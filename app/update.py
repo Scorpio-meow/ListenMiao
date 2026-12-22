@@ -16,7 +16,9 @@ import tomllib
 import urllib.error
 import urllib.request
 import zipfile
+from http.client import HTTPException
 from pathlib import Path, PurePosixPath, PureWindowsPath
+from urllib.parse import urlsplit
 
 ROOT = Path(__file__).resolve().parent.parent
 MANIFEST = "listenmiao-manifest.json"
@@ -43,6 +45,10 @@ _ISSUER = "https://token.actions.githubusercontent.com"
 _WORKFLOW = ".github/workflows/release.yml"
 _STATEMENT = "application/vnd.in-toto+json"
 _BUNDLE_LIMIT = 16 * 1024 * 1024
+_RELEASE_FILE_LIMIT = 2000
+_RELEASE_SIZE_LIMIT = 256 * 1024 * 1024
+_SIZE_SHIFT_LIMIT = 28
+_GITHUB_HOST = re.compile(r"(?:[a-z0-9-]+\.)*(?:github|githubusercontent)\.com|tmaproduction\.blob\.core\.windows\.net")
 _SIGSTORE = re.compile(r"sigstore(?![\w.-])")
 
 
@@ -108,25 +114,47 @@ def build_manifest(directory: Path, tag: str) -> dict:
     return {"tag": tag, "version": current_version(directory), "files": _files(directory)}
 
 
+def _check_url(url: str) -> None:
+    try:
+        parts = urlsplit(url)
+    except ValueError as exc:
+        raise UpdateError("GitHub 給的下載網址格式不對") from exc
+    if parts.scheme != "https" or not _GITHUB_HOST.fullmatch(parts.hostname or ""):
+        raise UpdateError(f"下載網址不是 GitHub 的 https 網址：{url}")
+
+
+class _Redirects(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        _check_url(newurl)
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
 def _open(url: str, accept: str):
+    _check_url(url)
     request = urllib.request.Request(url, headers={"Accept": accept, "User-Agent": _USER_AGENT})
     try:
-        return urllib.request.urlopen(request, timeout=_TIMEOUT_SECONDS)
+        return urllib.request.build_opener(_Redirects).open(request, timeout=_TIMEOUT_SECONDS)
     except urllib.error.HTTPError as exc:
         error = _NotFound if exc.code == 404 else UpdateError
         raise error(f"GitHub 回應 HTTP {exc.code}：{url}") from exc
-    except OSError as exc:
+    except (OSError, ValueError, HTTPException) as exc:
         raise UpdateError(f"連不上 GitHub：{exc}") from exc
 
 
+def _read_json(url: str, accept: str):
+    with _open(url, accept) as response:
+        try:
+            return json.load(response)
+        except (ValueError, OSError, HTTPException) as exc:
+            raise UpdateError("GitHub 的回應不完整或格式不對，請稍後再試") from exc
+
+
 def _api(path: str):
-    with _open(f"{_API}{path}", "application/vnd.github+json") as response:
-        return json.load(response)
+    return _read_json(f"{_API}{path}", "application/vnd.github+json")
 
 
 def _fetch_json(url: str) -> dict:
-    with _open(url, "application/octet-stream") as response:
-        return json.load(response)
+    return _read_json(url, "application/octet-stream")
 
 
 def _download(url: str, target: Path) -> None:
@@ -135,7 +163,7 @@ def _download(url: str, target: Path) -> None:
         with _open(url, "application/octet-stream") as response, partial.open("wb") as out:
             shutil.copyfileobj(response, out)
         partial.replace(target)
-    except OSError as exc:
+    except (OSError, HTTPException) as exc:
         raise UpdateError(f"下載 {url} 失敗：{exc}") from exc
     finally:
         partial.unlink(missing_ok=True)
@@ -147,6 +175,8 @@ def _unsnappy(data: bytes) -> bytes:
         while data[at] & 0x80:
             size |= (data[at] & 0x7F) << shift
             shift, at = shift + 7, at + 1
+            if shift > _SIZE_SHIFT_LIMIT:
+                raise ValueError(shift)
         size |= data[at] << shift
         at += 1
         if size > _BUNDLE_LIMIT:
@@ -195,7 +225,7 @@ def _bundles(repo: str, sha256: str) -> list[bytes]:
             try:
                 with _open(item["bundle_url"], "application/octet-stream") as response:
                     stored = response.read(_BUNDLE_LIMIT)
-            except OSError as exc:
+            except (OSError, HTTPException) as exc:
                 raise UpdateError(f"下載來源證明失敗：{exc}") from exc
             bundles.append(_unsnappy(stored))
     return bundles
@@ -402,7 +432,10 @@ def _remove(root: Path, relative: str) -> None:
 
 def _extract(archive: Path, target: Path) -> None:
     with zipfile.ZipFile(archive) as bundle:
-        names = [name for name in bundle.namelist() if not name.endswith("/")]
+        entries = bundle.infolist()
+        if len(entries) > _RELEASE_FILE_LIMIT or sum(entry.file_size for entry in entries) > _RELEASE_SIZE_LIMIT:
+            raise UpdateError("下載的壓縮檔裡的檔案太多或太大，沒有解壓縮")
+        names = [entry.filename for entry in entries if not entry.is_dir()]
         tops = {name.split("/", 1)[0] for name in names}
         if len(tops) != 1 or any("/" not in name for name in names):
             raise UpdateError("下載的壓縮檔格式不對")
@@ -563,6 +596,9 @@ def apply(root: Path, home: Path, ask) -> dict:
 def fetch_updater(root: Path) -> None:
     repo = repository(root)
     newest = latest_release(repo)
+    current = current_version(root)
+    if version_key(newest["version"]) < version_key(current):
+        raise UpdateError(f"GitHub 上最新的正式版 {newest['version']} 比已安裝的 {current} 舊，沒有下載更新程式")
     if _UPDATER not in newest["assets"]:
         raise UpdateError(f"{newest['tag']} 的發布頁面缺少 {_UPDATER}")
     work = root / WORK

@@ -1,3 +1,4 @@
+import errno
 import logging
 import socket
 import threading
@@ -11,7 +12,7 @@ import pytest
 from app import jobs as jobs_module
 from app import watch as watch_module
 from app.__main__ import _bind
-from app.backend_remote import RemoteError, _check
+from app.backend_remote import RemoteError, _request
 from app.config import WatchSettings
 from app.glossary import GlossaryStore
 from app.inference import InferenceClient, _Pending
@@ -117,14 +118,15 @@ def test_bad_event_from_the_inference_process_fails_only_that_job():
     client._pending["job"] = pending
     with pytest.raises(KeyError):
         client._handle(("done", "job", {}))
-    client._fail(("done", "job", {}), KeyError("text"))
+    client._fail(("done", "job", {}))
     assert pending.done.is_set()
     assert "無法讀取推論行程傳回的結果" in pending.error
 
 
 def test_non_json_remote_response_is_a_remote_error():
-    with pytest.raises(RemoteError, match="不是 JSON"):
-        _check(httpx.Response(200, text="<html>維護中</html>"), "健康檢查")
+    page = httpx.MockTransport(lambda _request: httpx.Response(200, text="<html>維護中</html>"))
+    with httpx.Client(transport=page, base_url="http://asr") as client, pytest.raises(RemoteError, match="不是 JSON"):
+        _request(client, 5.0, "健康檢查", "GET", "/health")
 
 
 def test_unparseable_punctuation_output_keeps_the_job():
@@ -175,7 +177,7 @@ def test_watch_write_error_survives_until_the_next_scan(tmp_path, monkeypatch):
     job.transcript = Transcript("你好", [Segment(0.0, 1.0, "你好", None)], 1.0, 0.1, None, None)
 
     def refuse(path, text):
-        raise OSError("磁碟已滿")
+        raise OSError(errno.ENOSPC, "磁碟已滿")
 
     monkeypatch.setattr(watch_module, "write_atomic", refuse)
     watcher.scan()

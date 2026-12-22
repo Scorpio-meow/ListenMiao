@@ -45,16 +45,39 @@ def _require_positive_number(name: str) -> float:
 SWITCH = {"on": True, "off": False}
 WATCH_OFF = "off"
 MODEL_IDLE_OFF = "off"
+MIN_COUNTED_FRAME_RATE = 24
 MIN_MODEL_IDLE_SECONDS = 60
 ACCESS_TOKEN_OFF = "off"
 MIN_ACCESS_TOKEN_LENGTH = 24
 MIN_TOKEN_DISTINCT_CHARACTERS = 8
-_GUESSABLE_PARTS = ("listenmiao", "breeze", "password", "qwerty", "asdfgh", "zxcvbn", "123456", "abcdef")
+_GUESSABLE_PARTS = (
+    "listenmiao",
+    "breeze",
+    "password",
+    "passw0rd",
+    "changeme",
+    "letmein",
+    "welcome",
+    "iloveyou",
+    "correcthorse",
+    "qwerty",
+    "asdfgh",
+    "zxcvbn",
+    "qazwsx",
+    "1q2w3e",
+    "123456",
+    "abcdef",
+)
 _REPEATED_CHARACTER_LIMIT = 4
 _REPEATED_CHARACTER = re.compile(rf"(.)\1{{{_REPEATED_CHARACTER_LIMIT - 1},}}")
 LOCAL_ALIASES = {"0.0.0.0": "127.0.0.1", "::": "::1"}
+_SECRET_VARIABLE = re.compile(r"TOKEN|KEY|SECRET|PASSWORD", re.IGNORECASE)
 _HOST_HEADER = re.compile(r"(\[[^\]]*\]|[^:\[\]]*)(?::\d*)?")
 _HOST_NAME = re.compile(r"[a-z0-9_-]+(?:\.[a-z0-9_-]+)*")
+
+
+def environment_without_secrets() -> dict[str, str]:
+    return {name: value for name, value in os.environ.items() if not _SECRET_VARIABLE.search(name)}
 
 
 def _require_switch(name: str) -> bool:
@@ -94,6 +117,11 @@ def _ip(name: str) -> str | None:
         return str(ipaddress.ip_address(name))
     except ValueError:
         return None
+
+
+def names_this_computer(name: str) -> bool:
+    ip = _ip(name)
+    return name == "localhost" or (ip is not None and ipaddress.ip_address(ip).is_loopback)
 
 
 def normalize_host(name: str) -> str:
@@ -169,7 +197,9 @@ def weak_token(token: str) -> str | None:
         return f"只用了 {distinct} 種字元"
     lowered = token.lower()
     if any(part in lowered for part in _GUESSABLE_PARTS):
-        return "含有產品名稱、password 或鍵盤上連續的字"
+        return "含有產品名稱、常見密碼或鍵盤上連續的字"
+    if any(token[shift:] == token[:-shift] for shift in range(1, len(token) // 2 + 1)):
+        return "是同一小段文字重複組成的"
     if _REPEATED_CHARACTER.search(token):
         return f"有同一個字元連續出現 {_REPEATED_CHARACTER_LIMIT} 次以上"
     return None
@@ -216,6 +246,10 @@ class Settings:
     @property
     def log_file_bytes(self) -> int:
         return self.log_file_mb * 1024 * 1024
+
+    @property
+    def max_frame_pixels(self) -> int:
+        return self.max_render_pixels // MIN_COUNTED_FRAME_RATE
 
     @property
     def openvino_dir(self) -> Path:

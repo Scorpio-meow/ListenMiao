@@ -11,7 +11,8 @@ from pathlib import Path
 
 import imageio_ffmpeg
 
-from .audio import DEMUXERS, PROBE_TIMEOUT_SECONDS
+from .audio import DEMUXERS, ERROR_OUTPUT_BYTES, PROBE_TIMEOUT_SECONDS, read_tail
+from .config import environment_without_secrets
 from .logsetup import log_stderr, remove_tree
 
 log = logging.getLogger(__name__)
@@ -64,12 +65,21 @@ def _filter_path(path: Path) -> str:
 
 
 class RenderQueue:
-    def __init__(self, work_dir: Path, fonts_dir: Path, max_queue: int, ttl_seconds: int, timeout_ratio: float) -> None:
+    def __init__(
+        self,
+        work_dir: Path,
+        fonts_dir: Path,
+        max_queue: int,
+        ttl_seconds: int,
+        timeout_ratio: float,
+        max_frame_pixels: int,
+    ) -> None:
         self._work_dir = work_dir
         self._fonts_dir = fonts_dir
         self._max_queue = max_queue
         self._ttl_seconds = ttl_seconds
         self._timeout_ratio = timeout_ratio
+        self._max_frame_pixels = max_frame_pixels
         self._renders: dict[str, Render] = {}
         self._pending: deque[str] = deque()
         self._reserved = 0
@@ -132,7 +142,7 @@ class RenderQueue:
 
     def busy(self) -> bool:
         with self._cond:
-            return any(not r.done for r in self._renders.values())
+            return self._reserved > 0 or any(not r.done for r in self._renders.values())
 
     def stats(self) -> RenderStats:
         with self._cond:
@@ -215,6 +225,8 @@ class RenderQueue:
             "file",
             "-format_whitelist",
             DEMUXERS,
+            "-max_pixels",
+            str(self._max_frame_pixels),
             "-i",
             SOURCE_NAME,
             "-map",
@@ -252,9 +264,7 @@ class RenderQueue:
             cwd=render.directory,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
+            env=environment_without_secrets(),
         )
         with self._cond:
             render.process = process
@@ -272,20 +282,22 @@ class RenderQueue:
         timer = threading.Timer(limit, stop_overdue)
         timer.daemon = True
         timer.start()
-        errors: list[str] = []
+        errors: list[bytes] = []
         reader = threading.Thread(
-            target=lambda: errors.append(process.stderr.read()), name="render-stderr", daemon=True
+            target=lambda: errors.append(read_tail(process.stderr, ERROR_OUTPUT_BYTES)),
+            name="render-stderr",
+            daemon=True,
         )
         reader.start()
         for line in process.stdout:
-            key, _, value = line.strip().partition("=")
-            if key == "out_time_us" and value.isdigit() and render.seconds > 0:
+            key, _, value = line.strip().partition(b"=")
+            if key == b"out_time_us" and value.isdigit() and render.seconds > 0:
                 with self._cond:
                     render.progress = min(int(value) / 1_000_000 / render.seconds, 1.0)
         code = process.wait()
         timer.cancel()
         reader.join()
-        stderr = "".join(errors)
+        stderr = b"".join(errors).decode("utf-8", errors="replace")
         (render.directory / SOURCE_NAME).unlink(missing_ok=True)
         with self._cond:
             if render.status == "cancelling":
@@ -303,7 +315,7 @@ class RenderQueue:
                 log.error("燒錄字幕 %s 超過 %.0f 秒還沒完成，已中止", render.id, limit)
             elif code != 0:
                 self._finish(render, "failed", f"燒錄字幕失敗（結束碼 {code}），原因記在服務日誌")
-                log.error("燒錄字幕 %s 失敗（結束代碼 %d），完整錯誤輸出：\n%s", render.id, code, stderr.strip())
+                log.error("燒錄字幕 %s 失敗（結束代碼 %d），錯誤輸出：\n%s", render.id, code, stderr.strip())
             else:
                 render.progress = 1.0
                 self._finish(render, "succeeded", None)

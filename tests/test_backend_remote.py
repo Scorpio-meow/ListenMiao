@@ -1,3 +1,4 @@
+import time
 from dataclasses import replace
 
 import httpx
@@ -184,3 +185,62 @@ def test_remote_replies_stay_out_of_errors_and_non_finite_times_are_refused(monk
 
     with pytest.raises(backend_remote.RemoteError, match="段落格式不符"):
         _run(monkeypatch, not_a_number)
+
+
+def test_a_job_id_cannot_lead_to_another_address(monkeypatch):
+    paths = []
+
+    def reply(request: httpx.Request) -> httpx.Response:
+        paths.append(request.url.raw_path.decode())
+        if request.method == "POST":
+            return httpx.Response(200, json={"job_id": "../../admin?x="})
+        return httpx.Response(200, json={"status": "done", "segments": []})
+
+    _run(monkeypatch, reply)
+    assert paths[1] == "/v1/transcribe/jobs/..%2F..%2Fadmin%3Fx%3D?include_segments=true"
+
+
+@pytest.mark.parametrize("job_id", [None, "", ".", ".."])
+def test_a_reply_without_a_usable_job_id_is_refused(monkeypatch, job_id):
+    with pytest.raises(backend_remote.RemoteError, match="沒有可用的 job_id"):
+        _run(monkeypatch, lambda _request: httpx.Response(200, json={"job_id": job_id}))
+
+
+def test_an_endless_reply_is_cut_off(monkeypatch):
+    monkeypatch.setattr(backend_remote, "_MAX_REPLY_BYTES", 1000)
+    with pytest.raises(backend_remote.RemoteError, match="回應超過"):
+        _run(monkeypatch, lambda _request: httpx.Response(200, text="x" * 1001))
+
+
+def test_a_reply_that_trickles_in_is_cut_off(monkeypatch):
+    def trickle():
+        while True:
+            time.sleep(0.02)
+            yield b" "
+
+    with pytest.raises(backend_remote.RemoteError, match="連線失敗"):
+        _run(monkeypatch, lambda _request: httpx.Response(200, content=trickle()), replace(REMOTE, timeout_seconds=0.1))
+
+
+def test_a_compressed_reply_is_refused(monkeypatch):
+    def reply(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, content=iter([b"x"]), headers={"content-encoding": "gzip"})
+
+    with pytest.raises(backend_remote.RemoteError, match="壓縮"):
+        _run(monkeypatch, reply)
+
+
+def test_empty_text_is_not_turned_into_a_word(monkeypatch):
+    items = [{"start_time": 0.0, "end_time": 1.0, "text": None}, {"start_time": 1.0, "end_time": 2.0, "text": "二"}]
+    segments, _ = _transcribe(monkeypatch, items, 100.0)
+    assert [s.text for s in segments] == ["二"]
+
+
+def test_replies_in_the_wrong_shape_are_not_copied_to_the_log(monkeypatch, caplog):
+    for answer in (["機密逐字稿"], {"job_id": None, "text": "機密逐字稿"}):
+        with pytest.raises(backend_remote.RemoteError):
+            _run(monkeypatch, lambda _request, answer=answer: httpx.Response(200, json=answer))
+    with pytest.raises(backend_remote.RemoteError):
+        _transcribe(monkeypatch, [{"start_time": "機密逐字稿"}], 100.0)
+    assert caplog.records
+    assert "機密" not in caplog.text

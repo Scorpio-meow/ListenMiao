@@ -7,7 +7,7 @@ import sys
 import threading
 from pathlib import Path
 
-from app.__main__ import _QuietPolling
+from app.__main__ import _AccessLog
 from app.logsetup import _log_thread_crash, _log_unraisable, log_stderr, log_to_file
 
 
@@ -37,7 +37,7 @@ def test_log_file_is_utf8_with_process_label(tmp_path):
 
 
 def test_polling_and_hotword_counting_are_not_logged():
-    quiet = _QuietPolling()
+    quiet = _AccessLog()
     assert not quiet.filter(_access("GET", "/api/jobs", 200))
     assert not quiet.filter(_access("GET", "/api/renders/abc", 200))
     assert not quiet.filter(_access("POST", "/api/hotwords/count", 200))
@@ -46,6 +46,14 @@ def test_polling_and_hotword_counting_are_not_logged():
     assert quiet.filter(_access("PUT", "/api/jobs/abc/transcript", 200))
     assert quiet.filter(_access("GET", "/api/jobs/abc/export/srt", 200))
     assert quiet.filter(_access("GET", "/api/renders/abc/file", 200))
+
+
+def test_a_forged_client_address_cannot_start_a_new_log_line():
+    record = _access("GET", "/", 200)
+    record.args = ("1.2.3.4\n2026-01-01 INFO forged\x1b[31m", *record.args[1:])
+    assert _AccessLog().filter(record)
+    assert "\n" not in record.getMessage()
+    assert "\x1b" not in record.getMessage()
 
 
 def test_thread_crash_is_logged(caplog):
