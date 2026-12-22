@@ -53,7 +53,7 @@ def tighten(target: Path) -> bool:
     if os.name != "posix" or not target.stat().st_mode & 0o077:
         return False
     target.chmod(_OWNER_ONLY)
-    return True
+    return not target.stat().st_mode & 0o077
 
 
 def main() -> None:

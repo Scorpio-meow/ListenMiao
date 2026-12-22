@@ -1,5 +1,6 @@
 import subprocess
 import sys
+import threading
 import time
 import wave
 
@@ -12,8 +13,8 @@ from app.audio import (
     PROBE_TIMEOUT_SECONDS,
     SAMPLE_RATE,
     AudioDecodeError,
+    count_frames,
     decode_to_file,
-    frame_rate,
     probe_media,
     video_size,
     waveform,
@@ -115,10 +116,10 @@ def test_audio_longer_than_the_limit_is_refused_and_leaves_no_file(tmp_path):
         out.writeframes(bytes(2 * 3 * SAMPLE_RATE))
 
     with pytest.raises(AudioDecodeError, match="音訊長度超過上限 2 秒"):
-        decode_to_file(source, 2, target)
+        decode_to_file(source, 2, FRAME_PIXELS, target)
     assert not target.exists()
 
-    seconds, _problems = decode_to_file(source, 3, target)
+    seconds, _problems = decode_to_file(source, 3, FRAME_PIXELS, target)
     assert seconds == 3.0
     assert target.stat().st_size == 4 * 3 * SAMPLE_RATE
 
@@ -128,7 +129,7 @@ def test_a_file_that_is_not_audio_is_refused_without_the_tool_output(tmp_path, c
     source.parent.mkdir()
     source.write_bytes(b"not audio")
     with pytest.raises(AudioDecodeError) as raised:
-        decode_to_file(source, 60, tmp_path / "decoded.f32")
+        decode_to_file(source, 60, FRAME_PIXELS, tmp_path / "decoded.f32")
     assert str(raised.value) == "無法解析這個檔案的音訊，檔案可能損壞或不是支援的格式"
     assert "Invalid data" in caplog.text
 
@@ -144,7 +145,7 @@ def test_decoding_that_never_ends_is_stopped(tmp_path, monkeypatch):
 
     monkeypatch.setattr(audio, "_run_ffmpeg", hang)
     with pytest.raises(AudioDecodeError, match=f"解碼超過 {PROBE_TIMEOUT_SECONDS + 60} 秒"):
-        decode_to_file(tmp_path / "a.wav", 60, target)
+        decode_to_file(tmp_path / "a.wav", 60, FRAME_PIXELS, target)
     assert seen == [PROBE_TIMEOUT_SECONDS + 60]
     assert not target.exists()
     with pytest.raises(AudioDecodeError, match="讀取檔案資訊超過"):
@@ -186,10 +187,9 @@ def test_thousands_of_blank_comment_lines_are_read_quickly():
     assert time.perf_counter() - started < 2
 
 
-def test_a_forged_language_tag_does_not_change_the_size_or_the_rate():
+def test_a_forged_language_tag_on_one_line_does_not_change_the_size():
     forged = PORTRAIT.replace("(und): Video:", "(x): Video: a, 16x16, 1 fps, (): Video:")
     assert video_size(forged) == (720, 1280)
-    assert frame_rate(forged) == 30.0
 
 
 def test_a_comment_that_looks_like_a_duration_is_ignored(tmp_path):
@@ -225,7 +225,7 @@ def test_a_video_without_sound_says_so(tmp_path):
         check=True,
     )
     with pytest.raises(AudioDecodeError, match="檔案裡沒有可辨識的音訊"):
-        decode_to_file(source, 60, tmp_path / "decoded.f32")
+        decode_to_file(source, 60, FRAME_PIXELS, tmp_path / "decoded.f32")
 
 
 def test_a_frame_the_decoder_refuses_is_told_apart_from_a_file_without_pictures(tmp_path):
@@ -236,3 +236,69 @@ def test_a_frame_the_decoder_refuses_is_told_apart_from_a_file_without_pictures(
     refused = probe_media(clip, 64 * 64 - 1)
     assert refused.frame_refused
     assert not refused.has_video
+
+
+def _ffmpeg(*arguments: str) -> None:
+    subprocess.run([imageio_ffmpeg.get_ffmpeg_exe(), "-nostdin", "-loglevel", "error", *arguments], check=True)
+
+
+def test_absurdly_long_numbers_in_the_file_info_are_ignored(monkeypatch, tmp_path):
+    forged = f"  Duration: {'9' * 5000}:00:00.00, start: 0.000000\n"
+    monkeypatch.setattr(audio, "_run_ffmpeg", lambda *_: (1, forged + PORTRAIT))
+    assert probe_media(tmp_path / "a.mp4", FRAME_PIXELS).seconds == 58.0
+    turned = ROTATED.format(rotation=f"displaymatrix: rotation of {'9' * 400} degrees")
+    assert video_size(turned) == (1920, 1080)
+
+
+def test_pictures_beside_the_audio_are_not_decoded(tmp_path, monkeypatch):
+    source = tmp_path / "pictures.mkv"
+    picture = ("-f", "lavfi", "-i", "color=black:size=512x512:rate=1:duration=1")
+    _ffmpeg("-f", "lavfi", "-i", "sine=duration=1", *picture, "-c:v", "png", "-c:a", "flac", str(source))
+    seen = []
+    run = audio._run_ffmpeg
+
+    def recorded(arguments, *rest):
+        result = run(arguments, *rest)
+        seen.append((arguments, result[1]))
+        return result
+
+    monkeypatch.setattr(audio, "_run_ffmpeg", recorded)
+    seconds, problems = decode_to_file(source, 60, 512 * 512 - 1, tmp_path / "decoded.f32")
+    arguments, errors = seen[0]
+    assert seconds == 1.0
+    assert "exceeds specified max pixel count" in errors
+    assert problems == []
+    assert arguments.index("-max_pixels") < arguments.index("-i")
+
+
+def test_frames_are_counted_from_the_video_and_not_from_what_it_says(tmp_path):
+    forged = "eng\n  Stream #0:7: Video: h264, yuv420p, 16x16, 1 fps\n"
+    clip = ("-f", "lavfi", "-i", "color=black:size=320x240:rate=50:duration=1", "-c:v", "libx264")
+    source = tmp_path / "forged.mkv"
+    _ffmpeg(*clip, "-metadata:s:v:0", f"language={forged}", str(source))
+    assert probe_media(source, FRAME_PIXELS).video_size == (16, 16)
+    assert count_frames(source, FRAME_PIXELS, 1.0) == (320, 240, 50)
+
+
+def test_a_file_without_a_video_has_no_frames_to_count(tmp_path):
+    source = tmp_path / "sound.wav"
+    _ffmpeg("-f", "lavfi", "-i", "sine=duration=1", str(source))
+    with pytest.raises(AudioDecodeError, match="無法讀取這個影片的影格"):
+        count_frames(source, FRAME_PIXELS, 1.0)
+
+
+def test_closing_the_service_ends_ffmpeg_and_starts_no_more(monkeypatch):
+    monkeypatch.setattr(audio, "_stopping", threading.Event())
+    monkeypatch.setattr(audio.subprocess, "Popen", _python_instead_of_ffmpeg("import time; time.sleep(60)"))
+    codes = []
+    worker = threading.Thread(target=lambda: codes.append(audio._run_ffmpeg([], 60, audio.read_tail, 10)[0]))
+    started = time.monotonic()
+    worker.start()
+    while not audio._running and time.monotonic() - started < 30:
+        time.sleep(0.01)
+    audio.stop_ffmpeg()
+    worker.join(30)
+    codes.append(audio._run_ffmpeg([], 60, audio.read_tail, 10)[0])
+    assert time.monotonic() - started < 30
+    assert len(codes) == 2
+    assert 0 not in codes

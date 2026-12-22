@@ -71,7 +71,7 @@ def _torch(args: dict, audio) -> tuple[float, float, str, int]:
 def main() -> None:
     args = json.loads(sys.argv[1])
     sample = json.loads(SAMPLE_META.read_text(encoding="utf-8"))
-    audio = decode_audio(SAMPLE_AUDIO, math.ceil(sample["seconds"]))
+    audio = decode_audio(SAMPLE_AUDIO, math.ceil(sample["seconds"]), args["max_frame_pixels"])
     runner = _openvino if args["engine"] == "openvino" else _torch
     load_seconds, transcribe_seconds, text, memory = runner(args, audio)
     print(

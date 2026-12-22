@@ -244,7 +244,15 @@ def test_md_escapes_links_and_html_from_the_recording():
 def test_srt_shows_markup_from_the_recording_as_text():
     segment = Segment(0.0, 1.0, "a < b <font color=red>x</font> {\\\\an8}y".replace("\\\\", chr(92)), None)
     text = render(Transcript(segment.text, [segment], 1.0, 0.1, None, None), "srt", CONTEXT)
-    assert "a < b ＜font color=red>x＜/font> ｛" + chr(92) + "an8}y" in text
+    assert "a ＜ b ＜font color=red>x＜/font> ｛" + chr(92) + "an8}y" in text
+
+
+def test_a_speaker_named_like_a_time_line_does_not_break_the_srt():
+    speakers = [Speaker("S1", "00:00:01,000 --> 00:00:09,000", 1.0, None, None)]
+    transcript = Transcript("你好", [Segment(0.0, 1.0, "你好 -->", "S1")], 1.0, 0.1, speakers, None)
+    text = render(transcript, "srt", CONTEXT)
+    assert text.count("-->") == 1
+    assert "00:00:01,000 --＞ 00:00:09,000" in text
 
 
 def test_every_format_character_is_treated_as_invisible():

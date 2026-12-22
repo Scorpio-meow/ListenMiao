@@ -24,13 +24,13 @@ from fastapi.exception_handlers import http_exception_handler
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Response
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, FailFast
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.requests import cookie_parser
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from . import update
-from .audio import AudioDecodeError, decode_to_file, probe_media, waveform
+from .audio import AudioDecodeError, count_frames, decode_to_file, probe_media, waveform
 from .catalog import load_catalog
 from .config import (
     MIN_COUNTED_FRAME_RATE,
@@ -75,9 +75,11 @@ log = logging.getLogger(__name__)
 
 STATIC_DIR = Path(__file__).resolve().parent.parent / "static"
 _MULTIPART_OVERHEAD = 64 * 1024
+_FORM_LIMITS = {"max_files": 1, "max_fields": 4, "max_part_size": 64 * 1024}
 _MAX_NAME_LENGTH = 40
 _MAX_TEXT_LENGTH = 500
 _MAX_SEGMENTS = 20000
+_MAX_TRANSCRIPT_BODY_BYTES = _MAX_SEGMENTS * 1024
 _WAVEFORM_BUCKETS = 4000
 _DURATION_TOLERANCE_SECONDS = 2.0
 _DECODE_PROBLEM_LINES = 10
@@ -92,9 +94,6 @@ _WRITE_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
 _MAX_SESSION_BODY_BYTES = 4096
 _JSON_BYTES_PER_CHARACTER = 12
 _JSON_ITEM_OVERHEAD_BYTES = 256
-_MAX_TRANSCRIPT_BODY_BYTES = _MAX_SEGMENTS * (
-    (_MAX_TEXT_LENGTH + _MAX_NAME_LENGTH) * _JSON_BYTES_PER_CHARACTER + 2 * _JSON_ITEM_OVERHEAD_BYTES
-)
 _MAX_JSON_BODY_BYTES = (
     MAX_REPLACEMENTS * (2 * MAX_TERM_LENGTH * _JSON_BYTES_PER_CHARACTER + _JSON_ITEM_OVERHEAD_BYTES)
     + MAX_HOTWORDS_LENGTH * _JSON_BYTES_PER_CHARACTER
@@ -117,11 +116,15 @@ _AGENT_WRITES = tuple(
         ("POST", r"/api/jobs/[^/]+/renders"),
     )
 )
+_UPDATE_PATH = "/api/update"
 _AGENT_FORBIDDEN = "代理專用權杖不能做這件事，請在網頁操作"
 _TOO_MANY_ATTEMPTS = "嘗試太多次，請一分鐘後再試"
 _NEEDS_LENGTH = "請求要帶 Content-Length，不能分段傳送"
 _BODY_IDLE_SECONDS = 60
+_BODY_MIN_BYTES_PER_SECOND = 1024
 _BODY_STALLED = f"超過 {_BODY_IDLE_SECONDS} 秒沒有收到資料，已停止接收，請重新送出"
+_BODY_TOO_SLOW = "資料傳得太慢（平均每秒不到 1 KB），已停止接收，請換網路後重新送出"
+_UNKNOWN_SOURCE = "未知來源"
 _ONE_AUTHORIZATION = "請求只能帶一個 Authorization 標頭"
 _PUBLIC_API_PATHS = frozenset({"/api/health", "/api/session", "/metrics"})
 _CROSS_SITE = frozenset({b"cross-site", b"same-site"})
@@ -163,9 +166,11 @@ class BodyLimit:
 
 def _until_stalled(receive: Receive) -> Receive:
     complete = False
+    received = 0
+    started = time.monotonic()
 
     async def receive_in_time() -> Message:
-        nonlocal complete
+        nonlocal complete, received
         if complete:
             return await receive()
         try:
@@ -174,6 +179,10 @@ def _until_stalled(receive: Receive) -> Receive:
         except TimeoutError:
             raise HTTPException(status_code=408, detail=_BODY_STALLED, headers={"Connection": "close"}) from None
         complete = not message.get("more_body", False)
+        received += len(message.get("body", b""))
+        elapsed = time.monotonic() - started
+        if not complete and elapsed > _BODY_IDLE_SECONDS and received < elapsed * _BODY_MIN_BYTES_PER_SECOND:
+            raise HTTPException(status_code=408, detail=_BODY_TOO_SLOW, headers={"Connection": "close"})
         return message
 
     return receive_in_time
@@ -357,7 +366,9 @@ class AllowedHostsMiddleware:
 
 
 def agent_may(method: str, path: str) -> bool:
-    return method in ("GET", "HEAD") or any(m == method and p.fullmatch(path) for m, p in _AGENT_WRITES)
+    if method in ("GET", "HEAD"):
+        return path != _UPDATE_PATH
+    return any(m == method and p.fullmatch(path) for m, p in _AGENT_WRITES)
 
 
 def request_source(scope: Scope) -> str:
@@ -366,7 +377,7 @@ def request_source(scope: Scope) -> str:
     try:
         address = ipaddress.ip_address(host)
     except ValueError:
-        return host
+        return _UNKNOWN_SOURCE
     if isinstance(address, ipaddress.IPv6Address):
         if address.ipv4_mapped is not None:
             return str(address.ipv4_mapped)
@@ -376,7 +387,7 @@ def request_source(scope: Scope) -> str:
 
 def _client_host(scope: Scope) -> str:
     client = scope.get("client")
-    return _one_line(client[0]) if client else "未知來源"
+    return _one_line(client[0]) if client else _UNKNOWN_SOURCE
 
 
 def _session_ids(scope: Scope) -> list[str]:
@@ -504,8 +515,8 @@ class SpeakerIn(BaseModel):
 
 class TranscriptUpdate(BaseModel):
     revision: int
-    segments: list[SegmentIn]
-    speakers: list[SpeakerIn] | None
+    segments: Annotated[list[SegmentIn], FailFast()]
+    speakers: Annotated[list[SpeakerIn], FailFast()] | None
 
 
 class HotwordsQuery(BaseModel):
@@ -717,6 +728,10 @@ class _StaticFiles(StaticFiles):
             return "", None
 
 
+def _encodable(text: str) -> str:
+    return text.encode("utf-8", "replace").decode("utf-8")
+
+
 def _discard(path: Path) -> None:
     try:
         path.unlink(missing_ok=True)
@@ -799,7 +814,7 @@ def create_app(settings: Settings) -> FastAPI:
         queue.require_room()
         decoded = _scratch(".decoding")
         try:
-            seconds, problems = decode_to_file(source, settings.max_audio_seconds, decoded)
+            seconds, problems = decode_to_file(source, settings.max_audio_seconds, settings.max_frame_pixels, decoded)
             peaks = waveform(decoded, _WAVEFORM_BUCKETS) if with_peaks else None
             video_size = probe_media(source, settings.max_frame_pixels).video_size
             job = queue.submit(model, filename, decoded, seconds, video_size, mode, punctuation, hotwords)
@@ -884,6 +899,7 @@ def create_app(settings: Settings) -> FastAPI:
         docs_url=None,
         redoc_url=None,
         openapi_url="/api/openapi.json",
+        form_limits=_FORM_LIMITS,
     )
     app.state.log_unfinished = log_unfinished
     app.state.exit_for_update = None
@@ -899,6 +915,8 @@ def create_app(settings: Settings) -> FastAPI:
     @app.exception_handler(StarletteHTTPException)
     async def log_http_rejection(request: Request, exc: StarletteHTTPException) -> Response:
         _log_rejection(request, exc.status_code, exc.detail)
+        if isinstance(exc.detail, str):
+            exc.detail = _encodable(exc.detail)
         return await http_exception_handler(request, exc)
 
     @app.exception_handler(RequestValidationError)
@@ -1000,7 +1018,7 @@ def create_app(settings: Settings) -> FastAPI:
         now = time.monotonic()
         if login_failures.full(source, now):
             raise HTTPException(status_code=429, detail=_TOO_MANY_ATTEMPTS)
-        given = body.token.strip().encode()
+        given = _encodable(body.token.strip()).encode()
         if settings.agent_token is not None and hmac.compare_digest(given, settings.agent_token.encode()):
             raise HTTPException(status_code=403, detail="代理專用權杖不能登入網頁，網頁由使用者自己登入")
         if not hmac.compare_digest(given, settings.access_token.encode()):
@@ -1347,23 +1365,27 @@ def create_app(settings: Settings) -> FastAPI:
                 )
             if not info.has_video:
                 raise HTTPException(status_code=422, detail="這個檔案沒有影像，請選擇影片檔")
-            width, height = info.video_size
-            rate = max(info.frame_rate or 0.0, MIN_COUNTED_FRAME_RATE)
-            pixels = width * height * rate
-            if pixels > settings.max_render_pixels:
-                raise HTTPException(
-                    status_code=422,
-                    detail=(
-                        f"這個影片 {width}×{height}，以每秒 {rate:g} 格計算是每秒 {pixels:,.0f} 個像素，"
-                        f"超過燒錄上限 {settings.max_render_pixels:,}（ASR_MAX_RENDER_PIXELS）"
-                    ),
-                )
             if info.seconds is None:
                 raise HTTPException(status_code=422, detail="無法讀取這個影片的長度")
             if abs(info.seconds - job.audio_seconds) > _DURATION_TOLERANCE_SECONDS:
                 raise HTTPException(
                     status_code=422,
                     detail=f"影片長度 {info.seconds:.1f} 秒和這份字幕的 {job.audio_seconds:.1f} 秒不符，請選擇原始影片",
+                )
+            seconds = max(info.seconds, job.audio_seconds)
+            try:
+                width, height, frames = count_frames(source, settings.max_frame_pixels, seconds)
+            except AudioDecodeError as exc:
+                raise HTTPException(status_code=422, detail=str(exc)) from exc
+            rate = max(frames / seconds, MIN_COUNTED_FRAME_RATE)
+            pixels = width * height * rate
+            if pixels > settings.max_render_pixels:
+                raise HTTPException(
+                    status_code=422,
+                    detail=(
+                        f"這個影片 {width}×{height}，以平均每秒 {rate:.4g} 格計算是每秒 {pixels:,.0f} 個像素，"
+                        f"超過燒錄上限 {settings.max_render_pixels:,}（ASR_MAX_RENDER_PIXELS）"
+                    ),
                 )
             context = ExportContext(title=job.filename, font=settings.subtitle_font, video_size=info.video_size)
             subtitles = render(job.transcript, "ass", context)

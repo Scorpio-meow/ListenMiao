@@ -391,13 +391,13 @@ class JobQueue:
         if not any(s.id == speaker_id for s in speakers):
             raise SpeakerNotFound(f"這個工作沒有說話者 {speaker_id}")
         updated = [replace(s, **changes) if s.id == speaker_id else s for s in speakers]
-        self._change(job, replace(job.transcript, speakers=updated))
+        self._change(job, replace(job.transcript, speakers=updated), job.edited_at)
 
-    def _change(self, job: Job, transcript: Transcript) -> None:
+    def _change(self, job: Job, transcript: Transcript, edited_at: float | None) -> None:
         before = (job.transcript, job.revision, job.edited_at)
         job.transcript = transcript
         job.revision += 1
-        job.edited_at = time.time()
+        job.edited_at = edited_at
         try:
             self._persist(job)
         except BaseException:
@@ -420,7 +420,8 @@ class JobQueue:
                 raise SegmentNotFound(f"這個工作沒有第 {index + 1} 段字幕")
             if segments[index].text != text:
                 updated = [replace(s, text=text) if i == index else s for i, s in enumerate(segments)]
-                self._change(job, replace(job.transcript, segments=updated, text="\n".join(s.text for s in updated)))
+                changed = replace(job.transcript, segments=updated, text="\n".join(s.text for s in updated))
+                self._change(job, changed, time.time())
                 log.info("工作 %s 修改第 %d 段文字（第 %d 版）", job.id, index + 1, job.revision)
             return job
 
@@ -441,7 +442,9 @@ class JobQueue:
                 used = {segment.speaker for segment in segments}
                 speakers = [replace(s, seconds=round(speaking[s.id], 1)) for s in speakers if s.id in used] or None
             self._change(
-                job, replace(current, segments=segments, speakers=speakers, text="\n".join(s.text for s in segments))
+                job,
+                replace(current, segments=segments, speakers=speakers, text="\n".join(s.text for s in segments)),
+                time.time(),
             )
             log.info(
                 "工作 %s 的字幕已更新（第 %d 版）：%d 段，說話者 %s",

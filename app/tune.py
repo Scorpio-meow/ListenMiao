@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import json
 import logging
-import os
 import platform
 import re
 import shutil
@@ -20,7 +19,7 @@ import psutil
 from . import preparation
 from .benchmark import SAMPLE_META
 from .catalog import Catalog, ModelSpec
-from .config import Settings
+from .config import Settings, environment_without_secrets
 from .hardware import EngineConfig, GpuQueryError, HardwareProfile, gb, gpu_free_bytes, max_loaded
 from .logsetup import log_stderr, remove_tree
 
@@ -160,7 +159,7 @@ def _run_module(timeout: int, module: str, *args: str) -> subprocess.CompletedPr
         text=True,
         encoding="utf-8",
         errors="replace",
-        env={**os.environ, "PYTHONIOENCODING": "utf-8"},
+        env={**environment_without_secrets(), "PYTHONIOENCODING": "utf-8"},
         timeout=timeout,
     )
 
@@ -358,6 +357,7 @@ def _benchmark(candidate: _Candidate, model_dir: Path, spec: ModelSpec, settings
         "torch_dtype": config.torch_dtype,
         "torch_num_beams": config.torch_num_beams,
         "runs": _MEASURE_RUNS,
+        "max_frame_pixels": settings.max_frame_pixels,
     }
     try:
         proc = _run_module(_BENCHMARK_TIMEOUT_SECONDS, "app.benchmark", json.dumps(args))

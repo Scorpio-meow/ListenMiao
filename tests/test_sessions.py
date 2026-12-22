@@ -139,3 +139,23 @@ def test_other_browsers_can_be_counted_and_logged_out(tmp_path):
     assert not SessionStore(path, TOKEN, clock).valid(tablet)
     clock.now += LIFETIME_SECONDS
     assert store.count() == 0
+
+
+def test_logins_made_with_an_older_token_are_not_counted(tmp_path):
+    path = tmp_path / "sessions.json"
+    old = SessionStore(path, TOKEN, _Clock())
+    for _ in range(3):
+        old.create()
+    changed = SessionStore(path, TOKEN[::-1], _Clock())
+    assert changed.count() == 0
+    changed.create()
+    assert changed.count() == 1
+
+
+def test_logins_saved_before_the_key_check_existed_stay_valid(tmp_path):
+    path = tmp_path / "sessions.json"
+    session = SessionStore(path, TOKEN, _Clock()).create()
+    data = json.loads(path.read_text(encoding="utf-8"))
+    del data["key_check"]
+    path.write_text(json.dumps(data), encoding="utf-8")
+    assert SessionStore(path, TOKEN, _Clock()).valid(session)

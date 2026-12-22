@@ -261,7 +261,9 @@ def _benchmark_with(monkeypatch, tmp_path, proc: subprocess.CompletedProcess) ->
 
     monkeypatch.setattr(tune.subprocess, "run", run)
     candidate = tune._Candidate("CPU", _config("CPU", "int8"))
-    outcome = tune._benchmark(candidate, tmp_path / "model", SPEC, SimpleNamespace(compile_cache_dir=tmp_path))
+    outcome = tune._benchmark(
+        candidate, tmp_path / "model", SPEC, SimpleNamespace(compile_cache_dir=tmp_path, max_frame_pixels=1)
+    )
     assert sent[0][-2] == "app.benchmark"
     return outcome
 

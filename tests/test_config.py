@@ -355,3 +355,19 @@ def test_allowed_hosts_cover_the_address_the_cli_uses(env, host, allowed, missin
     env.setenv("ASR_ALLOWED_HOSTS", allowed)
     with pytest.raises(ConfigError, match=f"ASR_ALLOWED_HOSTS 必須包含 {missing}："):
         load_settings()
+
+
+def test_the_key_variable_must_be_recognisable_as_a_secret(tmp_path, monkeypatch):
+    data = _base_catalog()
+    data["models"][1].pop("local")
+    data["models"][1]["remote"] = {
+        "url": "http://asr-service:9001/",
+        "api_key_env": "BREEZE_AUTH",
+        "fields": {},
+        "poll_seconds": 1,
+        "timeout_seconds": 60,
+        "job_timeout_seconds": 7200,
+    }
+    monkeypatch.setenv("BREEZE_AUTH", "secret")
+    with pytest.raises(ConfigError, match="BREEZE_AUTH 必須包含 TOKEN"):
+        load_catalog(_write(tmp_path, data))

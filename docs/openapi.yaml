@@ -3,7 +3,7 @@ $self: https://raw.githubusercontent.com/Scorpio-meow/ListenMiao/main/docs/opena
 info:
   title: ListenMiao
   summary: 本機語音辨識服務的 HTTP API：上傳錄音、取得逐字稿、編輯字幕、匯出檔案與燒錄字幕。
-  version: 0.7.29
+  version: 0.7.30
   license:
     name: MIT
     identifier: MIT
@@ -20,9 +20,9 @@ info:
     - 程式：`Authorization: Bearer <權杖>`。只能帶一個 `Authorization` 標頭，帶了一個以上回 400 與 `{"detail": "請求只能帶一個 Authorization 標頭"}`。
     - 瀏覽器：先用 `POST /api/session` 登入，之後靠登入 cookie；用 `DELETE /api/session` 登出。
 
-    同一個來源位址（IPv6 以 /64 網段計算）一分鐘內權杖錯了 10 次之後（`POST /api/session` 與 `Authorization: Bearer` 合計），這一分鐘內這個位址的登入與帶 `Authorization: Bearer` 的請求一律回 429 與 `{"detail": "嘗試太多次，請一分鐘後再試"}`，連正確的權杖也一樣；其他位址與已經用 cookie 登入的瀏覽器不受影響。服務在反向代理或 Docker 的連接埠轉送後面時，看到的來源位址可能都一樣，這時等於所有人一起計算。
+    同一個來源位址（IPv6 以 /64 網段計算）一分鐘內權杖錯了 10 次之後（`POST /api/session` 與 `Authorization: Bearer` 合計），這一分鐘內這個位址的登入與帶 `Authorization: Bearer` 的請求一律回 429 與 `{"detail": "嘗試太多次，請一分鐘後再試"}`，連正確的權杖也一樣；其他位址與已經用 cookie 登入的瀏覽器不受影響。服務在反向代理或 Docker 的連接埠轉送後面時，看到的來源位址可能都一樣，這時等於所有人一起計算；在 `.env` 設 `FORWARDED_ALLOW_IPS` 後才採用反向代理送來的位址。
 
-    `.env` 的 `ASR_AGENT_TOKEN` 是給 AI 代理（MCP、Agent Skill）用的第二組權杖，同樣放在 `Authorization: Bearer`。它只能做這些事：所有 `GET`，以及 `POST /api/jobs`、`POST /api/hotwords/count`、`PATCH /api/jobs/{job_id}/speakers/{speaker_id}`、`POST /api/jobs/{job_id}/renders`。其他寫入（取消工作、刪除燒好的影片、改詞彙表、語者庫、逐字稿內容、更新、硬體設定、登出其他瀏覽器）回 403 與 `{"detail": "代理專用權杖不能做這件事，請在網頁操作"}`，也不能用來登入網頁。
+    `.env` 的 `ASR_AGENT_TOKEN` 是給 AI 代理（MCP、Agent Skill）用的第二組權杖，同樣放在 `Authorization: Bearer`。它只能做這些事：`GET /api/update` 以外的所有 `GET`，以及 `POST /api/jobs`、`POST /api/hotwords/count`、`PATCH /api/jobs/{job_id}/speakers/{speaker_id}`、`POST /api/jobs/{job_id}/renders`。檢查更新與其他寫入（取消工作、刪除燒好的影片、改詞彙表、語者庫、逐字稿內容、更新、硬體設定、登出其他瀏覽器）回 403 與 `{"detail": "代理專用權杖不能做這件事，請在網頁操作"}`，也不能用來登入網頁。
 
     `ASR_ACCESS_TOKEN` 是 `off` 時不檢查，兩種都不用帶（`ASR_AGENT_TOKEN` 也必須是 `off`）。
 
@@ -58,15 +58,15 @@ info:
     - 不需要權杖的 `POST /api/session` 也必須帶 `Content-Length`，超過 4 KB 時還沒讀內容就回 413。
     - `Content-Length` 超過 `ASR_MAX_UPLOAD_MB` 再加 64 KiB（multipart 的欄位與分隔線）時，還沒讀檔就回 413；檔案本身超過 `ASR_MAX_UPLOAD_MB` 也回 413。
     - 音訊長度超過 `ASR_MAX_AUDIO_SECONDS` 回 422；排隊中的工作達到 `ASR_MAX_QUEUE` 回 503。
-    - 其他 `POST`、`PUT`、`PATCH`、`DELETE` 的內容有固定上限，依欄位的字數上限換算：`PUT /api/jobs/{job_id}/transcript` 約 140 MB（20000 段，每段 500 字），其餘約 1.3 MB（詞彙表 500 條取代規則與 1000 字熱詞）。`Content-Length` 超過時還沒讀內容就回 413；用了分段傳送（`Transfer-Encoding`）時一律回 411，就算同時帶了 `Content-Length` 也一樣。
+    - 其他 `POST`、`PUT`、`PATCH`、`DELETE` 的內容有固定上限，依欄位的字數上限換算：`PUT /api/jobs/{job_id}/transcript` 約 20 MB（20000 段，平均每段 1 KB），其餘約 1.3 MB（詞彙表 500 條取代規則與 1000 字熱詞）。`Content-Length` 超過時還沒讀內容就回 413；用了分段傳送（`Transfer-Encoding`）時一律回 411，就算同時帶了 `Content-Length` 也一樣。
     - 解碼音訊超過 `ASR_MAX_AUDIO_SECONDS` 再加 60 秒還沒完成，或讀取檔案資訊超過 60 秒時，當成無法解析的檔案回 422。
-    - 請求內容傳到一半，超過 60 秒沒有收到任何資料時，停止接收、關閉連線並回 408，佔用的排隊名額也會還回來。持續有資料進來的慢速上傳不受影響。
+    - 請求內容傳到一半，超過 60 秒沒有收到任何資料，或 60 秒後平均每秒仍不到 1 KB 時，停止接收、關閉連線並回 408，佔用的排隊名額也會還回來。
 
     目前的上限值可從 `GET /api/config` 的 `max_upload_mb`、`max_audio_seconds` 取得。
 
     ## 保留期限
 
-    - 辨識成功的結果寫在 `ASR_DATA_DIR/results`，服務重新啟動後仍在；結束超過 `ASR_JOB_TTL_SECONDS` 秒的工作會被清掉，之後查詢回 404。
+    - 辨識成功的結果寫在 `ASR_DATA_DIR/results`，服務重新啟動後仍在；從結束或最後一次修改字幕起算超過 `ASR_JOB_TTL_SECONDS` 秒的工作會被清掉，之後查詢回 404；替說話者改名、記住或忘記聲音不會延長。
     - 排隊中或處理中的工作、失敗與取消的工作只在記憶體裡，服務重新啟動就沒有了。
     - 燒好字幕的影片保留同樣的秒數，但服務重新啟動時會清掉。
 
@@ -200,7 +200,7 @@ paths:
                   serializedValue: |
                     # HELP listenmiao_info Version of the running service.
                     # TYPE listenmiao_info gauge
-                    listenmiao_info{version="0.7.29"} 1
+                    listenmiao_info{version="0.7.30"} 1
                     # HELP listenmiao_jobs Transcription jobs waiting in the queue or being processed.
                     # TYPE listenmiao_jobs gauge
                     listenmiao_jobs{status="queued"} 0
@@ -446,7 +446,7 @@ paths:
       tags: [service]
       summary: 檢查有沒有新版
       description: |
-        服務這時才連到 GitHub 查詢最新的正式版；平常不會連線。`how` 不是 `null` 時，不能從網頁更新，照它說的做法更新。
+        服務這時才連到 GitHub 查詢最新的正式版；平常不會連線。`how` 不是 `null` 時，不能從網頁更新，照它說的做法更新。代理專用權杖不能用，回 403。
       responses:
         "200":
           summary: 目前與最新的版本
@@ -465,6 +465,16 @@ paths:
                     how: null
         "401":
           $ref: "#/components/responses/Unauthorized"
+        "403":
+          summary: 用代理專用權杖檢查更新
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+              examples:
+                agent:
+                  dataValue:
+                    detail: 代理專用權杖不能做這件事，請在網頁操作
         "502":
           summary: 連不上 GitHub，或 GitHub 回應錯誤
           content:
@@ -1186,7 +1196,7 @@ paths:
       description: |
         名字的連續空白與換行會合併成一個空格，不可空白，最多 40 字。
 
-        名字有變時，這位說話者與語者庫的對應（`voice_id`、`similarity`）會清成 `null`，`result.revision` 加一；名字沒變則什麼都不改。
+        名字有變時，這位說話者與語者庫的對應（`voice_id`、`similarity`）會清成 `null`，`result.revision` 加一；名字沒變則什麼都不改。改名不會延長結果的保留時間。
       requestBody:
         required: true
         content:
@@ -1984,7 +1994,7 @@ components:
               dataValue:
                 detail: 這個服務沒有設定存取權杖
     Stalled:
-      summary: 上傳中斷，超過 60 秒沒有收到資料
+      summary: 上傳中斷，超過 60 秒沒有收到資料，或 60 秒後平均每秒仍不到 1 KB
       content:
         application/json:
           schema:
@@ -1993,6 +2003,9 @@ components:
             stalled:
               dataValue:
                 detail: 超過 60 秒沒有收到資料，已停止接收，請重新送出
+            slow:
+              dataValue:
+                detail: 資料傳得太慢（平均每秒不到 1 KB），已停止接收，請換網路後重新送出
     LengthRequired:
       summary: 請求用了分段傳送或缺少 Content-Length
       content:

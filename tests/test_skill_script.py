@@ -723,3 +723,74 @@ def test_a_client_built_without_a_token_does_not_blame_the_url(tokens):
         client.jobs()
     assert "不要自己尋找、讀取或改用別的權杖" in str(raised.value)
     assert "ASR_ACCESS_TOKEN" not in str(raised.value)
+
+
+NETWORK_PATHS = [
+    r"\\host\share\x.m4a",
+    "//host/share/x.m4a",
+    r"\/host/share/x.m4a",
+    r"/\host\share\x.m4a",
+    r"\\?\UNC\host\share\x.m4a",
+    "//?/UNC/host/share/x.m4a",
+    r"\\.\UNC\host\share\x.m4a",
+    r"\\.\pipe\x",
+    r"\\?\C:\x.m4a",
+    r"\??\UNC\host\share\x.m4a",
+]
+PATH_COMMANDS = [
+    lambda path: ["transcribe", path, "--speakers", "off", "--punctuation", "on", "--formats", "md"],
+    lambda path: ["transcribe", "a.m4a", "--speakers", "off", "--punctuation", "on", "--formats", "md", "--out", path],
+    lambda path: ["export", "job1", "--format", "md", "--output", path],
+    lambda path: ["render", "job1", path],
+    lambda path: ["render", "job1", "a.mp4", "--output", path],
+    lambda path: ["glossary", "--set", path],
+]
+
+
+@pytest.mark.parametrize("path", NETWORK_PATHS)
+@pytest.mark.parametrize("command", PATH_COMMANDS)
+def test_network_and_device_paths_are_refused_before_touching_the_file_system(monkeypatch, capsys, command, path):
+    touched = []
+    monkeypatch.setattr(cli, "WINDOWS", True)
+    for name in ("is_file", "stat", "mkdir", "exists"):
+        monkeypatch.setattr(Path, name, lambda self, *args, **options: touched.append(self))
+    with pytest.raises(SystemExit) as stopped:
+        cli.parser().parse_args(command(path))
+    message = capsys.readouterr().err
+    assert stopped.value.code == 2
+    assert "複製到這台電腦" in message
+    assert "磁碟機代號" in message
+    assert touched == []
+
+
+@pytest.mark.parametrize(
+    "path",
+    [r"C:\錄音\週會.m4a", "C:/錄音/週會.m4a", r"Z:\週會.m4a", "週會.m4a", r"..\週會.m4a", "./週會.m4a", r"\週會.m4a"],
+)
+def test_drive_letters_and_relative_paths_still_work(monkeypatch, path):
+    monkeypatch.setattr(cli, "WINDOWS", True)
+    assert cli.parser().parse_args(PATH_COMMANDS[0](path)).files == [Path(path)]
+
+
+@pytest.mark.parametrize("path", [r"\\host\share\x.m4a", "//host/share/x.m4a", r"\\?\C:\x.m4a"])
+def test_other_systems_keep_treating_these_names_as_ordinary_paths(monkeypatch, path):
+    monkeypatch.setattr(cli, "WINDOWS", False)
+    assert cli.parser().parse_args(PATH_COMMANDS[0](path)).files == [Path(path)]
+
+
+@pytest.mark.parametrize("path", NETWORK_PATHS)
+def test_the_network_path_check_is_pure_text(path):
+    assert cli.is_network_path(path)
+    assert not cli.is_network_path(r"C:\x\\y.m4a")
+
+
+@pytest.mark.parametrize(
+    "url",
+    ["http://u@asr.lan:7860", r"http://x\@asr.lan:7860", "http://u:p@127.0.0.1:7860", r"http://asr.lan\.evil:7860"],
+)
+def test_a_service_address_with_credentials_or_a_backslash_is_refused(tokens, url):
+    with pytest.raises(cli.ServiceError, match="不能含 @ 或反斜線") as raised:
+        cli.connect(url)
+    assert "u:p" not in str(raised.value)
+    with pytest.raises(cli.ServiceError, match="不能含 @ 或反斜線"):
+        cli.on_this_computer(url)

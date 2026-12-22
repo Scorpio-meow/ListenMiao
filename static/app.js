@@ -89,6 +89,7 @@ const state = {
   frame: 0,
 };
 const nameSaves = new WeakMap();
+const logoutChannel = new BroadcastChannel("listenmiao:logout");
 function storageGet(key) {
   try {
     return localStorage.getItem(key);
@@ -248,8 +249,22 @@ function setEta(ratio) {
 function loginOpen() {
   return $("login-dialog").open;
 }
+function unsavedName() {
+  return [...document.querySelectorAll(".speaker-name")].some((input) => input.value !== input.dataset.saved);
+}
+function uploadingVideo() {
+  return [...state.renders.values()].some((render) => render.status === "queued" && !render.id);
+}
 function unsavedWork() {
-  return !!state.recording || state.uploading || unsentRecording() || unsavedEdits() || $("glossary-dialog").open;
+  return (
+    !!state.recording ||
+    state.uploading ||
+    unsentRecording() ||
+    unsavedEdits() ||
+    unsavedName() ||
+    uploadingVideo() ||
+    $("glossary-dialog").open
+  );
 }
 function requireLogin() {
   const dialog = $("login-dialog");
@@ -262,6 +277,25 @@ function requireLogin() {
   setStatus("需要存取權杖", "", "error");
   dialog.showModal();
   $("login-token").focus();
+}
+async function recheckLogin() {
+  if (loginOpen()) return;
+  if (!unsavedWork()) {
+    location.reload();
+    return;
+  }
+  const res = await fetch("/api/config", { cache: "no-store" }).catch(() => null);
+  if (res?.ok) document.body.classList.remove("locked");
+  else requireLogin();
+}
+function bindLeaving() {
+  logoutChannel.addEventListener("message", requireLogin);
+  window.addEventListener("pagehide", (event) => {
+    if (event.persisted && state.config?.login) document.body.classList.add("locked");
+  });
+  window.addEventListener("pageshow", (event) => {
+    if (event.persisted && state.config?.login) recheckLogin();
+  });
 }
 function bindLogin() {
   const dialog = $("login-dialog");
@@ -447,6 +481,7 @@ async function logout() {
       failure = await endSession();
     }
   }
+  logoutChannel.postMessage("logout");
   location.reload();
 }
 function renderVersion(version) {
@@ -2885,6 +2920,7 @@ function bindResultTools() {
 }
 bindErrorReports();
 bindLogin();
+bindLeaving();
 bindUpload();
 bindRecorder();
 bindForm();

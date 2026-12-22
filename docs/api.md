@@ -15,7 +15,7 @@
 
 `ASR_ACCESS_TOKEN` 是 `off` 時不檢查，兩種都不用帶。
 
-[`ASR_AGENT_TOKEN`](configuration.md#代理專用權杖) 是給 AI 代理用的第二組權杖，同樣放在 `Authorization: Bearer`。它只能做這些事：所有 `GET`，以及送出辨識（`POST /api/jobs`）、計算熱詞（`POST /api/hotwords/count`）、替說話者改名（`PATCH /api/jobs/{id}/speakers/{speaker_id}`）、燒錄字幕（`POST /api/jobs/{id}/renders`）。其他寫入（包括取消工作、刪除燒好的影片與登出其他瀏覽器）回 403 與 `{"detail": "代理專用權杖不能做這件事，請在網頁操作"}`，也不能用來登入網頁。
+[`ASR_AGENT_TOKEN`](configuration.md#代理專用權杖) 是給 AI 代理用的第二組權杖，同樣放在 `Authorization: Bearer`。它只能做這些事：`GET /api/update` 以外的所有 `GET`，以及送出辨識（`POST /api/jobs`）、計算熱詞（`POST /api/hotwords/count`）、替說話者改名（`PATCH /api/jobs/{id}/speakers/{speaker_id}`）、燒錄字幕（`POST /api/jobs/{id}/renders`）。檢查更新與其他寫入（包括取消工作、刪除燒好的影片與登出其他瀏覽器）回 403 與 `{"detail": "代理專用權杖不能做這件事，請在網頁操作"}`，也不能用來登入網頁。
 
 ```bash
 curl -H "Authorization: Bearer $ASR_ACCESS_TOKEN" http://127.0.0.1:7860/api/jobs
@@ -30,9 +30,9 @@ curl -H "Authorization: Bearer $ASR_ACCESS_TOKEN" http://127.0.0.1:7860/api/jobs
 | 400 | 請求的 `Host` 標頭（網址裡的主機名稱）不在 `.env` 的 `ASR_ALLOWED_HOSTS` 裡；任何路徑都一樣，curl 等程式也是，見[設定](configuration.md#接受的主機名稱)；或需要權杖的請求帶了一個以上的 `Authorization` 標頭：`{"detail": "請求只能帶一個 Authorization 標頭"}` |
 | 401 | 需要權杖卻沒有帶正確的權杖：`{"detail": "需要存取權杖"}` 與 `WWW-Authenticate: Bearer` |
 | 403 | 瀏覽器從其他網站送來的 `POST`、`PUT`、`PATCH`、`DELETE`：有 `Sec-Fetch-Site` 時它是 `cross-site` 或 `same-site`；以 http 從其他電腦開啟、瀏覽器不送這個標頭時，`Origin` 的主機名稱與埠號和 `Host` 不同、是 `null` 或格式不對。curl 等不帶 `Origin` 的程式不受影響。或用代理專用權杖做它不能做的事 |
-| 408 | 請求內容傳到一半，超過 60 秒沒有收到任何資料；服務停止接收並關閉連線，請重新送出。持續有資料進來的慢速上傳不受影響 |
+| 408 | 請求內容傳到一半，超過 60 秒沒有收到任何資料，或 60 秒後平均每秒仍不到 1 KB；服務停止接收並關閉連線，請重新送出 |
 | 411 | `POST`、`PUT`、`PATCH`、`DELETE` 用了分段傳送（`Transfer-Encoding`）；上傳檔案（`POST /api/jobs`、`POST /api/jobs/{id}/renders`）與 `POST /api/session` 沒有 `Content-Length` 也是 411 |
-| 413 | 請求內容超過上限，還沒讀內容就拒絕：`PUT /api/jobs/{id}/transcript` 約 140 MB，其他 JSON 請求約 1.3 MB，上傳檔案見各端點 |
+| 413 | 請求內容超過上限，還沒讀內容就拒絕：`PUT /api/jobs/{id}/transcript` 約 20 MB，其他 JSON 請求約 1.3 MB，上傳檔案見各端點 |
 | 422 | 欄位缺少或型別錯誤，`detail` 是陣列，每項有 `type`、`loc`、`msg`，不會回傳送來的值；數字欄位不接受 `NaN` 與 `Infinity` |
 | 500 | 服務發生未預期的錯誤：`{"detail": "服務發生未預期的錯誤，原因記在服務日誌"}`，細節只記在日誌 |
 | 503 | 排隊中與上傳中的工作已達 `ASR_MAX_QUEUE`；上傳檔案的端點在讀取內容之前就檢查 |
@@ -177,7 +177,7 @@ curl -o meeting.srt http://127.0.0.1:7860/api/jobs/<id>/export/srt
 
 ### GET /api/update
 
-服務這時才連到 GitHub 查詢最新的正式版，平常不會連線。
+服務這時才連到 GitHub 查詢最新的正式版，平常不會連線。代理專用權杖不能用，回 403。
 
 **回應：**
 - 200：`current`、`latest`、`newer`（最新版是否比較新）、`published`、`url`（Release 頁面）、`how`（不能從網頁更新時的原因與做法：用 git 取得、Docker、不是由啟動腳本啟動；可以更新時是 `null`）
@@ -270,7 +270,7 @@ curl -o meeting.srt http://127.0.0.1:7860/api/jobs/<id>/export/srt
 
 **回應：**
 - 202：工作狀態（格式同 [`GET /api/jobs/{id}`](#get-apijobsid)），另多一個 `waveform`：整段音訊等分成 4000 格、每格的峰值（0–1），瀏覽器無法自行解碼時網頁用它畫波形
-- 400：不支援的模型，`speakers`、`punctuation` 不合法，或這個服務沒有提供要求的功能
+- 400：不支援的模型，`speakers`、`punctuation` 不合法，這個服務沒有提供要求的功能，或表單超過 4 個文字欄位、1 個檔案或單一文字欄位 64 KB
 - 411：請求缺少 `Content-Length` 或用了分段傳送
 - 413：檔案超過 `ASR_MAX_UPLOAD_MB`
 - 422：無法解碼、音訊超過 `ASR_MAX_AUDIO_SECONDS`、熱詞太長，或轉呼叫外部服務的模型給了熱詞
@@ -344,9 +344,11 @@ curl -o meeting.srt http://127.0.0.1:7860/api/jobs/<id>/export/srt
 - 200：更新後的工作狀態
 - 404：找不到工作
 - 409：`revision` 不符
-- 422：內容不合法
+- 422：內容不合法；`segments` 與 `speakers` 各自只回報第一個格式錯誤
 
 ### PATCH /api/jobs/{id}/speakers/{speaker_id}
+
+改名不會延長結果的保留時間；修改字幕才會從那時重新起算。
 
 **請求：** JSON `{"name": "王小明"}`
 
@@ -398,7 +400,7 @@ curl -o meeting.srt http://127.0.0.1:7860/api/jobs/<id>/export/srt
 - 409：工作還沒有辨識結果
 - 411：請求缺少 `Content-Length` 或用了分段傳送
 - 413：檔案超過 `ASR_MAX_UPLOAD_MB`
-- 422：檔案沒有影像（只有封面圖的音訊檔也算）、讀不到長度、長度不符，或每秒像素數（寬 × 高 × 影格率）超過 `ASR_MAX_RENDER_PIXELS`
+- 422：檔案沒有影像（只有封面圖的音訊檔也算）、讀不到長度、長度不符，讀不到影格，或每秒像素數（寬 × 高 × 實際讀到的平均影格率，低於 24 時以 24 計算）超過 `ASR_MAX_RENDER_PIXELS`
 - 503：排隊中與上傳中的燒錄工作已達 `ASR_MAX_QUEUE`
 
 燒錄超過影片長度的 `ASR_RENDER_TIMEOUT_RATIO` 倍（再加 60 秒）還沒完成時中止，狀態變成 `failed`。燒好的影片最多保留 `ASR_MAX_QUEUE` 支，超過時刪除最舊的。

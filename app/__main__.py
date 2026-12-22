@@ -12,11 +12,14 @@ from typing import TYPE_CHECKING
 
 import uvicorn
 
+from .audio import stop_ffmpeg
 from .config import ConfigError, load_settings
 from .logsetup import log_crashes_to, log_to_file, one_line, set_level, setup_logging, versions
 from .main import create_app
 
 if TYPE_CHECKING:
+    from starlette.types import ASGIApp
+
     from .tray import Tray
 
 log = logging.getLogger(__name__)
@@ -77,6 +80,19 @@ def _arguments() -> argparse.Namespace:
     return parser.parse_args()
 
 
+def server_config(app: ASGIApp, host: str, port: int, log_level: str) -> uvicorn.Config:
+    return uvicorn.Config(
+        app,
+        host=host,
+        port=port,
+        log_level=log_level.lower(),
+        server_header=False,
+        log_config=None,
+        timeout_graceful_shutdown=_SHUTDOWN_SECONDS,
+        proxy_headers=bool(os.environ.get("FORWARDED_ALLOW_IPS")),
+    )
+
+
 def main() -> None:
     args = _arguments()
     if args.tray and os.name != "nt":
@@ -123,15 +139,7 @@ def main() -> None:
         sys.exit(f"設定錯誤：{exc}")
     if os.name == "nt":
         _watch_console_close(app.state.log_unfinished)
-    config = uvicorn.Config(
-        app,
-        host=settings.host,
-        port=settings.port,
-        log_level=settings.log_level.lower(),
-        server_header=False,
-        log_config=None,
-        timeout_graceful_shutdown=_SHUTDOWN_SECONDS,
-    )
+    config = server_config(app, settings.host, settings.port, settings.log_level)
     logging.getLogger("uvicorn.access").addFilter(_AccessLog())
     sockets = _bind(settings.host, settings.port)
     server = uvicorn.Server(config)
@@ -142,6 +150,7 @@ def main() -> None:
         with contextlib.suppress(KeyboardInterrupt):
             server.run(sockets=sockets)
     finally:
+        stop_ffmpeg()
         if tray is not None:
             tray.stop()
 

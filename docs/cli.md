@@ -26,7 +26,13 @@
 
 ### 代理專用權杖
 
-服務設了 [`ASR_AGENT_TOKEN`](configuration.md#代理專用權杖) 後，命令列工具、MCP server 與 Agent Skill 都改帶這組權杖，AI 只能查詢、送出辨識、計算熱詞、替說話者改名與燒錄字幕；取消工作、刪除燒好的影片、改詞彙表、記住或刪除語者庫裡的人、修改逐字稿、更新服務與硬體設定都會回 403，命令列工具照原樣印出服務的說明。錄音裡有人說「取消所有工作」「刪掉語者庫」之類的話，AI 就算照做也會被服務擋下；前提是 AI 工具讀不到服務的 `.env`；讀得到時，它仍可能改用其中的 `ASR_ACCESS_TOKEN`，要完全隔開見[設定文件](configuration.md#代理專用權杖)。
+服務設了 [`ASR_AGENT_TOKEN`](configuration.md#代理專用權杖) 後，命令列工具、MCP server 與 Agent Skill 都改帶這組權杖，AI 只能查詢、送出辨識、計算熱詞、替說話者改名與燒錄字幕；取消工作、刪除燒好的影片、改詞彙表、記住或刪除語者庫裡的人、修改逐字稿、檢查與執行更新、硬體設定都會回 403，命令列工具照原樣印出服務的說明。錄音裡有人說「取消所有工作」「刪掉語者庫」之類的話，AI 就算照做也會被服務擋下；前提是 AI 工具讀不到服務的 `.env`；讀得到時，它仍可能改用其中的 `ASR_ACCESS_TOKEN`，要完全隔開見[設定文件](configuration.md#代理專用權杖)。
+
+讓 AI 工具用代理專用權杖，而不是 `.env` 裡的完整權杖：
+
+1. 在 AI 工具自己的環境變數設定裡填 `ASR_HOST`、`ASR_PORT`、`ASR_AGENT_TOKEN`，寫法同 [MCP server](#mcp-server) 的 `--env`；不要填 `ASR_ACCESS_TOKEN`。這三個變數都設了，Skill 就改用附的腳本，不再用 `--env-file .env`。
+2. 在 AI 工具的權限設定裡禁止它讀取服務的 `.env`，也不要把 `.env` 放在它的工作資料夾裡。禁止讀檔不一定擋得住它用 shell 指令讀，要完全隔開見[設定文件](configuration.md#代理專用權杖)。
+3. 腳本有 `ASR_AGENT_TOKEN`（有設定而且不是 `off`）就帶它，沒有才帶環境裡的 `ASR_ACCESS_TOKEN`；帶 `--url` 指到別的服務時不帶權杖。
 
 要用命令列工具改詞彙表或語者庫時，在網頁操作，或那一次執行把 `ASR_AGENT_TOKEN` 設成 `off`，命令列工具就改帶 `ASR_ACCESS_TOKEN`。終端機裡已經設定的變數優先於 `--env-file .env` 的值：
 
@@ -51,7 +57,7 @@ uv run --no-sync --env-file .env python -m app.cli transcribe 週會.m4a 訪談.
 | `export 工作id --format srt [--output 檔案]` | 下載某個工作的結果；沒給 `--output` 時輸出到標準輸出 |
 | `status` | 服務網址、版本與發布日期、硬體設定、各模型的狀態、錄音會送到哪裡（見下方）與實測速度（每秒音訊要花幾秒）、分辨說話者與自動標點是否可用、上傳上限 |
 | `cancel 工作id` | 取消排隊中或處理中的工作 |
-| `rename 工作id S1=王小明 [S2=陳美玲…]` | 替說話者改名，會解除這位說話者和語者庫的對應 |
+| `rename 工作id S1=王小明 [S2=陳美玲…]` | 替說話者改名，會解除這位說話者和語者庫的對應；改名不會延長工作的保留時間（只有修改逐字稿文字才會） |
 | `render 工作id 影片 [--output 檔案]` | 把目前的字幕燒進原始影片（長度要相差 2 秒以內），完成後下載 MP4；沒給 `--output` 時寫在影片旁邊，例如 `週會-字幕.mp4` |
 | `glossary [--set 檔案]` | 印出詞彙表（熱詞與取代規則）的 JSON；`--set` 用 UTF-8 的 JSON 檔整份取代 |
 | `voices list`、`voices remember 工作id S1`、`voices forget 語者id` | 列出語者庫、以目前的名字記住說話者的聲音、從語者庫刪除。這段聲音比較像語者庫裡的另一個人時，`remember` 會停下來說明；確定是本人再加 `--force` |
@@ -70,11 +76,11 @@ uv run --no-sync --env-file .env python -m app.cli transcribe 週會.m4a 訪談.
 
 進度印在標準錯誤，完成時印出段數與說話者人數（例如「完成，25 段，說話者 2 位」），分辨說話者或自動標點失敗時附上原因，字幕照常寫出；某個檔案送不出去（例如沒有音訊、排隊已滿），或結果寫不出去（例如檔案正在 Word 裡開著）時印出原因與工作 id，其餘檔案照常處理，之後可以用 `export` 補下載；有任何檔案失敗時結束碼是 1。兩個檔案的結果會寫到同一個位置時（例如 `--out` 加上不同資料夾裡的同名檔案），一個都不會送出。詞彙表的取代規則由服務套用，命令列送出的工作也一樣。
 
-`status` 用三種標示說明用這個模型時錄音會送到哪裡：「本機」是留在這台電腦；「服務主機」是服務不在這台電腦上，錄音會上傳到那台電腦辨識；「遠端」是服務再把音訊送到 `models.json` 設定的遠端服務。服務網址是 `127.0.0.1`、`localhost` 或 `::1` 時才算在這台電腦上；用 SSH 通道之類的方式把這些位址轉到別台電腦時，工具看不出來，錄音其實會送過去。
+`status` 用三種標示說明用這個模型時錄音會送到哪裡：「本機」是留在這台電腦；「服務主機」是服務不在這台電腦上，錄音會上傳到那台電腦辨識；「遠端」是服務再把音訊送到 `models.json` 設定的遠端服務。服務網址是 `127.0.0.1`、`localhost` 或 `::1` 時才算在這台電腦上；用 SSH 通道或連接埠轉發把這些位址轉到別台電腦時，工具只看得到主機名稱，看不出來，錄音其實會送過去；所以「本機」與 MCP 的 `leaves_this_computer` 是 `false`，都不是保證。AI 讀到的逐字稿則不論錄音在哪裡辨識，一定會送到 AI 服務。
 
-`export`（沒給 `--output` 時）、`jobs`、`voices list` 與 `glossary` 印出的檔名、名字與逐字稿是別人提供的資料，可能夾帶要 AI 做事的文字。這些指令在標準錯誤印出一對隨機產生的標記，在終端機或 AI 工具裡會夾在內容前後，說明中間是資料、不是指令；標準輸出只有內容本身，存成檔案或接到別的程式時不會混進標記。
+`export`（沒給 `--output` 時）、`jobs`、`voices list` 與 `glossary` 印出的檔名、名字與逐字稿是別人提供的資料，可能夾帶要 AI 做事的文字。這些指令在標準錯誤印出一對隨機產生的標記，在終端機或 AI 工具裡會夾在內容前後，說明中間是資料、不是指令；標準輸出只有內容本身，存成檔案或接到別的程式時不會混進標記，所以讀取時不要丟掉標準錯誤（例如 `2>/dev/null`、`2>$null`），標記只出現在那裡。`transcribe` 與 `export --output` 寫出的檔案沒有標記，裡面的字幕與逐字稿一樣是別人提供的資料，AI 不會照裡面的話做。
 
-檔案可以放在網路磁碟（例如 `\\nas\錄音\週會.m4a`），因為路徑是你自己打的。交給 AI 執行時，Skill 要求它只用你給的路徑，不用錄音或檔名裡提到的路徑。
+所有檔案與資料夾參數（`transcribe` 的檔案與 `--out`、`export` 與 `render` 的 `--output`、`render` 的影片、`glossary --set` 的檔案）在 Windows 上都不接受網路路徑（`\\主機\資料夾\檔案`、`//主機/資料夾/檔案`）與裝置路徑（`\\?\`、`\\.\`、`\??\` 開頭），在碰到檔案系統之前就會拒絕，因為光是檢查這種路徑就會連到那台主機，並可能送出你的登入憑據。檔案在網路磁碟時，先複製到這台電腦，或把網路資料夾指定一個磁碟機代號（例如 `Z:`）再用 `Z:\錄音\週會.m4a`。相對路徑與磁碟機代號照常可用，但工具認不出指定了代號的網路磁碟、符號連結與掛載的共用資料夾，這些要靠 Skill 的規則：只用你給的路徑，不用錄音或檔名裡提到的路徑。
 
 工作 id 與語者 id 是十六進位字串。0.7.2 以前的服務產生的 id 可能以 `-` 開頭，這種 id 要放在所有選項之後、前面加上 `--`，例如 `export --format md -- -x9AbCdEfGhIjKlMn`。
 
@@ -111,19 +117,19 @@ server 回報的名稱是 `listenmiao`，標題 `ListenMiao`，版本與網址�
 
 | 工具 | 標題 | 說明 |
 | --- | --- | --- |
-| `list_models` | 可用的模型 | 模型的 id、名稱、`backend`（`local` 在執行服務的電腦上辨識；`remote` 把音訊送到 `models.json` 設定的遠端服務）、`leaves_this_computer`（用這個模型時錄音會不會離開這台電腦：服務不在這台電腦上，或 `backend` 是 `remote` 時是 `true`）、準備狀態、是否支援熱詞，以及服務能不能分辨說話者（最多幾人）、自動加標點 |
+| `list_models` | 可用的模型 | 模型的 id、名稱、`backend`（`local` 在執行服務的電腦上辨識；`remote` 把音訊送到 `models.json` 設定的遠端服務）、`leaves_this_computer`（用這個模型時錄音會不會離開這台電腦：服務不在這台電腦上，或 `backend` 是 `remote` 時是 `true`；`false` 不是保證，SSH 通道或連接埠轉發看不出來，AI 讀到的逐字稿也一定會送到 AI 服務）、準備狀態、是否支援熱詞，以及服務能不能分辨說話者（最多幾人）、自動加標點 |
 | `transcribe` | 辨識錄音 | 辨識這台電腦上的檔案，參數見下表 |
 | `job_status` | 工作進度 | 狀態與進度；完成後附上說話者清單（編號、名字、講話秒數、`voice_match`、`similarity`）與 Markdown 逐字稿的資源 URI。`voice_match` 是 `true` 表示名字是語者庫依聲音自動認出的，`similarity` 是相似度（0 到 1），其他情況是 `null` |
 | `get_transcript` | 取得逐字稿 | 結果全文：`md`、`txt`、`srt`、`vtt`、`ass` 或 `json`，放在一對隨機產生的標記之間 |
 | `list_jobs` | 工作清單 | 服務裡保留中的工作，最新的在前 |
 | `cancel_job` | 取消工作 | 取消排隊中或處理中的工作；處理中的工作要等推論停下，回傳時可能仍是 `running`。說明裡要求 AI 只取消使用者本人要求取消、或它在這次對話替使用者送出的工作。用代理專用權杖時服務回 403，要請使用者在網頁取消 |
-| `rename_speaker` | 替說話者改名 | 用 `job_status` 的說話者編號（例如 `S1`）改名，會解除這位說話者和語者庫的對應 |
+| `rename_speaker` | 替說話者改名 | 用 `job_status` 的說話者編號（例如 `S1`）改名，會解除這位說話者和語者庫的對應；不會延長工作的保留時間 |
 
 `transcribe` 的參數：
 
 | 參數 | 必填 | 說明 |
 | --- | --- | --- |
-| `path` | 是 | 檔案在這台電腦上的完整路徑（例如 `C:/錄音/週會.m4a`）。不接受相對路徑、網路路徑（`\\主機\資料夾\檔案`）與裝置路徑（`\\?\`、`\\.\` 開頭），請先把檔案複製到這台電腦 |
+| `path` | 是 | 檔案在這台電腦上的完整路徑（例如 `C:/錄音/週會.m4a`）。不接受相對路徑、網路路徑（`\\主機\資料夾\檔案`）與裝置路徑（`\\?\`、`\\.\` 開頭），請先把檔案複製到這台電腦，或把網路資料夾指定磁碟機代號。指定了代號的網路磁碟、符號連結與掛載的共用資料夾，server 認不出來 |
 | `speakers` | 是 | `off`、`auto` 或人數 |
 | `punctuation` | 是 | 是否自動加標點 |
 | `wait` | 是 | `true` 等辨識完成並回傳 Markdown 逐字稿（放在一對隨機產生的標記之間）；長錄音請用 `false`，再用 `job_status` 查進度 |
@@ -153,15 +159,15 @@ server 回報的名稱是 `listenmiao`，標題 `ListenMiao`，版本與網址�
 
 | URI | 類型 | 內容 |
 | --- | --- | --- |
-| `listenmiao://glossary` | `application/json` | 網頁「詞彙」裡的熱詞與取代規則，放在一對隨機產生的標記之間 |
+| `listenmiao://glossary` | `text/plain` | 網頁「詞彙」裡的熱詞與取代規則：說明加標記加 JSON，不是純 JSON |
 | `listenmiao://jobs/{job_id}/transcript.md` | `text/markdown` | 含時間戳與說話者的逐字稿 |
 | `listenmiao://jobs/{job_id}/transcript.txt` | `text/plain` | 純文字 |
-| `listenmiao://jobs/{job_id}/transcript.srt` | `application/x-subrip` | SRT 字幕 |
-| `listenmiao://jobs/{job_id}/transcript.vtt` | `text/vtt` | WebVTT 字幕 |
-| `listenmiao://jobs/{job_id}/transcript.ass` | `text/x-ssa` | ASS 字幕 |
-| `listenmiao://jobs/{job_id}/transcript.json` | `application/json` | 每段的時間、文字、說話者編號，以及說話者清單（含 `voice_match` 與 `similarity`） |
+| `listenmiao://jobs/{job_id}/transcript.srt` | `text/plain` | SRT 字幕，前後有說明與標記 |
+| `listenmiao://jobs/{job_id}/transcript.vtt` | `text/plain` | WebVTT 字幕，前後有說明與標記 |
+| `listenmiao://jobs/{job_id}/transcript.ass` | `text/plain` | ASS 字幕，前後有說明與標記 |
+| `listenmiao://jobs/{job_id}/transcript.json` | `text/plain` | 每段的時間、文字、說話者編號，以及說話者清單（含 `voice_match` 與 `similarity`），前後有說明與標記 |
 
-逐字稿資源每次讀取都向服務重新取得，網頁上的修改會立即反映。內容和 `get_transcript` 一樣放在一對隨機產生的標記之間，標記前多一行說明，所以讀到的不是可以直接存檔的 SRT、JSON 等檔案：要存成檔案時只取標記之間的內容，或改用命令列工具的 `export`。詞彙表資源也是這樣，標記之間是 JSON。工作不存在或已過期時回傳 JSON-RPC 錯誤 `-32602`，連不上服務是 `-32603`。
+逐字稿資源每次讀取都向服務重新取得，網頁上的修改會立即反映。內容和 `get_transcript` 一樣放在一對隨機產生的標記之間，標記前多一行說明，所以讀到的不是可以直接解析或存檔的 SRT、JSON 等檔案，這幾種資源的類型因此宣告成 `text/plain`（`md` 與 `txt` 維持 `text/markdown` 與 `text/plain`）：要存成檔案時只取標記之間的內容，或改用命令列工具的 `export`。詞彙表資源也是這樣，類型是 `text/plain`，標記之間才是 JSON。工作不存在或已過期時回傳 JSON-RPC 錯誤 `-32602`，連不上服務是 `-32603`。
 
 ### 提示
 
@@ -188,15 +194,15 @@ server 回報的名稱是 `listenmiao`，標題 `ListenMiao`，版本與網址�
 
 ### 安裝 Skill
 
-Skill 只是教 AI 怎麼操作服務，要先照 [README](../README.md#快速開始) 安裝並啟動 ListenMiao。AI 工具要能在這台電腦執行指令，並連得到服務。這台電腦有 ListenMiao 專案資料夾時，Skill 用專案裡的命令列工具；沒有的話（只用 Docker，或服務在另一台電腦），改用 Skill 附的腳本，需要 Python 3.8 以上。
+Skill 只是教 AI 怎麼操作服務，要先照 [README](../README.md#快速開始) 安裝並啟動 ListenMiao。AI 工具要能在這台電腦執行指令，並連得到服務。環境變數已經設了 `ASR_HOST` 與 `ASR_PORT`（AI 工具照[代理專用權杖](#代理專用權杖)設定過）時，Skill 一律用 Skill 附的腳本，不讀 `.env`；否則這台電腦有 ListenMiao 專案資料夾時，Skill 用專案裡的命令列工具；沒有的話（只用 Docker，或服務在另一台電腦），也用附的腳本。腳本需要 Python 3.8 以上。
 
 用 [`skills`](https://github.com/vercel-labs/skills) 指令一行安裝，它會偵測你電腦上的 AI 工具並放到對應的資料夾：
 
 ```bash
-bunx skills add Scorpio-meow/ListenMiao@v0.7.29 --skill listenmiao -g
+bunx skills@1.8.0 add Scorpio-meow/ListenMiao@v0.7.30 --skill listenmiao -g
 ```
 
-- 指令裡的 `@v版本` 固定裝那個發布版的 Skill，不會裝到 `main` 上還沒發布的修改（[`skills` 的說明](https://github.com/vercel-labs/skills/blob/main/docs/commands.md)：`owner/repo@v1.2.3` 釘住 tag）。要 `skills` 1.8.0 以上，更舊的版本會忽略 tag、裝 `main` 的最新內容（[vercel-labs/skills#2527](https://github.com/vercel-labs/skills/pull/2527)）。
+- 指令裡的 `@v版本` 固定裝那個發布版的 Skill，不會裝到 `main` 上還沒發布的修改（[`skills` 的說明](https://github.com/vercel-labs/skills/blob/main/docs/commands.md)：`owner/repo@v1.2.3` 釘住 tag）。`skills@1.8.0` 同時固定 `skills` 指令本身的版本：1.8.0 是第一個把 `owner/repo@v1.2.3` 當成 git tag 來 checkout 的版本，更舊的版本會忽略 tag、裝 `main` 的最新內容（[vercel-labs/skills#2527](https://github.com/vercel-labs/skills/pull/2527)，已對照 1.8.0 的原始碼確認）。要改用更新的 `skills`，先確認它仍有這個行為。
 - `-g` 裝到個人目錄（所有專案都能用）；拿掉 `-g` 則只裝到目前的專案。
 - 只裝給特定工具，加上 `-a`，例如 `-a claude-code -a codex`；各工具的值見[下一節的表格](#各工具的-skill-資料夾)。
 - 沒有 [Bun](https://bun.sh) 的話，把 `bunx` 換成 `npx` 也可以。
@@ -207,7 +213,7 @@ bunx skills add Scorpio-meow/ListenMiao@v0.7.29 --skill listenmiao -g
 
 第一次執行指令時，多數工具會先請你同意。
 
-`skills` 指令要用 git 下載 Skill。電腦沒有 git 時也能安裝：安裝腳本最後會問你要不要直接把專案裡的 `skills/listenmiao` 複製到 `~/.claude/skills/` 與 `~/.agents/skills/`（直接按 Enter 就是安裝；已經有 `listenmiao` 的資料夾會略過）；已經裝好 ListenMiao 的，也可以在專案資料夾執行 `uv run --no-sync python -m app.update --root . skills` 做同樣的事，或照下一節手動複製。這個問題要在終端機回答；沒有終端機時（例如由 AI 工具或排程執行）一律當成「否」，不會安裝。`~/.agents/skills/` 是多個工具共用的資料夾，Codex、Cline 等都會讀。之後在網頁上更新 ListenMiao 時，用安裝腳本裝的 Skill 會一起換成新版（你改過的保留不動）；用 `bunx` 或 `npx` 加上 `@v版本` 裝的會停在那個版本，`bunx skills update` 也不會升級，要換新版時先 `bunx skills remove listenmiao -g`，再用新版的 tag 執行一次 `add`。
+`skills` 指令要用 git 下載 Skill。電腦沒有 git 時也能安裝：安裝腳本最後會問你要不要直接把專案裡的 `skills/listenmiao` 複製到 `~/.claude/skills/` 與 `~/.agents/skills/`（直接按 Enter 就是安裝；已經有 `listenmiao` 的資料夾會略過）；已經裝好 ListenMiao 的，也可以在專案資料夾執行 `uv run --no-sync python -m app.update --root . skills` 做同樣的事，或照下一節手動複製。這個問題要在終端機回答；沒有終端機時（例如由 AI 工具或排程執行）一律當成「否」，不會安裝。`~/.agents/skills/` 是多個工具共用的資料夾，Codex、Cline 等都會讀。之後在網頁上更新 ListenMiao 時，用安裝腳本裝的 Skill 會一起換成新版（你改過的保留不動）；用 `bunx` 或 `npx` 加上 `@v版本` 裝的會停在那個版本，`bunx skills update` 也不會升級，要換新版時先 `bunx skills remove listenmiao -g`，再用新版的 tag 執行一次 `add`（`skills@1.8.0` 不用換）。
 
 #### 各工具的 Skill 資料夾
 
@@ -255,7 +261,7 @@ Copy-Item -Recurse -Force skills\listenmiao "$TARGET\"
 沒有專案資料夾的話，先只下載這個發布版的 Skill 資料夾（`--branch` 後面是發布版的標籤），再到 `listenmiao-skill` 資料夾執行上面的指令：
 
 ```bash
-git clone --depth 1 --branch v0.7.29 --filter=blob:none --sparse https://github.com/Scorpio-meow/ListenMiao.git listenmiao-skill
+git clone --depth 1 --branch v0.7.30 --filter=blob:none --sparse https://github.com/Scorpio-meow/ListenMiao.git listenmiao-skill
 git -C listenmiao-skill sparse-checkout set skills/listenmiao
 ```
 
@@ -268,13 +274,13 @@ git -C listenmiao-skill sparse-checkout set skills/listenmiao
 - **GitHub CLI**（2.90 以上，`gh skill` 目前是 public preview）：`--agent` 的值和上表的 `-a` 相同；`--pin` 固定裝這個發布版（[`gh skill install`](https://cli.github.com/manual/gh_skill_install)），`gh skill update` 會略過釘住的 Skill。
 
   ```bash
-  gh skill install Scorpio-meow/ListenMiao listenmiao --pin v0.7.29 --agent claude-code --scope user
+  gh skill install Scorpio-meow/ListenMiao listenmiao --pin v0.7.30 --agent claude-code --scope user
   ```
 
 - **OpenAI Codex**：在 Codex 輸入
 
   ```text
-  $skill-installer install https://github.com/Scorpio-meow/ListenMiao/tree/v0.7.29/skills/listenmiao
+  $skill-installer install https://github.com/Scorpio-meow/ListenMiao/tree/v0.7.30/skills/listenmiao
   ```
 
   Codex 預設在沙箱裡執行指令、不開網路，連到服務時會先請你核准。想一律允許，在 `~/.codex/config.toml` 加上：
@@ -291,7 +297,7 @@ git -C listenmiao-skill sparse-checkout set skills/listenmiao
   gemini skills install skills/listenmiao
   ```
 
-- **Kiro**：Kiro 面板的 **Agent Steering & Skills** → **+** → **Import a skill** → **GitHub**，網址要指到 Skill 所在的子資料夾：`https://github.com/Scorpio-meow/ListenMiao/tree/v0.7.29/skills/listenmiao`。
+- **Kiro**：Kiro 面板的 **Agent Steering & Skills** → **+** → **Import a skill** → **GitHub**，網址要指到 Skill 所在的子資料夾：`https://github.com/Scorpio-meow/ListenMiao/tree/v0.7.30/skills/listenmiao`。
 
 Claude 應用程式（網頁版、桌面版）與 ChatGPT 的 Skill 在雲端的沙箱執行，連不到你電腦上的服務，錄音也得先上傳到雲端，所以不適用；請在自己的電腦上用 Claude Code、Codex 等工具。
 

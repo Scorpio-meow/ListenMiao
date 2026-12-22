@@ -151,14 +151,22 @@ class FolderWatcher:
                 self._deferred.add(source)
                 log.info("監看資料夾：排隊已滿，%s 稍後再送", one_line(source.name))
             return None
-        except (AudioDecodeError, HotwordsError) as exc:
+        except GlossaryError:
+            raise
+        except OSError as exc:
+            return f"{one_line(source.name)}（{_reason(exc)}）"
+        except Exception as exc:
+            expected = isinstance(exc, AudioDecodeError | HotwordsError)
+            reason = str(exc) if expected else "處理這個檔案時發生未預期的錯誤，原因記在服務日誌"
+            if not expected:
+                log.exception("監看資料夾：處理 %s 時發生未預期的錯誤", one_line(source.name))
             try:
-                write_atomic(error_path(source), f"{exc}\n刪除這個檔案即可重新辨識。\n")
+                write_atomic(error_path(source), f"{reason}\n刪除這個檔案即可重新辨識。\n")
             except OSError as failed:
-                if isinstance(exc, AudioDecodeError):
+                if not isinstance(exc, HotwordsError):
                     self._rejected.add(source)
-                return f"{one_line(source.name)}（{exc}；{_reason(failed)}）"
-            log.warning("監看資料夾：%s 無法辨識（%s）", one_line(source.name), exc)
+                return f"{one_line(source.name)}（{reason}；{_reason(failed)}）"
+            log.warning("監看資料夾：%s 無法辨識（%s）", one_line(source.name), reason)
             return None
         self._deferred.discard(source)
         with self._lock:
@@ -203,4 +211,5 @@ class FolderWatcher:
                 self.scan()
             except Exception:
                 log.exception("監看資料夾檢查失敗")
+                self._set_error("檢查失敗，原因記在服務日誌")
             time.sleep(self._settings.poll_seconds)

@@ -203,7 +203,8 @@ def test_wrong_tokens_from_one_address_do_not_lock_out_others(tmp_path):
         ("2001:db8:1:2::1", "2001:db8:1:2::/64"),
         ("2001:db8:1:2:ffff::9", "2001:db8:1:2::/64"),
         ("::ffff:10.0.0.2", "10.0.0.2"),
-        ("testclient", "testclient"),
+        ("testclient", "未知來源"),
+        ("x" * 50_000 + "\x1b[31m", "未知來源"),
     ],
 )
 def test_failures_are_counted_per_address_and_per_ipv6_network(host, source):
@@ -348,6 +349,7 @@ def test_every_write_endpoint_is_classified_for_the_agent_token(tmp_path):
         concrete = re.sub(r"\{[^}]+\}", "abc", path)
         assert agent_may(method, concrete) == ((method, path) in AGENT_ALLOWED), (method, path)
     assert agent_may("GET", "/api/glossary")
+    assert not agent_may("GET", "/api/update")
     assert not agent_may("PUT", "/api/glossary/")
 
 
@@ -356,6 +358,7 @@ def test_agent_token_can_read_and_submit_but_not_change_settings(tmp_path, caplo
     agent = {"Authorization": f"Bearer {AGENT}"}
     assert http.get("/api/jobs", headers=agent).status_code == 200
     assert http.delete("/api/jobs/abc", headers=agent).status_code == 403
+    assert http.get("/api/update", headers=agent).status_code == 403
     with caplog.at_level("WARNING", logger="app.main"):
         response = http.put("/api/glossary", headers=agent, json={"hotwords": "", "replacements": []})
     assert response.status_code == 403
@@ -554,3 +557,48 @@ def test_sessions_are_not_visible_without_a_login_or_a_configured_token(guarded,
     assert guarded.get("/api/sessions").status_code == 401
     assert guarded.delete("/api/sessions").status_code == 401
     assert open_service.get("/api/sessions").status_code == 404
+
+
+def test_half_a_surrogate_pair_is_an_ordinary_wrong_value(guarded, open_service):
+    json_type = {"content-type": "application/json"}
+    login = guarded.post("/api/session", content=b'{"token": "\\ud800"}', headers=json_type)
+    assert login.status_code == 401
+    body = b'{"model": "\\ud800", "text": ""}'
+    assert open_service.post("/api/hotwords/count", content=body, headers=json_type).status_code == 400
+
+
+def test_a_malformed_transcript_is_refused_at_its_first_error(open_service):
+    body = {"revision": 0, "segments": [{}] * 1000, "speakers": [{}] * 1000}
+    response = open_service.put("/api/jobs/abc/transcript", json=body)
+    assert response.status_code == 422
+    assert len(response.json()["detail"]) < 10
+
+
+def test_upload_forms_take_only_the_fields_the_service_reads(open_service):
+    fields = {f"extra{i}": "x" for i in range(5)}
+    response = open_service.post("/api/jobs", data=fields, files={"file": ("a.wav", b"x", "audio/wav")})
+    assert response.status_code == 400
+    long = {"model": "m", "speakers": "off", "punctuation": "off", "hotwords": "字" * 30_000}
+    response = open_service.post("/api/jobs", data=long, files={"file": ("a.wav", b"x", "audio/wav")})
+    assert response.status_code == 400
+
+
+@pytest.mark.parametrize(("trusted", "source"), [(None, "127.0.0.1"), ("", "127.0.0.1"), ("127.0.0.1", "10.0.0.9")])
+def test_the_forwarded_address_counts_only_when_a_proxy_is_named(tmp_path, monkeypatch, trusted, source):
+    from app import __main__ as entry
+
+    if trusted is None:
+        monkeypatch.delenv("FORWARDED_ALLOW_IPS", raising=False)
+    else:
+        monkeypatch.setenv("FORWARDED_ALLOW_IPS", trusted)
+    seen = []
+
+    async def app(scope, _receive, send):
+        seen.append(request_source(scope))
+        await send({"type": "http.response.start", "status": 200, "headers": []})
+        await send({"type": "http.response.body", "body": b""})
+
+    config = entry.server_config(app, "127.0.0.1", 7860, "INFO")
+    config.load()
+    TestClient(config.loaded_app, client=("127.0.0.1", 50000)).get("/", headers={"X-Forwarded-For": "10.0.0.9"})
+    assert seen == [source]

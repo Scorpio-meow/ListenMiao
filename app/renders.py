@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import re
 import secrets
 import subprocess
 import threading
@@ -24,6 +25,7 @@ _OUTPUT_NAME = "output.mp4"
 _VIDEO_PRESET = "veryfast"
 _VIDEO_CRF = "20"
 _AUDIO_BITRATE = "192k"
+_MISSING_GLYPH = re.compile(r"(glyph )0x[0-9a-f]+", re.IGNORECASE)
 
 
 class RenderQueueFull(RuntimeError):
@@ -297,7 +299,7 @@ class RenderQueue:
         code = process.wait()
         timer.cancel()
         reader.join()
-        stderr = b"".join(errors).decode("utf-8", errors="replace")
+        stderr = _MISSING_GLYPH.sub(r"\1（字元不記錄）", b"".join(errors).decode("utf-8", errors="replace"))
         (render.directory / SOURCE_NAME).unlink(missing_ok=True)
         with self._cond:
             if render.status == "cancelling":

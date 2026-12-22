@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from app.envfile import add_missing, create, lines_for, main
+from app.envfile import add_missing, create, lines_for, main, tighten
 
 EXAMPLE = Path(__file__).resolve().parent.parent / ".env.example"
 
@@ -96,6 +96,15 @@ def test_new_env_file_is_readable_only_by_its_owner(tmp_path):
     target = tmp_path / ".env"
     create(EXAMPLE, target, "linux")
     assert target.stat().st_mode & 0o777 == 0o600
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows 的檔案權限不是用 chmod 管理")
+def test_tighten_does_not_claim_a_change_the_disk_ignored(tmp_path, monkeypatch):
+    target = tmp_path / ".env"
+    target.touch()
+    target.chmod(0o644)
+    monkeypatch.setattr(Path, "chmod", lambda *_: None)
+    assert not tighten(target)
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="Windows 的檔案權限不是用 chmod 管理")

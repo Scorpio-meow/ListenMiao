@@ -22,17 +22,32 @@ if ! data="$(uv run --no-sync --env-file .env python -c "import os; print(os.env
   exit 1
 fi
 mkdir -p "$data"
-owner_only() {
-  case "$(ls -ldL "$2")" in
-    ????--[-S]--[-T]*) return 1 ;;
+is_private() {
+  case "$(ls -ldL "$1")" in
+    ????--[-S]--[-T]*) return 0 ;;
   esac
-  chmod "$1" "$2"
+  return 1
 }
 changed=""
-owner_only 600 .env && changed=".env"
-owner_only 700 "$data" && changed="${changed:+${changed} 與 }${data}"
+open=""
+owner_only() {
+  if is_private "$2"; then
+    return
+  fi
+  chmod "$1" "$2" || true
+  if is_private "$2"; then
+    changed="${changed:+${changed} 與 }$2"
+  else
+    open="${open:+${open} 與 }$2"
+  fi
+}
+owner_only 600 .env
+owner_only 700 "$data"
 if [ -n "$changed" ]; then
   echo "已把 ${changed} 改成只有你的帳號能讀寫"
+fi
+if [ -n "$open" ]; then
+  echo "無法把 ${open} 改成只有你的帳號能讀寫，這台電腦的其他帳號可能讀得到（有些磁碟不支援權限設定，例如 WSL 的 /mnt/c、exFAT 隨身碟）" >&2
 fi
 
 if [ "$(uname -s)" = Darwin ]; then

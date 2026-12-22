@@ -1,4 +1,6 @@
-import time
+import contextlib
+import socket
+import threading
 from dataclasses import replace
 
 import httpx
@@ -212,14 +214,42 @@ def test_an_endless_reply_is_cut_off(monkeypatch):
         _run(monkeypatch, lambda _request: httpx.Response(200, text="x" * 1001))
 
 
-def test_a_reply_that_trickles_in_is_cut_off(monkeypatch):
-    def trickle():
-        while True:
-            time.sleep(0.02)
-            yield b" "
+@pytest.mark.parametrize(
+    ("opening", "piece"),
+    [
+        (b"HTTP/1.1 200 OK\r\ncontent-length: 1000000\r\n\r\n", b" "),
+        (b"HTTP/1.1 200 OK\r\n\r\n{}", b" "),
+        (b"HTTP/1.1 200 OK\r\nx-slow: ", b"x"),
+        (b"", b"HTTP/1.1 102 Processing\r\n\r\n"),
+    ],
+)
+def test_a_reply_that_trickles_in_is_cut_off(monkeypatch, opening, piece):
+    monkeypatch.setenv("TEST_ASR_KEY", "secret")
+    finished = threading.Event()
 
-    with pytest.raises(backend_remote.RemoteError, match="連線失敗"):
-        _run(monkeypatch, lambda _request: httpx.Response(200, content=trickle()), replace(REMOTE, timeout_seconds=0.1))
+    def serve(listener: socket.socket) -> None:
+        connection, _ = listener.accept()
+        with connection:
+            connection.recv(65536)
+            with contextlib.suppress(OSError):
+                connection.sendall(opening)
+                while not finished.wait(0.02):
+                    connection.sendall(piece)
+
+    with socket.create_server(("127.0.0.1", 0)) as listener:
+        thread = threading.Thread(target=serve, args=(listener,), daemon=True)
+        thread.start()
+        remote = replace(REMOTE, url=f"http://127.0.0.1:{listener.getsockname()[1]}", timeout_seconds=0.3)
+        guard = threading.Timer(10, finished.set)
+        guard.start()
+        try:
+            with pytest.raises(backend_remote.RemoteError, match="連不上遠端服務"):
+                backend_remote.check_health(remote)
+            assert not finished.is_set()
+        finally:
+            guard.cancel()
+            finished.set()
+            thread.join(10)
 
 
 def test_a_compressed_reply_is_refused(monkeypatch):
@@ -244,3 +274,33 @@ def test_replies_in_the_wrong_shape_are_not_copied_to_the_log(monkeypatch, caplo
         _transcribe(monkeypatch, [{"start_time": "機密逐字稿"}], 100.0)
     assert caplog.records
     assert "機密" not in caplog.text
+
+
+@pytest.mark.parametrize(
+    "answer", ["[" * 100_000, '{"status": "done", "segments": [{"start_time": 1%s}]}' % ("0" * 400)]
+)
+def test_replies_with_absurd_nesting_or_numbers_are_remote_errors(monkeypatch, answer):
+    def reply(request: httpx.Request) -> httpx.Response:
+        return (
+            httpx.Response(200, json={"job_id": "j1"}) if request.method == "POST" else httpx.Response(200, text=answer)
+        )
+
+    with pytest.raises(backend_remote.RemoteError):
+        _run(monkeypatch, reply)
+
+
+@pytest.mark.parametrize(("progress", "shown"), [(int("9" * 400), [1.0]), (0.5, [0.5]), (-1, []), ("x", [])])
+def test_progress_stays_between_zero_and_one(monkeypatch, progress, shown):
+    def reply(request: httpx.Request) -> httpx.Response:
+        if request.method == "POST":
+            return httpx.Response(200, json={"job_id": "j1"})
+        return httpx.Response(200, json={"status": "done", "segments": [], "progress": progress})
+
+    seen = []
+    monkeypatch.setattr(
+        backend_remote,
+        "_client",
+        lambda remote: httpx.Client(transport=httpx.MockTransport(reply), base_url=remote.url),
+    )
+    backend_remote.transcribe(REMOTE, np.zeros(16000, dtype=np.float32), 1.0, seen.append)
+    assert seen == shown

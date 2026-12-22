@@ -27,9 +27,98 @@ function Read-Access([string]$path) {
         return Get-Acl -LiteralPath $path
     }
     if ([IO.Directory]::Exists($path)) {
-        return [IO.Directory]::GetAccessControl($path, "Access")
+        return [IO.Directory]::GetAccessControl($path, "Access, Owner")
     }
-    return [IO.File]::GetAccessControl($path, "Access")
+    return [IO.File]::GetAccessControl($path, "Access, Owner")
+}
+
+function Get-OtherAccount($acl, [int]$rights) {
+    $trusted = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value, "S-1-5-18", "S-1-5-32-544", "S-1-3-0"
+    $rules = $acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier]) | Where-Object {
+        $_.AccessControlType -eq "Allow" -and ([int]$_.FileSystemRights -band $rights)
+    }
+    $accounts = @($rules | ForEach-Object { $_.IdentityReference.Value }) + $acl.GetOwner([Security.Principal.SecurityIdentifier]).Value
+    return $accounts | Where-Object { $_ -notin $trusted } | Sort-Object -Unique
+}
+
+function Find-Loose([string]$path, [int]$rights, [int]$levels) {
+    $known = @{}
+    $loose = New-Object Collections.Generic.List[IO.FileSystemInfo]
+    $folders = @(New-Object IO.DirectoryInfo $path)
+    for ($level = 1; $folders -and $level -le $levels; $level++) {
+        $folders = @(foreach ($folder in $folders) {
+            try {
+                $items = $folder.GetFileSystemInfos()
+            } catch {
+                $loose.Add($folder)
+                continue
+            }
+            foreach ($item in $items) {
+                try {
+                    if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+                        if ((Get-Item -LiteralPath $item.FullName -Force).LinkType -in "Junction", "SymbolicLink") {
+                            continue
+                        }
+                    }
+                    $acl = Read-Access $item.FullName
+                    $rules = $acl.GetSecurityDescriptorSddlForm("Access, Owner")
+                    if (-not $known.ContainsKey($rules)) {
+                        $known[$rules] = [bool](Get-OtherAccount $acl $rights)
+                    }
+                    if ($known[$rules]) {
+                        $loose.Add($item)
+                    }
+                } catch {
+                    $loose.Add($item)
+                }
+                if ($item -is [IO.DirectoryInfo]) {
+                    $item
+                }
+            }
+        })
+    }
+    return $loose
+}
+
+function Set-Access($item, [string]$rules) {
+    $kind = if ($item -is [IO.DirectoryInfo]) { "DirectorySecurity" } else { "FileSecurity" }
+    $acl = New-Object "Security.AccessControl.$kind"
+    $acl.SetSecurityDescriptorSddlForm($rules, "Access")
+    if (Get-OtherAccount (Read-Access $item.FullName) 0) {
+        $acl.SetOwner([Security.Principal.WindowsIdentity]::GetCurrent().User)
+    }
+    if ($PSVersionTable.PSEdition -eq "Core") {
+        [IO.FileSystemAclExtensions]::SetAccessControl($item, $acl)
+    } else {
+        $item.SetAccessControl($acl)
+    }
+}
+
+function Repair-Inside([string]$path, [int]$rights) {
+    $loose = @(Find-Loose $path $rights ([int]::MaxValue))
+    if (-not $loose) {
+        return $false
+    }
+    $me = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+    $folders = @($loose | Where-Object { $_ -is [IO.DirectoryInfo] })
+    [array]::Reverse($folders)
+    foreach ($folder in $folders) {
+        try {
+            Set-Access $folder "D:P(A;OICI;FA;;;$me)(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)"
+        } catch {
+        }
+    }
+    foreach ($item in $loose) {
+        try {
+            Set-Access $item "D:"
+        } catch {
+        }
+    }
+    $left = @(Find-Loose $path $rights ([int]::MaxValue))
+    if ($left) {
+        throw "還有 $($left.Count) 個檔案或資料夾改不了，例如 $($left[0].FullName)"
+    }
+    return $true
 }
 
 function Protect-Private([string]$path, [string]$inherit) {
@@ -43,50 +132,60 @@ function Protect-Private([string]$path, [string]$inherit) {
         $_.AccessControlType -ne "Allow" -or $_.FileSystemRights -ne "FullControl" -or
         $_.InheritanceFlags -ne $flags -or $_.PropagationFlags -ne "None"
     })
-    if ($acl.AreAccessRulesProtected -and -not $loose -and $holders -eq ($owners -join ",")) {
-        return $false
+    $changed = -not $acl.AreAccessRulesProtected -or $loose -or $holders -ne ($owners -join ",")
+    if ($changed) {
+        icacls $path /reset /Q | Out-Null
+        if ($LASTEXITCODE -eq 0) {
+            icacls $path /inheritance:r /grant:r ($owners | ForEach-Object { "*${_}:${inherit}F" }) /Q | Out-Null
+        }
+        if ($LASTEXITCODE -ne 0) {
+            throw "icacls 結束代碼 $LASTEXITCODE"
+        }
     }
-    icacls $path /reset /Q | Out-Null
-    if ($LASTEXITCODE -eq 0) {
-        icacls $path /inheritance:r /grant:r ($owners | ForEach-Object { "*${_}:${inherit}F" }) /Q | Out-Null
+    if (Get-OtherAccount $acl 0) {
+        icacls $path /setowner "*$([Security.Principal.WindowsIdentity]::GetCurrent().User.Value)" /Q | Out-Null
+        if ($LASTEXITCODE -ne 0) {
+            throw "icacls 結束代碼 $LASTEXITCODE"
+        }
+        $changed = $true
     }
-    if ($LASTEXITCODE -ne 0) {
-        throw "icacls 結束代碼 $LASTEXITCODE"
+    if ($inherit -and (Repair-Inside $path -1)) {
+        $changed = $true
     }
-    return $true
+    return $changed
 }
 
-function Get-OtherWriter([string]$path) {
-    $ignored = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value, "S-1-5-18", "S-1-5-32-544", "S-1-3-0"
-    $writing = [int][Security.AccessControl.FileSystemRights]"Write, Delete, DeleteSubdirectoriesAndFiles, ChangePermissions, TakeOwnership" -bor 0x50000000
-    $rules = (Read-Access $path).GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])
-    return $rules | Where-Object {
-        $_.AccessControlType -eq "Allow" -and ([int]$_.FileSystemRights -band $writing) -and $_.IdentityReference.Value -notin $ignored
-    } | ForEach-Object { $_.IdentityReference.Value } | Sort-Object -Unique
-}
-
-function Protect-Program([string]$path) {
+function Protect-Program([string]$path, [int]$levels) {
     $path = Get-RealPath $path
-    $others = @(Get-OtherWriter $path)
-    if (-not $others) {
+    $writing = [int][Security.AccessControl.FileSystemRights]"Write, Delete, DeleteSubdirectoriesAndFiles, ChangePermissions, TakeOwnership" -bor 0x50000000
+    $acl = Read-Access $path
+    $others = @(Get-OtherAccount $acl $writing)
+    if (-not $others -and -not (Find-Loose $path $writing $levels)) {
         return $false
     }
-    $me = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
-    icacls $path /inheritance:d /Q | Out-Null
-    if ($LASTEXITCODE -eq 0) {
-        icacls $path /remove:g ($others | ForEach-Object { "*$_" }) /grant:r "*${me}:(OI)(CI)F" ($others | ForEach-Object { "*${_}:(OI)(CI)RX" }) /Q | Out-Null
+    Write-Host "正在把 ListenMiao 資料夾改成其他帳號只能讀取，檔案很多時可能要等一分鐘左右…"
+    if ($others) {
+        $me = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+        icacls $path /inheritance:d /Q | Out-Null
+        if ($LASTEXITCODE -eq 0) {
+            icacls $path /remove:g ($others | ForEach-Object { "*$_" }) /grant:r "*${me}:(OI)(CI)F" ($others | ForEach-Object { "*${_}:(OI)(CI)RX" }) /Q | Out-Null
+        }
+        if ($LASTEXITCODE -eq 0 -and (Get-OtherAccount $acl 0)) {
+            icacls $path /setowner "*$me" /Q | Out-Null
+        }
+        if ($LASTEXITCODE -ne 0) {
+            throw "icacls 結束代碼 $LASTEXITCODE"
+        }
+        if (Get-OtherAccount (Read-Access $path) $writing) {
+            throw "其他帳號仍能修改"
+        }
     }
-    if ($LASTEXITCODE -ne 0) {
-        throw "icacls 結束代碼 $LASTEXITCODE"
-    }
-    if (Get-OtherWriter $path) {
-        throw "其他帳號仍能修改"
-    }
+    $null = Repair-Inside $path $writing
     return $true
 }
 
 try {
-    if (Protect-Program $root) {
+    if (Protect-Program $root ([int]::MaxValue)) {
         Write-Host "已把 ListenMiao 資料夾改成只有你的帳號、SYSTEM 與 Administrators 能修改，其他帳號只能讀取"
     }
 } catch {

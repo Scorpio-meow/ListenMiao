@@ -32,8 +32,9 @@ _ASS_WIDE_WIDTHS = frozenset("WFA")
 _ASS_COLUMNS_PER_EM = 2
 _ASS_LINE_BREAK = "\\N"
 _MD_SPECIAL = re.compile(r"[\\\[\]<>]")
-_SRT_TAG = re.compile(r"<(?=[/A-Za-z])")
+_SRT_TAG = re.compile(r"<(?=\s*[/A-Za-z])")
 _SRT_OVERRIDE = re.compile(r"\{(?=\\)")
+_SRT_ARROW = "-->"
 _NO_LINE_START = frozenset(",.;:!?)]}%、。，．；：！？）］｝」』】〕〉》…～")
 _NO_LINE_END = frozenset("([{（［｛「『【〔〈《")
 _PARAGRAPH_SECONDS = 120
@@ -72,7 +73,7 @@ def _vtt_escape(text: str) -> str:
 
 
 def _srt_escape(text: str) -> str:
-    return _SRT_OVERRIDE.sub("｛", _SRT_TAG.sub("＜", text))
+    return _SRT_OVERRIDE.sub("｛", _SRT_TAG.sub("＜", text)).replace(_SRT_ARROW, "--＞")
 
 
 def _ass_escape(text: str) -> str:

@@ -15,7 +15,7 @@ from pathlib import Path
 from huggingface_hub import snapshot_download
 
 from .catalog import ModelSpec
-from .config import Settings, load_settings
+from .config import Settings, environment_without_secrets, load_settings
 from .hardware import gb
 from .logsetup import log_stderr
 
@@ -158,7 +158,7 @@ def _build(
     shutil.rmtree(partial, ignore_errors=True)
     shutil.rmtree(target, ignore_errors=True)
     target.parent.mkdir(parents=True, exist_ok=True)
-    env = {**os.environ, "PYTHONIOENCODING": "utf-8"}
+    env = {**environment_without_secrets(), "PYTHONIOENCODING": "utf-8"}
     proc = subprocess.run(
         command(partial),
         cwd=_PACKAGE_ROOT,

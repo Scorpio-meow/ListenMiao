@@ -1,4 +1,5 @@
 import argparse
+import contextlib
 import io
 import json
 import re
@@ -16,6 +17,7 @@ sys.path.insert(0, str(REPO))
 from app.update import (  # noqa: E402
     MANIFEST,
     SKILL,
+    UpdateError,
     build_manifest,
     current_version,
     digest,
@@ -128,6 +130,21 @@ def check(tag: str) -> None:
         sys.exit(f"Dockerfile 與安裝腳本要用同一版 uv：{'；'.join(problems)}")
 
 
+def _remote_tags() -> list[str]:
+    listed = _git("ls-remote", "--tags", "--refs", "origin")
+    if listed.returncode != 0:
+        sys.exit(f"git ls-remote 失敗：{listed.stderr.decode(errors='replace')}")
+    return [line.split("refs/tags/", 1)[1] for line in listed.stdout.decode().splitlines()]
+
+
+def is_newest(tag: str, tags: list[str]) -> bool:
+    versions = []
+    for name in tags:
+        with contextlib.suppress(UpdateError):
+            versions.append(version_key(name))
+    return version_key(tag) >= max(versions)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="打包 GitHub Release 的附件")
     commands = parser.add_subparsers(dest="command", required=True)
@@ -139,11 +156,16 @@ def main() -> None:
         "check",
         help="確認 tag、文件裡安裝指令與網址的版本標籤都和 pyproject.toml 的版本一致，且 Dockerfile 與安裝腳本用同一版 uv",
     ).add_argument("tag")
+    commands.add_parser("newest", help="和遠端的標籤比對，tag 是最高的版本時印出 true，否則印出 false").add_argument(
+        "tag"
+    )
     args = parser.parse_args()
     if args.command == "build":
         build(args.tag, args.out)
     elif args.command == "notes":
         sys.stdout.write(notes(args.tag))
+    elif args.command == "newest":
+        print("true" if is_newest(args.tag, _remote_tags()) else "false")
     else:
         check(args.tag)
 

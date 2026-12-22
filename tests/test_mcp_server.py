@@ -4,6 +4,7 @@ import json
 import logging
 import re
 import sys
+import threading
 import tomllib
 import typing
 import urllib.error
@@ -552,10 +553,10 @@ def test_resources_offer_the_glossary_and_every_text_format():
         return (await client.list_resources()).resources, (await client.list_resource_templates()).resource_templates
 
     resources, templates = _run(listing)
-    assert [(r.uri, r.mime_type) for r in resources] == [("listenmiao://glossary", "application/json")]
+    assert [(r.uri, r.mime_type) for r in resources] == [("listenmiao://glossary", "text/plain")]
     assert [(t.uri_template, t.mime_type) for t in templates] == [
-        (f"listenmiao://jobs/{{job_id}}/transcript.{fmt}", mime.split(";")[0])
-        for fmt, mime in FORMATS.items()
+        (f"listenmiao://jobs/{{job_id}}/transcript.{fmt}", "text/markdown" if fmt == "md" else "text/plain")
+        for fmt in FORMATS
         if fmt != "docx"
     ]
 
@@ -563,11 +564,11 @@ def test_resources_offer_the_glossary_and_every_text_format():
 def test_reading_resources(service):
     glossary = _run(lambda client: client.read_resource("listenmiao://glossary")).contents[0]
     _, body = _between_markers(glossary.text, "詞彙表的內容")
-    assert (glossary.mime_type, json.loads(body)) == ("application/json", GLOSSARY)
+    assert (glossary.mime_type, json.loads(body)) == ("text/plain", GLOSSARY)
     transcript = _run(lambda client: client.read_resource("listenmiao://jobs/job1/transcript.vtt")).contents[0]
     assert (str(transcript.uri), transcript.mime_type, _between_markers(transcript.text)[1]) == (
         "listenmiao://jobs/job1/transcript.vtt",
-        "text/vtt",
+        "text/plain",
         "vtt:job1\n",
     )
 
@@ -675,6 +676,27 @@ def test_instructions_cover_injected_content_and_remote_models():
     assert "remote 的模型會把音訊送到 models.json 設定的遠端服務" in text
     assert "錄音不會上傳到雲端" not in text
     assert "內容機密時，看要用的模型的 leaves_this_computer" in text
+    assert "SSH 通道或連接埠轉發" in text
+    assert "逐字稿也一定會送到 AI 服務" in text
+
+
+def test_leaves_this_computer_false_is_not_presented_as_a_guarantee():
+    field = mcp_server.ModelInfo.model_fields["leaves_this_computer"].description
+    assert "SSH 通道或連接埠轉發" in field
+    assert "逐字稿也一定會送到 AI 服務" in field
+    description = _tools()["transcribe"].description
+    assert "SSH 通道或連接埠轉發" in description
+    assert "逐字稿一定會送到 AI 服務" in description
+
+
+def test_transcribe_checks_the_file_off_the_event_loop(service, recording, monkeypatch):
+    seen = []
+    real = Path.is_file
+    monkeypatch.setattr(Path, "is_file", lambda self: seen.append(threading.current_thread()) or real(self))
+    arguments = {"path": str(recording), "speakers": "off", "punctuation": False, "wait": False}
+    _structured(_call("transcribe", arguments))
+    assert seen
+    assert all(thread is not threading.main_thread() for thread in seen)
 
 
 def test_mcp_server_uses_the_agent_token_when_one_is_set(monkeypatch):

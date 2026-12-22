@@ -346,3 +346,15 @@ def test_a_voice_link_is_dropped_when_the_name_belongs_to_someone_else(tmp_path,
     ]
     assert client.post("/api/voices", json={"job_id": "abc", "speaker_id": "S1"}).status_code == 500
     assert [v["name"] for v in client.get("/api/voices").json()["voices"]] == ["小明"]
+
+
+def test_renaming_a_speaker_does_not_keep_the_result_longer(tmp_path):
+    queue, job = _finished(tmp_path, speakers=True)
+    queue.rename_speaker(job.id, "S1", "小華")
+    queue.link_voice(job.id, "S1", "v2")
+    assert job.edited_at is None
+    queue.edit_segment(job.id, 0, "改過")
+    edited = job.edited_at
+    assert edited is not None
+    queue.rename_speaker(job.id, "S1", "小美")
+    assert job.edited_at == edited

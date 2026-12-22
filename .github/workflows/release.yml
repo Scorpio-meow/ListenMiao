@@ -53,6 +53,10 @@ jobs:
       - run: python3 tools/release.py check "$GITHUB_REF_NAME"
       - run: python3 tools/release.py build "$GITHUB_REF_NAME" dist
       - run: python3 tools/release.py notes "$GITHUB_REF_NAME" > notes.md
+      - id: newest
+        run: |
+          newest="$(python3 tools/release.py newest "$GITHUB_REF_NAME")"
+          echo "newest=$newest" >> "$GITHUB_OUTPUT"
       - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6
         with:
           subject-path: |
@@ -62,9 +66,10 @@ jobs:
             scripts/update.sh
       - run: >-
           gh release create "$GITHUB_REF_NAME" dist/* app/update.py scripts/update.ps1 scripts/update.sh
-          --title "$GITHUB_REF_NAME" --notes-file notes.md --latest
+          --title "$GITHUB_REF_NAME" --notes-file notes.md --latest="$NEWEST"
         env:
           GH_TOKEN: ${{ github.token }}
+          NEWEST: ${{ steps.newest.outputs.newest }}
 
   docker:
     needs: ci
@@ -89,6 +94,10 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       - run: python3 tools/release.py check "$GITHUB_REF_NAME"
+      - id: newest
+        run: |
+          newest="$(python3 tools/release.py newest "$GITHUB_REF_NAME")"
+          echo "newest=$newest" >> "$GITHUB_OUTPUT"
       - uses: jlumbroso/free-disk-space@ceedf095f4ec1a097402bc6bd80831f2e1a6fde6
         with:
           preinstalled-runtimes: true
@@ -103,10 +112,10 @@ jobs:
         uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302
         with:
           images: ghcr.io/${{ github.repository }}
-          flavor: latest=${{ matrix.variant == 'cpu' && 'auto' || 'false' }}
+          flavor: latest=${{ matrix.variant == 'cpu' && steps.newest.outputs.newest == 'true' && 'auto' || 'false' }}
           tags: |
             type=semver,pattern={{version}},suffix=-${{ matrix.variant }}
-            type=raw,value=${{ matrix.variant }}
+            type=raw,value=${{ matrix.variant }},enable=${{ steps.newest.outputs.newest }}
       - id: build
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc
         with:

@@ -104,8 +104,33 @@ def test_the_image_build_fails_when_its_packages_cannot_be_loaded():
 
 def test_only_the_cpu_image_is_published_as_latest_and_every_image_has_an_sbom():
     flavor = _step("release.yml", "docker", "docker/metadata-action")["flavor"]
-    assert flavor == "latest=${{ matrix.variant == 'cpu' && 'auto' || 'false' }}"
+    newest = "steps.newest.outputs.newest"
+    assert flavor == f"latest=${{{{ matrix.variant == 'cpu' && {newest} == 'true' && 'auto' || 'false' }}}}"
     assert _step("release.yml", "docker", "docker/build-push-action")["sbom"] is True
+
+
+def test_the_newest_release_is_picked_by_number_and_other_tags_are_ignored():
+    is_newest = _release_tool().is_newest
+    tags = ["v0.7.9", "v0.7.30", "v0.7.29", "v0.10.0-rc1", "nightly"]
+    assert is_newest("v0.7.30", tags)
+    assert not is_newest("v0.7.29", tags)
+    assert not is_newest("v0.7.9", tags)
+    assert is_newest("v0.10.0", [*tags, "v0.10.0", "v0.9.12"])
+
+
+def test_rerunning_an_older_release_only_updates_its_own_image_tags_and_release():
+    jobs = _workflow("release.yml")["jobs"]
+    for job in ("publish", "docker"):
+        step = next(step for step in jobs[job]["steps"] if step.get("id") == "newest")
+        assert 'newest="$(python3 tools/release.py newest "$GITHUB_REF_NAME")"' in step["run"]
+    create = next(step for step in jobs["publish"]["steps"] if "gh release create" in step.get("run", ""))
+    assert create["run"].endswith('--latest="$NEWEST"')
+    assert create["env"]["NEWEST"] == "${{ steps.newest.outputs.newest }}"
+    tags = _step("release.yml", "docker", "docker/metadata-action")["tags"].splitlines()
+    assert tags == [
+        "type=semver,pattern={{version}},suffix=-${{ matrix.variant }}",
+        "type=raw,value=${{ matrix.variant }},enable=${{ steps.newest.outputs.newest }}",
+    ]
 
 
 def test_the_audit_runs_every_day():

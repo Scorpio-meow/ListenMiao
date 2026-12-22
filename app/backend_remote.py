@@ -1,9 +1,12 @@
 from __future__ import annotations
 
+import contextlib
 import io
 import json
 import logging
 import math
+import socket
+import threading
 import time
 import wave
 from collections.abc import Callable
@@ -31,6 +34,36 @@ class RemoteError(RuntimeError):
     pass
 
 
+class _ReplyTimer:
+    def __init__(self, seconds: float) -> None:
+        self.expired = False
+        self._seconds = seconds
+        self._socket: socket.socket | None = None
+        self._timer: threading.Timer | None = None
+
+    def _cut(self) -> None:
+        self.expired = True
+        with contextlib.suppress(OSError):
+            self._socket.shutdown(socket.SHUT_RDWR)
+
+    def _start(self) -> None:
+        self._timer = threading.Timer(self._seconds, self._cut)
+        self._timer.daemon = True
+        self._timer.start()
+
+    def stop(self) -> None:
+        if self._timer is not None:
+            self._timer.cancel()
+
+    def trace(self, event: str, info: dict) -> None:
+        if event in ("connection.connect_tcp.complete", "connection.start_tls.complete"):
+            self._socket = info["return_value"].get_extra_info("socket")
+        if event in ("connection.connect_tcp.complete", "http11.send_request_body.complete"):
+            self._start()
+        elif event == "http11.send_request_headers.started":
+            self.stop()
+
+
 def _wav_bytes(audio: np.ndarray) -> bytes:
     pcm = (np.clip(audio, -1.0, 1.0) * 32767).astype("<i2")
     buffer = io.BytesIO()
@@ -47,6 +80,7 @@ def _client(remote: RemoteBackend) -> httpx.Client:
         base_url=remote.url,
         headers={"Authorization": f"Bearer {remote.api_key}", "Accept-Encoding": "identity"},
         timeout=remote.timeout_seconds,
+        limits=httpx.Limits(max_keepalive_connections=0),
     )
 
 
@@ -55,26 +89,33 @@ def _shown(text: str) -> str:
 
 
 def _request(client: httpx.Client, seconds: float, action: str, method: str, path: str, **content) -> object:
-    with client.stream(method, path, **content) as response:
-        if response.headers.get("content-encoding", "identity") != "identity":
-            log.warning("遠端服務%s的回應用了沒有要求的壓縮格式", action)
-            raise RemoteError(f"遠端服務{action}的回應用了沒有要求的壓縮格式")
-        deadline = time.monotonic() + seconds
-        body = bytearray()
-        for chunk in response.iter_bytes():
-            body += chunk
-            if len(body) > _MAX_REPLY_BYTES:
-                log.warning("遠端服務%s的回應超過 %d MB，已停止讀取", action, _MAX_REPLY_MB)
-                raise RemoteError(f"遠端服務{action}的回應超過 {_MAX_REPLY_MB} MB")
-            if time.monotonic() > deadline:
-                raise httpx.ReadTimeout(f"超過 {seconds:g} 秒還沒收完回應")
+    timer = _ReplyTimer(seconds)
+    body = bytearray()
+    try:
+        with client.stream(method, path, extensions={"trace": timer.trace}, **content) as response:
+            if response.headers.get("content-encoding", "identity") != "identity":
+                log.warning("遠端服務%s的回應用了沒有要求的壓縮格式", action)
+                raise RemoteError(f"遠端服務{action}的回應用了沒有要求的壓縮格式")
+            for chunk in response.iter_bytes():
+                body += chunk
+                if len(body) > _MAX_REPLY_BYTES:
+                    log.warning("遠端服務%s的回應超過 %d MB，已停止讀取", action, _MAX_REPLY_MB)
+                    raise RemoteError(f"遠端服務{action}的回應超過 {_MAX_REPLY_MB} MB")
+        if timer.expired:
+            raise httpx.ReadTimeout(f"超過 {seconds:g} 秒還沒收完回應")
+    except httpx.TransportError as exc:
+        if timer.expired:
+            raise httpx.ReadTimeout(f"超過 {seconds:g} 秒還沒收完回應") from exc
+        raise
+    finally:
+        timer.stop()
     status = response.status_code
     if status >= 400:
         log.warning("遠端服務%s失敗（HTTP %d）：%s", action, status, _shown(body.decode("utf-8", errors="replace")))
         raise RemoteError(f"遠端服務{action}失敗（HTTP {status}），原因記在服務日誌")
     try:
         return json.loads(body)
-    except ValueError as exc:
+    except (ValueError, RecursionError) as exc:
         log.warning("遠端服務%s的回應不是 JSON（HTTP %d，%d 位元組）", action, status, len(body))
         raise RemoteError(f"遠端服務{action}的回應不是 JSON（HTTP {status}）") from exc
 
@@ -166,8 +207,8 @@ def transcribe(
                     log.warning("遠端服務辨識失敗（%s）：%s", _shown(status), _shown(str(job.get("error") or "")))
                     raise RemoteError("遠端服務辨識失敗，原因記在服務日誌")
                 progress = job.get("progress")
-                if isinstance(progress, int | float) and math.isfinite(progress):
-                    on_progress(min(max(float(progress), 0.0), 1.0))
+                if isinstance(progress, int | float) and progress >= 0:
+                    on_progress(float(min(progress, 1)))
                 if status == _DONE:
                     break
                 if time.monotonic() > deadline:
@@ -178,7 +219,7 @@ def transcribe(
         raise RemoteError("與遠端服務連線失敗，原因記在服務日誌") from exc
     try:
         chunks = [_chunk(item) for item in job.get("segments") or []]
-    except (KeyError, TypeError, ValueError) as exc:
+    except (KeyError, OverflowError, TypeError, ValueError) as exc:
         log.warning("遠端服務回傳的段落格式不符（%s）", type(exc).__name__)
         raise RemoteError("遠端服務回傳的段落格式不符，原因記在服務日誌") from exc
     segments = chunk_segments(sorted(chunks, key=lambda chunk: chunk[0]), audio_seconds)

@@ -18,6 +18,7 @@ MAX_SESSIONS = 1000
 _ID_BYTES = 32
 _SALT_BYTES = 16
 _KEY_BYTES = 32
+_KEY_CHECK = "listenmiao-session-key"
 _SCRYPT_COST = 2**17
 _SCRYPT_MEMORY_BYTES = 2**28
 _SCRYPT_BLOCK_SIZE = 8
@@ -30,7 +31,7 @@ class SessionStore:
         self._clock = clock
         self._lock = threading.Lock()
         self._write_lock = threading.Lock()
-        self._salt, self._expiry = self._load()
+        self._salt, key_check, expiry = self._load()
         self._key = hashlib.scrypt(
             token.encode(),
             salt=self._salt,
@@ -40,13 +41,15 @@ class SessionStore:
             maxmem=_SCRYPT_MEMORY_BYTES,
             dklen=_KEY_BYTES,
         )
+        self._key_check = self._digest(_KEY_CHECK)
+        self._expiry = expiry if key_check in (None, self._key_check) else {}
 
     def _digest(self, session_id: str) -> str:
         return hmac.new(self._key, session_id.encode("utf-8", "replace"), hashlib.sha256).hexdigest()
 
-    def _load(self) -> tuple[bytes, dict[str, float]]:
+    def _load(self) -> tuple[bytes, str | None, dict[str, float]]:
         if not self._path.exists():
-            return secrets.token_bytes(_SALT_BYTES), {}
+            return secrets.token_bytes(_SALT_BYTES), None, {}
         try:
             data = json.loads(self._path.read_text(encoding="utf-8"))
             sessions = data.get("sessions") if isinstance(data, dict) else None
@@ -59,13 +62,16 @@ class SessionStore:
                 raise ValueError("登入紀錄必須有 salt 與「雜湊：到期時間」的 sessions")
         except (OSError, ValueError):
             log.exception("無法讀取登入紀錄 %s，這次所有瀏覽器都要重新登入", self._path.name)
-            return secrets.token_bytes(_SALT_BYTES), {}
+            return secrets.token_bytes(_SALT_BYTES), None, {}
         now = self._clock()
-        return salt, {key: float(value) for key, value in sessions.items() if value > now}
+        return salt, data.get("key_check"), {key: float(value) for key, value in sessions.items() if value > now}
 
     def _save(self, snapshot: dict[str, float]) -> None:
         self._path.parent.mkdir(parents=True, exist_ok=True)
-        write_atomic(self._path, json.dumps({"salt": self._salt.hex(), "sessions": snapshot}))
+        write_atomic(
+            self._path,
+            json.dumps({"salt": self._salt.hex(), "key_check": self._key_check, "sessions": snapshot}),
+        )
 
     def create(self) -> str:
         session_id = secrets.token_urlsafe(_ID_BYTES)

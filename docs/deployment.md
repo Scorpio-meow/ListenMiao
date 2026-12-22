@@ -143,7 +143,7 @@ ASR_RENDER_GID=110
 
 ### 使用發布的映像檔
 
-推送 `v*` 標籤時，GitHub Actions 會建置三種映像檔，發布到 GitHub Container Registry；每個版本另有 `<版本>-cpu` 這類固定標籤。
+推送 `v*` 標籤時，GitHub Actions 會建置三種映像檔，發布到 GitHub Container Registry；每個版本另有 `<版本>-cpu` 這類固定標籤。下表的標籤只跟著最高的版本，重新執行舊版的發布流程不會把它們改回舊版。
 
 | 標籤 | PyTorch |
 | --- | --- |
@@ -308,22 +308,37 @@ location / {
     proxy_set_header X-Forwarded-For $remote_addr;
     proxy_set_header X-Forwarded-Proto $scheme;
     proxy_read_timeout 600s;
+    proxy_request_buffering off;
     client_max_body_size 2100m;
     add_header Strict-Transport-Security "max-age=31536000" always;
 }
 ```
 
 - `Host` 要照瀏覽器送來的轉送，連埠號一起。改送代理自己的名稱時，那個名稱不在 `ASR_ALLOWED_HOSTS` 裡就全部回 400；在裡面的話網頁打得開，但服務會把 `Origin` 對不上的登入與寫入當成來自其他網站，回 403。
-- `X-Forwarded-For` 要用連線的來源位址蓋掉，不要把用戶端送來的值照轉或接在後面：這個標頭誰都能自己填，照轉的話，日誌的來源位址與權杖錯誤次數都能偽造。
+- `X-Forwarded-For` 要用連線的來源位址蓋掉，不要把用戶端送來的值照轉或接在後面：這個標頭誰都能自己填，照轉的話，日誌的來源位址與權杖錯誤次數都能偽造。ListenMiao 預設不看這個標頭，要在 `.env` 設定 `FORWARDED_ALLOW_IPS` 才採用，見下面的[來源位址](#代理後面的來源位址)。
 - 讀取逾時要夠長：`POST /api/jobs` 要等上傳的檔案解碼完才回應，中間不會送出任何資料，nginx 預設等 60 秒就斷線，長錄音會失敗。上面設 10 分鐘；服務自己最久會等 `ASR_MAX_AUDIO_SECONDS` 加 120 秒，磁碟很慢時可以照這個數字設。
 - 上傳大小的上限要比 `ASR_MAX_UPLOAD_MB` 大一點；nginx 預設只收 1 MB。
+- `proxy_request_buffering off` 讓 nginx 邊收邊轉送上傳的檔案。nginx 預設會先把整個檔案存到自己的磁碟才轉給 ListenMiao 檢查權杖，沒有權杖的人也能送很多大檔案把磁碟塞滿。
 - 不要把 `/api/` 的 http 請求轉址到 https：命令列工具或腳本填錯成 `http://` 時，權杖在轉址之前就已經以明文送出，轉址只會讓人沒發現。http 只轉址網頁，`/api/` 直接拒絕（例如回 403），或乾脆不開 http 的埠。
 - 給 ListenMiao 一個自己的主機名稱（例如 `asr.example.com`）。cookie 不分埠號，同一個名稱上其他埠的服務也會收到 ListenMiao 的登入 cookie，拿到的人就能用它登入。
 
-HTTPS 反向代理放在另一個容器（或另一台主機）時，另外要注意來源位址；HSTS 則不論放哪裡都要看。
+#### 代理後面的來源位址
 
-- 來源位址：uvicorn 預設只信任 `127.0.0.1` 與 `::1` 送來的 `X-Forwarded-For`、`X-Forwarded-Proto`（見 uvicorn 的[設定說明](https://www.uvicorn.org/settings/)：`--forwarded-allow-ips` 預設讀 `$FORWARDED_ALLOW_IPS`，沒設定才用這兩個位址）。代理在別的容器時，日誌的來源位址會是代理的位址，HTTPS 的判斷也不準；權杖錯誤次數也依來源位址計算，所有人共用代理的位址，一個人連錯 10 次，所有人都要等一分鐘。在 `.env` 設定 `FORWARDED_ALLOW_IPS=<代理容器的位址>`（可以是 IP 或網段，多個用逗號分隔；代理容器的位址要固定，例如在 `ASR_DOCKER_SUBNET` 內指定）。不要設成 `*`，除非服務只有代理連得到：任何能直接連到服務的人都能偽造來源位址。
-- HSTS：`Strict-Transport-Security` 交給 HTTPS 反向代理送，ListenMiao 本身不送。HSTS 會套用到整個主機名稱的所有埠，ListenMiao 不知道同一個名稱下還有哪些 http 服務，送出去可能讓同一台電腦上其他只提供 http 的服務打不開。在代理設定時先用較短的 `max-age`（例如 300 秒）試，確認沒問題再拉長到一年（`max-age=31536000`）。只有這個名稱底下所有子網域都提供 HTTPS 時才加 `includeSubDomains`，否則只有 http 的子網域會打不開；不要加 `preload`（加入瀏覽器的預載清單後很難撤回）。
+ListenMiao 只相信 `.env` 的 `FORWARDED_ALLOW_IPS` 列出的代理送來的 `X-Forwarded-For`、`X-Forwarded-Proto`；沒設定時完全不看這兩個標頭，只看連線的真正位址。0.7.29 與更早的版本沒設定時，會相信同一台電腦的所有程式，其他帳號每次換一個假位址，就能繞過猜錯權杖的次數限制。
+
+| 代理在哪裡 | 在 `.env` 加上 |
+| --- | --- |
+| 同一台電腦（nginx、Caddy、`tailscale serve`），ListenMiao 不在 Docker 裡 | `FORWARDED_ALLOW_IPS=127.0.0.1` |
+| 其他容器或另一台主機 | `FORWARDED_ALLOW_IPS=<代理的位址>`，可以是 IP 或網段，多個用逗號分隔；位址要固定，例如在 `ASR_DOCKER_SUBNET` 內指定 |
+
+- 不設定也能正常使用，登入 cookie 照樣只在 HTTPS 傳送（服務也看登入請求的 `Origin`）。差別是日誌的來源都是代理的位址，代理後面的所有裝置共用同一份權杖錯誤次數：一分鐘內合計錯 10 次，還沒登入的人都要等一分鐘。
+- 代理在主機上、ListenMiao 在 Docker 裡時，服務看到的是 Docker 閘道的位址：先不設定，經過代理開一次網頁，日誌顯示的來源位址就是要填的。
+- 設成 `127.0.0.1` 或 Docker 閘道之後，這台電腦的其他帳號又能編造來源位址。和別人共用的電腦請不要設定。
+- 不要設成 `*`，除非服務只有代理連得到：任何能直接連到服務的人都能編造來源位址。
+
+#### HSTS
+
+`Strict-Transport-Security` 交給 HTTPS 反向代理送，ListenMiao 本身不送。HSTS 會套用到整個主機名稱的所有埠，ListenMiao 不知道同一個名稱下還有哪些 http 服務，送出去可能讓同一台電腦上其他只提供 http 的服務打不開。在代理設定時先用較短的 `max-age`（例如 300 秒）試，確認沒問題再拉長到一年（`max-age=31536000`）。只有這個名稱底下所有子網域都提供 HTTPS 時才加 `includeSubDomains`，否則只有 http 的子網域會打不開；不要加 `preload`（加入瀏覽器的預載清單後很難撤回）。
 
 ## 從手機或平板使用
 
@@ -356,6 +371,7 @@ HTTPS 由 `tailscale serve` 或反向代理負責：ListenMiao 不送 `Strict-Tr
 | `tailscale serve reset` | 停止開放（會清掉這台電腦所有的 `tailscale serve` 設定） |
 
 - 不要用 `tailscale funnel`，它會把服務開放到整個網際網路。
+- 要讓日誌記下每支裝置的位址、權杖錯誤次數也分開計算，在 `.env` 加上 `FORWARDED_ALLOW_IPS=127.0.0.1` 再重新啟動；不加也能用。和別人共用的電腦請不要加，原因見[代理後面的來源位址](#代理後面的來源位址)。
 - HTTPS 憑證由公開的憑證機構簽發，電腦名稱與 tailnet 名稱會出現在公開的憑證透明度紀錄；不想公開的名稱請先在 Tailscale 改名。
 
 ### 區網自簽憑證
@@ -367,6 +383,7 @@ HTTPS 由 `tailscale serve` 或反向代理負責：ListenMiao 不送 `Strict-Tr
 - 在憑證警告頁直接按「繼續前往」不是解法：連線沒有驗證對方身分，各瀏覽器對這種頁面能不能用麥克風的處理也不一致。
 - 憑證綁定網址裡的 IP 或名稱；電腦的區網 IP 變了（例如 DHCP 重新分配）就要重發憑證，或改成固定 IP。
 - 根憑證的私鑰要保管好：拿到它的人可以對信任它的裝置冒充任何網站。
+- 日誌的來源位址與權杖錯誤次數，和 `tailscale serve` 一樣由 `FORWARDED_ALLOW_IPS` 決定，見[代理後面的來源位址](#代理後面的來源位址)。
 - Caddy 轉送時保留原本的 `Host`；其他反向代理若改送自己的名稱，被拒絕時日誌會記下服務實際收到的名稱。
 
 ### 手機上操作
@@ -398,7 +415,7 @@ ASR_WATCH_SOURCE=/srv/recordings
 
 ## 檔案權限
 
-`.env` 裡有存取權杖與金鑰，資料目錄（`ASR_DATA_DIR`）裡有錄音、逐字稿、語者庫的聲紋與日誌，都只該讓執行服務的帳號讀寫。用啟動腳本啟動時，每次都會檢查這兩者的權限：Windows 只要和下面不同、Linux 與 macOS 只要群組或其他人有任何權限，就改掉並印出一行「已把 … 改成只有你的帳號…」；資料目錄還不存在時會先建立，是連結（symlink 或 Windows 的 junction）時改的是它指向的資料夾。
+`.env` 裡有存取權杖與金鑰，資料目錄（`ASR_DATA_DIR`）裡有錄音、逐字稿、語者庫的聲紋與日誌，都只該讓執行服務的帳號讀寫。用啟動腳本啟動時，每次都會檢查這兩者的權限：Windows 只要和下面不同、Linux 與 macOS 只要群組或其他人有任何權限，就改掉並印出一行「已把 … 改成只有你的帳號…」；資料目錄還不存在時會先建立，是連結（symlink 或 Windows 的 junction）時改的是它指向的資料夾。改不成時顯示警告，服務照樣啟動。
 
 **一份 ListenMiao 只給一個帳號執行。** 啟動腳本把 `.env` 與資料目錄留給啟動它的帳號，所以兩個帳號共用同一個資料夾時：
 
@@ -408,15 +425,12 @@ ASR_WATCH_SOURCE=/srv/recordings
 
 要給兩個帳號用，選一種做法：由一個帳號執行、設定 `ASR_ACCESS_TOKEN`，另一個帳號用瀏覽器開啟；或讓每個帳號在自己的使用者資料夾裡各裝一份，`ASR_PORT` 用不同的埠，逐字稿與語者庫也各自分開。
 
-- **Windows**（`scripts\start.ps1`）：用 `icacls` 讓 `.env` 與資料目錄不再繼承上層資料夾的權限，只給目前的帳號、`SYSTEM` 與 `Administrators` 完全控制，資料目錄裡的檔案與子資料夾跟著繼承。直接建在 `C:\` 底下的資料夾（例如 `C:\code`）預設讓所有登入的使用者都能修改裡面的檔案，同一台電腦的其他帳號就讀寫得到權杖、逐字稿與聲紋。安裝腳本建立 `.env` 後也會先收緊一次。改不成時（例如磁碟不支援權限設定）只顯示警告，服務照樣啟動。
-  - **程式資料夾**：安裝與啟動腳本發現其他帳號能修改 ListenMiao 的資料夾時，把那些帳號改成只能讀取和執行，否則他們改掉裡面的程式，下次啟動就會用你的帳號執行。本來就沒有權限的帳號不會多出權限。第一次改要處理 `.venv` 裡的幾萬個檔案，可能要等十幾秒；之後每次啟動只檢查一下。上層資料夾的權限不會動，能修改上層資料夾的帳號仍可能把整個資料夾換掉；最保險的是把 ListenMiao 放在自己的使用者資料夾裡。
-  - **搬進資料目錄的檔案**：Windows 在同一個磁碟裡搬移檔案時會保留原本的權限，從別處搬進 `data` 的逐字稿或語者庫，其他帳號可能還讀得到，啟動腳本也不會發現（它只檢查資料夾本身）。搬完在專案根目錄執行一次下面的指令，讓檔案改用資料目錄的權限；用複製的就沒有這個問題。`ASR_DATA_DIR` 不是 `data` 時換成它的路徑。
+- **Windows**（`scripts\start.ps1`）：用 `icacls` 讓 `.env` 與資料目錄不再繼承上層資料夾的權限，只給目前的帳號、`SYSTEM` 與 `Administrators` 完全控制，資料目錄裡的檔案與子資料夾跟著繼承。直接建在 `C:\` 底下的資料夾（例如 `C:\code`）預設讓所有登入的使用者都能修改裡面的檔案，同一台電腦的其他帳號就讀寫得到權杖、逐字稿與聲紋。安裝腳本建立 `.env` 後也會先收緊一次。
+  - **程式資料夾**：安裝與啟動腳本發現其他帳號能修改 ListenMiao 的資料夾或裡面的東西時，把那些帳號改成只能讀取和執行，否則他們改掉裡面的程式，下次啟動就會用你的帳號執行。對這個資料夾沒有權限的帳號不會多出權限。要改的檔案很多時（`.venv` 裡有幾萬個）可能要等一分鐘左右。上層資料夾的權限不會動，能修改上層資料夾的帳號仍可能把整個資料夾換掉；最保險的是把 ListenMiao 放在自己的使用者資料夾裡。
+  - **每次啟動檢查到哪裡**：資料目錄裡的每個檔案都檢查；程式資料夾只檢查最上面三層，`app`、`scripts` 與 `.venv` 的執行檔都在裡面，更深的檔案（主要是 `.venv` 裡的套件）不看。要全部檢查一次，重新執行 `scripts\install.ps1`。裡面的連結（symlink 或 junction）一律跳過，它指向的資料夾要自己確認權限。
+  - **搬進資料目錄的檔案**：Windows 在同一個磁碟裡搬移檔案時會保留原本的權限，從別處搬進 `data` 的逐字稿或語者庫，其他帳號可能還讀得到。搬完用啟動腳本重新啟動一次，它會把這些檔案改成和資料目錄一樣的權限。不要自己用 `icacls data\* /reset /T` 處理：它會走進裡面的連結，把連結指向的資料夾的權限也重設掉，加上 `/L` 也一樣。
 
-    ```powershell
-    icacls data\* /reset /T /Q
-    ```
-
-- **Linux、macOS**（`scripts/start.sh`）：`.env` 改成 `600`、資料目錄改成 `700`。安裝與啟動腳本檢查 `.env` 時（`python -m app.envfile`），群組或其他人讀寫得到的 `.env` 也會改成 `600`。
+- **Linux、macOS**（`scripts/start.sh`）：`.env` 改成 `600`、資料目錄改成 `700`。安裝與啟動腳本檢查 `.env` 時（`python -m app.envfile`），群組或其他人讀寫得到的 `.env` 也會改成 `600`。磁碟不支援權限設定時改不成（例如 WSL 的 `/mnt/c`、exFAT 隨身碟），要保護這些檔案就把 ListenMiao 放到支援的磁碟，WSL 是放在 Linux 自己的家目錄裡。
 - **Docker**：照 [CPU](#cpu) 一節用 `install -m 600` 建立 `.env`；資料在 Docker 的 volume 裡，主機上只有 root 與能使用 Docker 的人存取得到。Windows 的 Docker Desktop 不經過啟動腳本，在專案根目錄的 PowerShell 執行一次：
 
   ```powershell

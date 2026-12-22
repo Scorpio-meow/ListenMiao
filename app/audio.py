@@ -56,21 +56,23 @@ class AudioDecodeError(ValueError):
     pass
 
 
-_DURATION = re.compile(r"^  Duration: (\d+):(\d{2}):(\d{2}(?:\.\d+)?)", re.MULTILINE)
+_DURATION = re.compile(r"^  Duration: (\d{1,9}):(\d{2}):(\d{2}(?:\.\d{1,9})?)", re.MULTILINE)
 _STREAM_START = re.compile(r"\n(?=[ \t]*Stream #)")
 _VIDEO_LABEL = ": Video: "
-_FRAME_SIZE = re.compile(r", ([1-9]\d*)x([1-9]\d*)(?=[ ,]|$)")
-_ROTATION = re.compile(r"display ?matrix: rotation of (-?\d+(?:\.\d+)?) degrees", re.IGNORECASE)
-_FRAME_RATE = re.compile(r", (\d+(?:\.\d+)?)(k?) fps(?=[ ,]|$)")
+_FRAME_SIZE = re.compile(r", ([1-9]\d{0,8})x([1-9]\d{0,8})(?=[ ,]|$)")
+_ROTATION = re.compile(r"display ?matrix: rotation of (-?\d{1,9}(?:\.\d{1,9})?) degrees", re.IGNORECASE)
+_COUNTED_SIZE = re.compile(rb"#dimensions 0: (\d{1,9})x(\d{1,9})")
 _ATTACHED_PICTURE = "(attached pic)"
 _QUARTER_TURN = 90
+_running: set[subprocess.Popen] = set()
+_running_lock = threading.Lock()
+_stopping = threading.Event()
 
 
 @dataclass(frozen=True)
 class MediaInfo:
     seconds: float | None
     video_size: tuple[int, int] | None
-    frame_rate: float | None
     frame_refused: bool = False
 
     @property
@@ -86,14 +88,6 @@ def _video_streams(probe_output: str) -> list[tuple[str, str]]:
         if label and head.lstrip(" \t").startswith("Stream #") and _ATTACHED_PICTURE not in head:
             streams.append((description, details))
     return streams
-
-
-def frame_rate(probe_output: str) -> float | None:
-    for description, _ in _video_streams(probe_output)[:1]:
-        found = _FRAME_RATE.search(description)
-        rate = float(found[1]) * (1000 if found[2] else 1) if found else 0.0
-        return rate if rate > 0 else None
-    return None
 
 
 def video_size(probe_output: str) -> tuple[int, int] | None:
@@ -123,6 +117,24 @@ def _read_head(stream: BinaryIO, limit: int) -> bytes:
     return head
 
 
+def _count_frames(stream: BinaryIO, limit: int) -> bytes:
+    width, height, frames = 0, 0, 0
+    while line := stream.readline(limit):
+        size = _COUNTED_SIZE.match(line)
+        if size is not None:
+            width, height = int(size[1]), int(size[2])
+        elif line[:1].isdigit():
+            frames += 1
+    return b"%d %d %d" % (width, height, frames)
+
+
+def stop_ffmpeg() -> None:
+    with _running_lock:
+        _stopping.set()
+        for process in _running:
+            process.kill()
+
+
 def _run_ffmpeg(
     arguments: list[str], timeout: float, keep: Callable[[BinaryIO, int], bytes], limit: int
 ) -> tuple[int, str]:
@@ -138,6 +150,10 @@ def _run_ffmpeg(
             target=lambda: kept.append(keep(process.stderr, limit)), name="ffmpeg-stderr", daemon=True
         )
         reader.start()
+        with _running_lock:
+            _running.add(process)
+            if _stopping.is_set():
+                process.kill()
         try:
             process.wait(timeout)
         except BaseException:
@@ -145,6 +161,8 @@ def _run_ffmpeg(
             raise
         finally:
             reader.join()
+            with _running_lock:
+                _running.discard(process)
     return process.returncode, b"".join(kept).decode("utf-8", errors="replace")
 
 
@@ -169,12 +187,42 @@ def probe_media(path: Path, max_frame_pixels: int) -> MediaInfo:
     return MediaInfo(
         seconds=seconds,
         video_size=size,
-        frame_rate=frame_rate(output),
         frame_refused=size is None and _FRAME_REFUSED in output and bool(_video_streams(output)),
     )
 
 
-def decode_to_file(path: Path, max_seconds: int, target: Path) -> tuple[float, list[str]]:
+def count_frames(path: Path, max_frame_pixels: int, seconds: float) -> tuple[int, int, int]:
+    arguments = [
+        "-loglevel",
+        "quiet",
+        "-protocol_whitelist",
+        "file",
+        "-format_whitelist",
+        DEMUXERS,
+        "-max_pixels",
+        str(max_frame_pixels),
+        "-i",
+        str(path),
+        "-map",
+        "0:V:0",
+        "-c",
+        "copy",
+        "-f",
+        "framecrc",
+        "pipe:2",
+    ]
+    timeout = PROBE_TIMEOUT_SECONDS + seconds
+    try:
+        _, counted = _run_ffmpeg(arguments, timeout, _count_frames, ERROR_OUTPUT_BYTES)
+    except subprocess.TimeoutExpired as exc:
+        raise AudioDecodeError(f"讀取影片的影格超過 {timeout:.0f} 秒還沒完成，檔案可能損壞") from exc
+    width, height, frames = (int(value) for value in counted.split())
+    if not width or not height or not frames:
+        raise AudioDecodeError("無法讀取這個影片的影格，檔案可能損壞")
+    return width, height, frames
+
+
+def decode_to_file(path: Path, max_seconds: int, max_frame_pixels: int, target: Path) -> tuple[float, list[str]]:
     arguments = [
         "-loglevel",
         "error",
@@ -182,6 +230,8 @@ def decode_to_file(path: Path, max_seconds: int, target: Path) -> tuple[float, l
         "file",
         "-format_whitelist",
         DEMUXERS,
+        "-max_pixels",
+        str(max_frame_pixels),
         "-i",
         str(path),
         "-map",
@@ -206,7 +256,7 @@ def decode_to_file(path: Path, max_seconds: int, target: Path) -> tuple[float, l
     samples = target.stat().st_size // _SAMPLE_BYTES if target.exists() else 0
     if code != 0 or samples == 0 or samples > max_seconds * SAMPLE_RATE:
         target.unlink(missing_ok=True)
-    problems = [line for line in errors.splitlines() if line.strip()]
+    problems = [line for line in errors.splitlines() if line.strip() and _FRAME_REFUSED not in line]
     if code != 0 and _NO_AUDIO_STREAM not in errors:
         log.warning("ffmpeg 解碼 %s 失敗（結束代碼 %d）：%s", path.name, code, one_line(" ".join(problems[-3:])))
         raise AudioDecodeError("無法解析這個檔案的音訊，檔案可能損壞或不是支援的格式")
@@ -236,8 +286,8 @@ def load_audio(path: Path) -> np.ndarray:
     return np.fromfile(path, dtype=np.float32)
 
 
-def decode_audio(path: Path, max_seconds: int) -> np.ndarray:
+def decode_audio(path: Path, max_seconds: int, max_frame_pixels: int) -> np.ndarray:
     with tempfile.TemporaryDirectory() as tmp:
         target = Path(tmp) / "audio.f32"
-        decode_to_file(path, max_seconds, target)
+        decode_to_file(path, max_seconds, max_frame_pixels, target)
         return load_audio(target)

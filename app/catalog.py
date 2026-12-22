@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from .config import ConfigError
+from .config import ConfigError, names_a_secret
 
 _MODEL_KEYS = {"id", "name", "tagline", "description"}
 _LOCAL_KEYS = {"revision", "language", "task", "sentence_segments"}
@@ -202,6 +202,11 @@ def _parse_remote(raw: object, where: str) -> RemoteBackend:
     if parts.username is not None or parts.password is not None or parts.query or parts.fragment:
         raise ConfigError(f"{where}.url 不能含帳號密碼、? 或 #；金鑰請用 api_key_env 指定的環境變數")
     api_key_env = _non_empty(raw, "api_key_env", where)
+    if not names_a_secret(api_key_env):
+        raise ConfigError(
+            f"{where}.api_key_env 的變數名稱 {api_key_env} 必須包含 TOKEN、KEY、SECRET 或 PASSWORD，"
+            "ListenMiao 才認得出它是金鑰，不會傳給 ffmpeg 等子行程；請在 models.json 與 .env 一起改名"
+        )
     if not os.environ.get(api_key_env, "").strip():
         raise ConfigError(f"{where}.api_key_env 指定的環境變數 {api_key_env} 沒有設定（請放在 .env）")
     fields = raw["fields"]

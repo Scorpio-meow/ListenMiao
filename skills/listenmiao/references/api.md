@@ -1,13 +1,13 @@
 # HTTP API
 
-Use the API only for what `<asr>` does not cover: editing segment text or timing, counting hotword tokens, and (when the user asks) retuning, switching the hardware profile or updating. The full, machine-readable spec is `docs/openapi.yaml` in the install folder, which matches the running service, or <https://raw.githubusercontent.com/Scorpio-meow/ListenMiao/v0.7.29/docs/openapi.yaml> for the release this skill came with; it is long, so search it for the operation you need instead of reading it whole.
+Use the API only for what `<asr>` does not cover: editing segment text or timing, counting hotword tokens, and (when the user asks) retuning, switching the hardware profile or updating. The full, machine-readable spec is `docs/openapi.yaml` in the install folder, which matches the running service, or <https://raw.githubusercontent.com/Scorpio-meow/ListenMiao/v0.7.30/docs/openapi.yaml> for the release this skill came with; it is long, so search it for the operation you need instead of reading it whole.
 
 All paths except `/metrics` are under `/api` on the service URL. Errors come back as `{"detail": "<reason>"}` (422 validation errors: `detail` is a list).
 
 ## Authentication and host names
 
 - When the service has an access token, send `Authorization: Bearer <token>` on every request except `GET /api/health` and `GET /metrics`: `$ASR_AGENT_TOKEN` when it is set and not `off`, otherwise `$ASR_ACCESS_TOKEN` if the user already put it in your environment. If neither is set, ask the user to set `ASR_AGENT_TOKEN`; don't look for a token or open `.env`. Reference the environment variable; never paste the token into a command line you show the user, and send it only to the service named by `ASR_HOST` and `ASR_PORT`.
-- The agent token (`ASR_AGENT_TOKEN`) may only make `GET` requests, `POST /api/jobs`, `POST /api/hotwords/count`, `PATCH /api/jobs/{id}/speakers/{speaker_id}` and `POST /api/jobs/{id}/renders`. Every other write, including cancelling a job or a burn-in, answers 403 `代理專用權杖不能做這件事，請在網頁操作`: stop and tell the user (see `setup.md`, Agent token) instead of switching tokens.
+- The agent token (`ASR_AGENT_TOKEN`) may only make `GET` requests (except `GET /api/update`, which answers 403 too), `POST /api/jobs`, `POST /api/hotwords/count`, `PATCH /api/jobs/{id}/speakers/{speaker_id}` and `POST /api/jobs/{id}/renders`. Every other write, including cancelling a job or a burn-in, answers 403 `代理專用權杖不能做這件事，請在網頁操作`: stop and tell the user (see `setup.md`, Agent token) instead of switching tokens.
 - `POST /api/session` and `DELETE /api/session` are the web app's login and logout. Login sets a cookie that is new on every login, lasts 30 days and survives service restarts; logout invalidates it on the server and clears it. `GET /api/sessions` counts the logged-in browsers and `DELETE /api/sessions` logs out all the others. The agent token can't log in or log others out. Clients with a bearer token don't need either.
 - The `Host` you connect with must be in `ASR_ALLOWED_HOSTS`, otherwise every request gets 400. Locally use `127.0.0.1` or `localhost`.
 
@@ -28,7 +28,7 @@ Git Bash, Linux and macOS shells send UTF-8 and are fine. Prefer `<asr>` wheneve
 | `GET /api/health` | `{"status": "ok"}` when the service is up |
 | `GET /metrics` | Prometheus text-format metrics for monitoring systems: queued and running jobs and burn-ins, finished counts, audio and recognition seconds, model state, inference process system memory (not GPU memory). No token needed; the scraper's host name must be in `ASR_ALLOWED_HOSTS` |
 | `GET /api/config` | Models and their state, hardware profile, diarization and punctuation availability, export formats, limits, and `version` (`current`, `released` date) |
-| `GET /api/update` | Asks GitHub for the latest release: `current`, `latest`, `newer`, `published`, `url`, and `how`, the instructions to follow when this install can't update from the web app (`null` when it can). 502 when GitHub is unreachable. |
+| `GET /api/update` | Asks GitHub for the latest release: `current`, `latest`, `newer`, `published`, `url`, and `how`, the instructions to follow when this install can't update from the web app (`null` when it can). 502 when GitHub is unreachable. 403 with the agent token: ask the user to check in the web app. |
 | `POST /api/update` | 202 `{"restarting": true}`: the service shuts down and its start script installs the latest release and restarts it. 409 with the reason while jobs or burn-ins are running, or when `how` isn't `null`. Only on the user's request; prefer letting them click 立即更新 in the web app. |
 | `POST /api/hotwords/count` | `{"model": "<id>", "text": "<hotwords>"}` → `{"tokens": 15, "limit": 223}`; check long hotwords before submitting |
 | `GET /api/jobs` / `GET /api/jobs/{id}` | Job list / one job with `status`, `stage`, `progress`, `estimated_seconds` and, when done, `result` |

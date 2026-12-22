@@ -342,7 +342,7 @@ function Get-Protect([string]$path) {
     $errors = $null
     $ast = [System.Management.Automation.Language.Parser]::ParseFile($path, [ref]$null, [ref]$errors)
     if ($errors) { throw "cannot parse $path" }
-    $names = "Get-RealPath", "Read-Access", "Protect-Private", "Get-OtherWriter", "Protect-Program"
+    $names = "Get-RealPath", "Read-Access", "Get-OtherAccount", "Find-Loose", "Set-Access", "Repair-Inside", "Protect-Private", "Protect-Program"
     $nodes = $ast.FindAll({
         param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -in $names
     }, $true)
@@ -474,10 +474,10 @@ $private = "program\.env", "program\data", "program\data\a.txt"
 $before = $private | ForEach-Object { Read-Rules $_ }
 $tight = Read-Rules "tight"
 $calls = [ordered]@{
-    first = Protect-Program "program"
-    again = Protect-Program "program"
-    tight = Protect-Program "tight"
-    newFiles = Protect-Program "new-files"
+    first = Protect-Program "program" 3
+    again = Protect-Program "program" 3
+    tight = Protect-Program "tight" 3
+    newFiles = Protect-Program "new-files" 3
 }
 [ordered]@{
     calls = $calls
@@ -535,6 +535,145 @@ def test_protect_program_leaves_other_accounts_read_only_and_does_not_touch_priv
     assert result["privateAfter"] == result["privateBefore"]
     assert result["tightAfter"] == result["tightBefore"]
     assert not result["tightAfter"]["rules"][0].startswith(result["me"])
+
+
+NO_AUTO_INHERIT = (
+    "D:(A;OICIID;FA;;;BA)(A;OICIID;FA;;;SY)(A;OICIID;0x1200a9;;;BU)(A;ID;0x1301bf;;;AU)(A;OICIIOID;SDGXGWGR;;;AU)"
+)
+
+
+def set_raw_access(folder: Path, sddl: str) -> None:
+    import ctypes
+
+    advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
+    descriptor = ctypes.c_void_p()
+    assert advapi32.ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl, 1, ctypes.byref(descriptor), None)
+    assert advapi32.SetFileSecurityW(str(folder), 4, descriptor)
+
+
+def run_harness(harness: Path, code: str, work: Path) -> dict:
+    harness.write_text(code, encoding="ascii")
+    ran = run_script(harness, dict(os.environ), "-Start", str(ROOT / "scripts" / "start.ps1"), "-Work", str(work))
+    assert ran.returncode == 0, ran.stdout + ran.stderr
+    return json.loads((work / "result.json").read_text(encoding="utf-8-sig"))
+
+
+INSIDE = (
+    "param([string]$Start, [string]$Work)"
+    + PERMISSION_TOOLS
+    + r"""
+. ([scriptblock]::Create((Get-Protect $Start)))
+Set-Location -LiteralPath $Work
+$me = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+icacls "program\handed" /inheritance:r /grant:r "*S-1-1-0:(OI)(CI)M" "*${me}:(OI)(CI)M" /Q | Out-Null
+icacls "program\app\sub\b.py" /grant "*S-1-5-32-546:M" /Q | Out-Null
+icacls "program\data\results\moved.json" /inheritance:r /grant:r "*S-1-5-32-545:R" "*${me}:F" /Q | Out-Null
+icacls "outside" /grant "*S-1-5-32-546:(OI)(CI)M" /Q | Out-Null
+$code = "program", "program\app", "program\app\sub", "program\app\sub\b.py", "program\handed", "program\handed\deep", "program\handed\deep\c.py"
+$private = "program\data", "program\data\results", "program\data\results\moved.json"
+$outside = "outside", "outside\o.txt"
+$result = [ordered]@{
+    owners = @($me, "S-1-5-18", "S-1-5-32-544")
+    appBefore = Read-Rules "program\app"
+    outsideBefore = @($outside | ForEach-Object { Read-Rules $_ })
+}
+$calls = [ordered]@{
+    program = Protect-Program "program" 3
+    programAgain = Protect-Program "program" ([int]::MaxValue)
+    data = Protect-Private "program\data" "(OI)(CI)"
+    dataAgain = Protect-Private "program\data" "(OI)(CI)"
+}
+$result.code = @($code | ForEach-Object { Read-Rules $_ })
+$result.private = @($private | ForEach-Object { Read-Rules $_ })
+$result.outsideAfter = @($outside | ForEach-Object { Read-Rules $_ })
+icacls "program\handed\deep\deeper\d.py" /grant "*S-1-1-0:M" /Q | Out-Null
+$calls.threeLevels = Protect-Program "program" 3
+$calls.everyLevel = Protect-Program "program" ([int]::MaxValue)
+$result.calls = $calls
+$result | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $Work "result.json") -Encoding UTF8
+"""
+)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="需要 Windows PowerShell")
+def test_protecting_a_folder_reaches_everything_inside_even_when_windows_marks_nothing_as_inherited(tmp_path):
+    work = tmp_path / "聽喵 [v2]"
+    work.mkdir()
+    set_raw_access(work, NO_AUTO_INHERIT)
+    program = work / "program"
+    for relative in ("app/sub/b.py", "handed/deep/c.py", "handed/deep/deeper/d.py", "data/results/moved.json"):
+        (program / relative).parent.mkdir(parents=True, exist_ok=True)
+        (program / relative).touch()
+    (work / "outside").mkdir()
+    (work / "outside" / "o.txt").touch()
+    link_folder(work / "outside", program / "app" / "link")
+    link_folder(work / "outside", program / "data" / "link")
+
+    result = run_harness(tmp_path / "inside.ps1", INSIDE, work)
+
+    assert [rule for rule in result["appBefore"]["rules"] if rule.startswith("S-1-5-11 ") and rule.endswith(" False")]
+    assert result["calls"] == {
+        "program": True,
+        "programAgain": False,
+        "data": True,
+        "dataAgain": False,
+        "threeLevels": False,
+        "everyLevel": True,
+    }
+    for item in result["code"]:
+        others = [rule for rule in item["rules"] if rule.split()[0] not in result["owners"]]
+        assert others
+        assert all(" Allow ReadAndExecute, Synchronize " in rule for rule in others)
+    for item in result["private"]:
+        assert {rule.split()[0] for rule in item["rules"]} == set(result["owners"])
+    assert result["outsideAfter"] == result["outsideBefore"]
+
+
+OTHER_OWNER = (
+    "param([string]$Start, [string]$Work)"
+    + PERMISSION_TOOLS
+    + r"""
+$code = Get-Protect $Start
+Set-Location -LiteralPath $Work
+$me = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+$all = "program", "program\app", "program\app\a.py", "data", "data\a.json", ".env"
+foreach ($path in $all) { icacls $path /setowner "*$me" /Q | Out-Null }
+icacls "program" /inheritance:r /grant:r "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F" "*S-1-5-32-545:(OI)(CI)RX" /Q | Out-Null
+. ([scriptblock]::Create($code))
+$null = Protect-Private "data" "(OI)(CI)"
+$null = Protect-Private ".env" ""
+$result = [ordered]@{
+    me = $me
+    mine = @((Protect-Program "program" 3), (Protect-Private "data" "(OI)(CI)"), (Protect-Private ".env" ""))
+}
+$current = "[Security.Principal.WindowsIdentity]::GetCurrent().User"
+if (-not $code.Contains($current)) { throw "missing $current" }
+. ([scriptblock]::Create($code.Replace($current, "([Security.Principal.SecurityIdentifier]'S-1-5-21-1-2-3-1001')")))
+$result.loose = @(Find-Loose (Join-Path $Work "program") 2 3 | ForEach-Object { $_.Name } | Sort-Object)
+$result.theirs = @(foreach ($call in { Repair-Inside (Join-Path $Work "program") 2 }, { Protect-Program "program" 3 }, { Protect-Private "data" "(OI)(CI)" }, { Protect-Private ".env" "" }) {
+    try { "returned $(& $call)" } catch { "threw" }
+})
+$result.envOwner = [IO.File]::GetAccessControl((Join-Path $Work ".env"), "Owner").GetOwner([Security.Principal.SecurityIdentifier]).Value
+foreach ($path in $all) { icacls $path /setowner "*$me" /Q | Out-Null; icacls $path /reset /Q | Out-Null }
+$result | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $Work "result.json") -Encoding UTF8
+"""
+)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="需要 Windows PowerShell")
+def test_protecting_never_reports_success_while_another_account_owns_something_inside(tmp_path):
+    work = tmp_path / "work"
+    (work / "program" / "app").mkdir(parents=True)
+    (work / "data").mkdir()
+    for relative in ("program/app/a.py", "data/a.json", ".env"):
+        (work / relative).touch()
+
+    result = run_harness(tmp_path / "owner.ps1", OTHER_OWNER, work)
+
+    assert result["mine"] == [False, False, False]
+    assert result["loose"] == ["a.py", "app"]
+    assert result["theirs"][:3] == ["threw", "threw", "threw"]
+    assert result["theirs"][3] == "threw" or result["envOwner"] != result["me"]
 
 
 CHECKING_UV = """import json
@@ -617,6 +756,25 @@ def test_start_ps1_makes_the_program_folder_read_only_for_others_and_says_so_onc
     again = run_script(project / "scripts" / "start.ps1", env, "-NoBrowser")
     assert again.returncode == 3, again.stdout + again.stderr
     assert "Administrators" not in again.stdout
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="需要 Windows PowerShell")
+def test_start_ps1_also_closes_the_folders_inside_and_files_moved_into_the_data_folder(tmp_path):
+    set_raw_access(tmp_path, NO_AUTO_INHERIT)
+    project, env = loose_project(tmp_path)
+    (project / ".env").touch()
+    assert "(M)" in access_list(project / "scripts")
+    first = run_script(project / "scripts" / "start.ps1", env, "-NoBrowser")
+    assert first.returncode == 3, first.stdout + first.stderr
+    assert "(M)" not in access_list(project / "scripts")
+
+    moved = project / "data" / "moved.json"
+    moved.touch()
+    subprocess.run(["icacls", str(moved), "/grant", "*S-1-1-0:R", "/Q"], capture_output=True, check=True)
+    again = run_script(project / "scripts" / "start.ps1", env, "-NoBrowser")
+    assert again.returncode == 3, again.stdout + again.stderr
+    assert again.stdout.count("Administrators") == 1
+    assert "(R)" not in access_list(moved)
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="需要 Windows PowerShell")
@@ -752,4 +910,12 @@ def test_start_sh_leaves_the_env_and_the_data_folder_to_their_owner(tmp_path):
 
     again = run_bash(project / "scripts" / "start.sh", tmp_path / "home", f"{tools}:/usr/bin:/bin")
     assert again.returncode == 3, again.stdout + again.stderr
-    assert "只有你的帳號能讀寫" not in again.stdout
+    assert "只有你的帳號能讀寫" not in again.stdout + again.stderr
+
+    env.chmod(0o644)
+    data.chmod(0o755)
+    write_stub(tools / "chmod", "exit 0")
+    ignored = run_bash(project / "scripts" / "start.sh", tmp_path / "home", f"{tools}:/usr/bin:/bin")
+    assert ignored.returncode == 3, ignored.stdout + ignored.stderr
+    assert "只有你的帳號能讀寫" not in ignored.stdout
+    assert f"無法把 .env 與 {data} 改成只有你的帳號能讀寫" in ignored.stderr

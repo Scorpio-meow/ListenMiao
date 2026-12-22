@@ -318,6 +318,19 @@ def test_an_endless_page_address_is_not_found(service):
     assert service.get("/icon.svg").headers["content-type"] == "image/svg+xml; charset=utf-8"
 
 
+def test_the_sender_cannot_choose_how_the_upload_form_is_decoded(service):
+    upload = service.build_request(
+        "POST",
+        "/api/jobs",
+        data={"model": MODEL, "speakers": "off", "punctuation": "off"},
+        files={"file": ("週會錄音.wav", _tone(), "audio/wav")},
+    )
+    upload.headers["content-type"] += "; charset=punycode"
+    response = service.send(upload)
+    assert response.status_code == 202
+    assert response.json()["filename"] == "週會錄音.wav"
+
+
 def test_line_separators_and_blank_letters_are_removed_from_names_and_hotwords(service):
     from app.main import _clean_filename, _hotwords
 

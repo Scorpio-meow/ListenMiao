@@ -192,6 +192,31 @@ def test_an_upload_that_stops_sending_gives_its_place_back(tmp_path, monkeypatch
         assert (b"connection", b"close") in answer["headers"]
 
 
+def test_an_upload_that_trickles_is_stopped_but_a_slow_one_is_not(monkeypatch):
+    from starlette.exceptions import HTTPException
+
+    from app import main as main_module
+
+    async def pieces(size: int) -> int:
+        clock = iter(range(0, 10_000, 30))
+        monkeypatch.setattr(main_module, "time", SimpleNamespace(monotonic=lambda: next(clock)))
+
+        async def receive():
+            return {"type": "http.request", "body": b"x" * size, "more_body": True}
+
+        paced = main_module._until_stalled(receive)
+        for count in range(100):
+            try:
+                await paced()
+            except HTTPException as exc:
+                assert exc.status_code == 408
+                return count
+        return 100
+
+    assert asyncio.run(pieces(1)) == 2
+    assert asyncio.run(pieces(31 * 1024)) == 100
+
+
 def test_waiting_for_a_disconnect_after_the_body_is_not_timed(monkeypatch):
     from app import main as main_module
 

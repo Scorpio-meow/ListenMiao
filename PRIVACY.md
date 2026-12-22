@@ -52,16 +52,16 @@ flowchart LR
 | 資料 | 內容 | 保留多久 |
 | --- | --- | --- |
 | 上傳的音訊 | 接收時先放在系統的暫存資料夾（1 MB 以下只在記憶體裡），再移到資料目錄解碼成 16 kHz 單聲道 | 原檔解碼完就刪除，解碼後的音訊辨識完成就刪除；服務重新啟動時也會清掉資料目錄裡的 |
-| 辨識結果（`results/`） | 逐字稿、時間、說話者名字、各說話者的聲紋、上傳的檔名、熱詞 | 從完成或最後一次修改起算 `ASR_JOB_TTL_SECONDS`（預設 1 天）後刪除 |
+| 辨識結果（`results/`） | 逐字稿、時間、說話者名字、各說話者的聲紋、上傳的檔名、熱詞 | 從完成或最後一次修改字幕起算 `ASR_JOB_TTL_SECONDS`（預設 1 天）後刪除；替說話者改名、記住或忘記聲音不會延長 |
 | 燒錄字幕（`renders/`） | 燒好字幕的影片 | 上傳的影片燒完就刪除；燒好的影片保留 `ASR_JOB_TTL_SECONDS`，服務重新啟動時也會刪除 |
 | 詞彙表（`glossary.json`） | 熱詞與取代規則 | 直到你修改 |
 | 語者庫（`voices/`） | 你按「記住聲音」的人的名字與聲紋 | 直到你在「語者庫」刪除 |
 | 效能紀錄（`performance.json`） | 每次辨識的完成時間、模型、推論設定、音訊長度、辨識秒數、記憶體用量、是否用電池供電；不含檔名、逐字稿與工作編號 | 只留最近 200 筆，舊的自動移除 |
-| 登入紀錄（`sessions.json`） | 只在設了存取權杖時才有：每次網頁登入的 cookie 雜湊與到期時間，不含權杖、cookie 本身、來源位址或瀏覽器資訊 | 30 天後到期；登出時立刻移除 |
+| 登入紀錄（`sessions.json`） | 只在設了存取權杖時才有：每次網頁登入的 cookie 雜湊與到期時間，以及用來認出權杖換過的核對值；不含權杖、cookie 本身、來源位址或瀏覽器資訊 | 30 天後到期；登出時立刻移除，換掉權杖時下次啟動就不再採用 |
 | 日誌（`logs/`） | 見下方 | 依 `ASR_LOG_FILE_MB`、`ASR_LOG_FILE_COUNT` 輪替，舊檔自動覆蓋；Windows 用系統匣啟動時另有 `console.log`，不受大小限制，每次啟動時清空 |
 | 模型與設定 | 轉換後的模型、編譯快取、硬體設定檔 | 不含你的資料 |
 
-- 日誌會記：上傳的檔名、工作編號、處理時間、錯誤訊息與它的完整原因（子行程的錯誤輸出；遠端服務回報錯誤時，那個錯誤回應的前 300 字）、被拒絕的請求（路徑、主機名稱與來源位址）、登入與登出的來源位址、代理專用權杖送出的寫入、檢查更新失敗的原因，以及瀏覽器回報的 JavaScript 錯誤訊息與瀏覽器版本（User-Agent）。不記逐字稿、熱詞內容、說話者名字與權杖（包括送來的錯誤權杖）。見[日誌](docs/deployment.md#日誌)。
+- 日誌會記：上傳的檔名、工作編號、處理時間、錯誤訊息與它的完整原因（子行程的錯誤輸出；遠端服務回報錯誤時，那個錯誤回應的前 300 字）、被拒絕的請求（路徑、主機名稱與來源位址）、登入與登出的來源位址、代理專用權杖送出的寫入、檢查更新失敗的原因，以及瀏覽器回報的 JavaScript 錯誤訊息與瀏覽器版本（User-Agent）。不記逐字稿（包括燒錄時字型缺少的字）、熱詞內容、說話者名字與權杖（包括送來的錯誤權杖）。見[日誌](docs/deployment.md#日誌)。
 - 監看資料夾：服務讀取 `ASR_WATCH_DIR` 裡的錄音，在同一個資料夾寫出結果檔與 `.error.txt`，不會刪除或修改原檔。
 - 命令列工具寫出的結果檔放在你指定的位置；網頁匯出的檔案由瀏覽器下載到你選的位置。這些檔案不會自動刪除。
 - 更新時下載的新版與更新前的備份放在專案資料夾的 `.update/`，下次更新時覆蓋；不含你的資料。
@@ -79,7 +79,7 @@ flowchart LR
 2. **讓其他裝置連線**：你開放手機、平板或其他電腦連線時，錄音與逐字稿在那台裝置與服務之間傳送。用 http 連線時都是明文，離開這台電腦的連線請用 HTTPS（見 [SECURITY.md](SECURITY.md)）。
 3. **轉呼叫遠端服務**：`models.json` 裡設成 [`remote`](docs/configuration.md#remote) 的模型，服務每次啟動時會連到你指定的 Breeze ASR 服務做健康檢查；辨識時把音訊（WAV）與 `fields` 設定的欄位送過去，再取回逐字稿。每個請求都帶 `api_key_env` 指定的 API 金鑰。網址是 `http://` 時，音訊、逐字稿與金鑰都以明文傳送，遠端服務不在這台電腦上時請用 `https://`。這些資料由那個服務的政策規範。
 4. **MCP server 與 Agent Skill**：AI 助理透過 MCP server 或 Agent Skill 取得的逐字稿、檔名、說話者名字與工作清單，會進到你的 AI 工具（例如 Claude）的對話，可能因此送到該 AI 服務，由該服務的政策規範。MCP server 本身只連 MCP 設定裡 `ASR_HOST`、`ASR_PORT` 指定的 ListenMiao 服務；Skill 附的腳本只連你用 `--url` 或 `ASR_HOST`、`ASR_PORT` 指定的 ListenMiao 服務。
-5. **安裝與更新**：安裝腳本從 astral.sh 下載 uv，再從 PyPI 與 PyTorch 的套件庫下載套件；Docker 版從 GitHub Container Registry 下載映像檔，自己建置時還會下載基底映像檔與系統套件。用 `bunx skills add` 安裝 Agent Skill 時，會從 npm 下載 `skills` 指令，再從 GitHub 下載 Skill。按網頁上的「檢查更新」、「立即更新」或執行更新腳本時，才會連到 GitHub 查詢最新版本、下載新版與更新程式，GitHub 會看到你的 IP 位址；平常不會連線，也不會送出任何使用資料。更新時還會向 api.github.com 查詢下載檔案的來源證明（只送出檔案的 SHA-256），從 GitHub 指定的位置下載證明，並向 Sigstore 的 tuf-repo-cdn.sigstore.dev 更新驗證用的信任資料；信任資料快取在使用者資料夾（Windows 是 `%LOCALAPPDATA%\sigstore\sigstore-python`）。
+5. **安裝與更新**：安裝腳本從 astral.sh 下載 uv；這台電腦沒有 Python 3.12 時，uv 會自己從 releases.astral.sh 下載（下載中斷時改從 GitHub）；再從 PyPI 與 PyTorch 的套件庫下載套件；Docker 版從 GitHub Container Registry 下載映像檔，自己建置時還會下載基底映像檔與系統套件。用 `bunx skills add` 安裝 Agent Skill 時，會從 npm 下載 `skills` 指令，再從 GitHub 下載 Skill。按網頁上的「檢查更新」、「立即更新」或執行更新腳本時，才會連到 GitHub 查詢最新版本、下載新版與更新程式，GitHub 會看到你的 IP 位址；平常不會連線，也不會送出任何使用資料；代理專用權杖不能檢查更新。更新時還會向 api.github.com 查詢下載檔案的來源證明（只送出檔案的 SHA-256），從 GitHub 指定的位置下載證明，並向 Sigstore 的 tuf-repo-cdn.sigstore.dev 更新驗證用的信任資料；信任資料快取在使用者資料夾（Windows 是 `%LOCALAPPDATA%\sigstore\sigstore-python`）。
 
 除此之外，服務不會連到任何地方，也不會把資料送給開發者。
 

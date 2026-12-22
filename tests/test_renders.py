@@ -223,13 +223,10 @@ def test_stopping_ends_ffmpeg_and_takes_no_more_renders(tmp_path, monkeypatch):
 @pytest.mark.parametrize(
     ("probed", "reason"),
     [
-        (MediaInfo(seconds=1.0, video_size=None, frame_rate=None), "沒有影像"),
-        (MediaInfo(seconds=1.0, video_size=None, frame_rate=1.0, frame_refused=True), "超過 25,000,000 個像素"),
-        (MediaInfo(seconds=None, video_size=(72, 128), frame_rate=30.0), "無法讀取這個影片的長度"),
-        (MediaInfo(seconds=9.0, video_size=(72, 128), frame_rate=30.0), "和這份字幕的 1.0 秒不符"),
-        (MediaInfo(seconds=1.0, video_size=(7680, 4320), frame_rate=60.0), "超過燒錄上限"),
-        (MediaInfo(seconds=1.0, video_size=(8192, 8192), frame_rate=1.0), "以每秒 24 格計算"),
-        (MediaInfo(seconds=1.0, video_size=(8192, 8192), frame_rate=None), "以每秒 24 格計算"),
+        (MediaInfo(seconds=1.0, video_size=None), "沒有影像"),
+        (MediaInfo(seconds=1.0, video_size=None, frame_refused=True), "超過 25,000,000 個像素"),
+        (MediaInfo(seconds=None, video_size=(72, 128)), "無法讀取這個影片的長度"),
+        (MediaInfo(seconds=9.0, video_size=(72, 128)), "和這份字幕的 1.0 秒不符"),
     ],
 )
 def test_an_upload_that_cannot_be_burned_is_refused_and_leaves_no_files(tmp_path, monkeypatch, probed, reason):
@@ -273,13 +270,36 @@ def test_only_the_newest_finished_videos_are_kept(tmp_path, monkeypatch):
     assert second.output.exists()
 
 
-def test_frame_rate_is_read_only_when_the_video_states_it():
-    from app.audio import frame_rate
+@pytest.mark.parametrize(
+    ("counted", "status", "reason"),
+    [
+        ((7680, 4320, 60), 422, "以平均每秒 60 格計算"),
+        ((8192, 8192, 1), 422, "以平均每秒 24 格計算"),
+        ((1920, 1080, 60), 202, None),
+    ],
+)
+def test_the_pixel_limit_uses_the_counted_frames(tmp_path, monkeypatch, counted, status, reason):
+    monkeypatch.setattr(main_module, "probe_media", lambda *_: MediaInfo(seconds=1.0, video_size=(16, 16)))
+    monkeypatch.setattr(main_module, "count_frames", lambda *_: counted)
+    service = _service_with_job(tmp_path, monkeypatch, None)
+    response = service.post("/api/jobs/abc/renders", files={"file": ("影片.mp4", b"upload", "video/mp4")})
+    assert response.status_code == status
+    if reason is not None:
+        assert reason in response.json()["detail"]
+        assert "超過燒錄上限" in response.json()["detail"]
 
-    line = "  Stream #0:0: Video: h264, yuv420p, 1920x1080, 4970 kb/s, 29.97 fps, 29.97 tbr, 30k tbn (default)"
-    assert frame_rate(line) == 29.97
-    assert frame_rate("  Stream #0:0: Video: vp9, yuv420p, 640x360, 1k tbr, 1k tbn") is None
-    assert frame_rate("  Stream #0:0: Audio: aac, 48000 Hz, stereo") is None
+
+def test_characters_missing_from_the_font_are_not_logged(tmp_path, monkeypatch, caplog):
+    queue = RenderQueue(tmp_path / "renders", tmp_path, 1, 60, 10.0, FRAME_PIXELS)
+    script = "import sys; open('output.mp4', 'wb').close(); sys.stderr.write('Glyph 0x5408 not found, more text')"
+    monkeypatch.setattr(queue, "_command", lambda: [sys.executable, "-c", script])
+    queue.start()
+    render_id, directory = queue.new_directory()
+    with caplog.at_level("INFO", logger="app.renders"):
+        burned = queue.submit(render_id, directory, "job", "subtitles", "video.mp4", 1.0)
+        _wait(lambda: "not found" in caplog.text)
+    assert burned.status == "succeeded"
+    assert "5408" not in caplog.text
 
 
 def test_frames_larger_than_the_limit_are_not_burned(tmp_path):

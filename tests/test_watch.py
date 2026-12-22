@@ -2,6 +2,8 @@ import errno
 from dataclasses import dataclass, field
 from pathlib import Path
 
+import pytest
+
 from app import watch as watch_module
 from app.audio import AudioDecodeError
 from app.config import WatchSettings
@@ -266,3 +268,33 @@ def test_a_broken_glossary_is_reported_instead_of_stopping_the_watcher(tmp_path,
     watcher.scan()
     assert submitted == [tmp_path / "a.wav"]
     assert watcher.status()["error"] is None
+
+
+@pytest.mark.parametrize("failure", [ValueError("secret detail"), OSError(errno.EACCES, "存取被拒", "/srv/secret")])
+def test_a_file_that_fails_unexpectedly_does_not_block_the_files_after_it(tmp_path, caplog, failure):
+    queue, submitted = FakeQueue(), []
+
+    def enqueue(source: Path):
+        if source.name == "a.wav":
+            raise failure
+        job = FakeJob(id=f"job{len(submitted)}")
+        queue.jobs[job.id] = job
+        submitted.append(source)
+        return job
+
+    watcher = FolderWatcher(WatchSettings(tmp_path, "org/model", "auto", True, ("srt",), 1), queue, enqueue, "Font")
+    broken = tmp_path / "a.wav"
+    broken.write_bytes(b"abc")
+    (tmp_path / "b.wav").write_bytes(b"abc")
+    for _ in range(3):
+        watcher.scan()
+    assert submitted == [tmp_path / "b.wav"]
+    if isinstance(failure, OSError):
+        assert watcher.status()["error"].endswith("a.wav（存取被拒）")
+        assert not error_path(broken).exists()
+    else:
+        text = error_path(broken).read_text(encoding="utf-8")
+        assert "未預期的錯誤" in text
+        assert "secret" not in text
+        assert watcher.status()["error"] is None
+        assert caplog.text.count("Traceback") == 1

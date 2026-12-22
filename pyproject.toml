@@ -1,6 +1,6 @@
 [project]
 name = "listenmiao"
-version = "0.7.29"
+version = "0.7.30"
 description = "在自己的電腦上，把會議錄音、課程與影片轉成可以校對的字幕與逐字稿，支援台灣華語、中英夾雜與台語，錄音不上傳"
 requires-python = ">=3.12,<3.13"
 readme = "README.md"
@@ -42,9 +42,9 @@ classifiers = [
     "Topic :: Multimedia :: Sound/Audio :: Speech",
 ]
 dependencies = [
-    "fastapi==0.168.3",
+    "fastapi==0.168.4",
     "uvicorn==0.58.0",
-    "python-multipart==0.0.36",
+    "python-multipart==0.0.37",
     "httpx==0.29.0",
     "imageio-ffmpeg==0.8.2",
     "numpy==2.5.5",
@@ -57,10 +57,10 @@ dependencies = [
     "openvino-tokenizers==2026.5.1.0",
     "openvino-genai==2026.5.1.0",
     "openvino-telemetry==2026.5.1",
-    "optimum-intel==2.4.0",
+    "optimum-intel==2.4.1",
     "optimum==2.3.1",
     "transformers==5.15.1",
-    "mcp==2.3.0",
+    "mcp==2.4.0",
     "sigstore==4.6.0",
 ]
 

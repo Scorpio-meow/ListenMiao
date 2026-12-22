@@ -76,8 +76,12 @@ _HOST_HEADER = re.compile(r"(\[[^\]]*\]|[^:\[\]]*)(?::\d*)?")
 _HOST_NAME = re.compile(r"[a-z0-9_-]+(?:\.[a-z0-9_-]+)*")
 
 
+def names_a_secret(variable: str) -> bool:
+    return _SECRET_VARIABLE.search(variable) is not None
+
+
 def environment_without_secrets() -> dict[str, str]:
-    return {name: value for name, value in os.environ.items() if not _SECRET_VARIABLE.search(name)}
+    return {name: value for name, value in os.environ.items() if not names_a_secret(name)}
 
 
 def _require_switch(name: str) -> bool:
