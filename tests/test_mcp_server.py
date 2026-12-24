@@ -484,7 +484,19 @@ def test_list_jobs_returns_the_service_jobs(service):
         "status": "succeeded",
         "segments": 2,
         "created_at": 1793583123.41,
+        "submitted_by": None,
     }
+
+
+def test_list_jobs_names_who_sent_the_jobs_of_others(service):
+    mine, shared, old = service.jobs()
+    service.jobs = lambda: [
+        mine | {"mine": True, "owner": {"id": "a1", "name": "小明"}},
+        shared | {"mine": False, "owner": {"id": "b2", "name": "陳美玲"}},
+        old,
+    ]
+    jobs = _structured(_call("list_jobs", {}))["jobs"]
+    assert [job["submitted_by"] for job in jobs] == [None, "陳美玲", None]
 
 
 def test_cancel_job_asks_the_service_to_cancel(service):

@@ -3,7 +3,7 @@ $self: https://raw.githubusercontent.com/Scorpio-meow/ListenMiao/main/docs/opena
 info:
   title: ListenMiao
   summary: 本機語音辨識服務的 HTTP API：上傳錄音、取得逐字稿、編輯字幕、匯出檔案與燒錄字幕。
-  version: 0.7.30
+  version: 0.7.31
   license:
     name: MIT
     identifier: MIT
@@ -11,20 +11,47 @@ info:
     name: ListenMiao
     url: https://github.com/Scorpio-meow/ListenMiao
   description: |
-    ListenMiao 的網頁介面用的就是這組 API。服務跑在自己的電腦上，沒有帳號；預設只聽 `127.0.0.1`，要讓其他電腦連線請見部署文件。
+    ListenMiao 的網頁介面用的就是這組 API。服務跑在自己的電腦上，預設只聽 `127.0.0.1`，要讓其他電腦連線請見部署文件。
 
     ## 存取權杖
 
     `.env` 的 `ASR_ACCESS_TOKEN` 設定了權杖時（`ASR_HOST` 不是本機位址就一定要設），除了 `GET /api/health`、`GET /metrics`、`POST /api/session`、`DELETE /api/session` 與網頁本身的靜態檔案，每個請求都要帶權杖，否則回 401 與 `WWW-Authenticate: Bearer`：
 
-    - 程式：`Authorization: Bearer <權杖>`。只能帶一個 `Authorization` 標頭，帶了一個以上回 400 與 `{"detail": "請求只能帶一個 Authorization 標頭"}`。
-    - 瀏覽器：先用 `POST /api/session` 登入，之後靠登入 cookie；用 `DELETE /api/session` 登出。
+    - 程式：`Authorization: Bearer <權杖>`。權杖是 `ASR_ACCESS_TOKEN` 的值（管理員），或管理員新增使用者時產生的個人權杖。只能帶一個 `Authorization` 標頭，帶了一個以上回 400 與 `{"detail": "請求只能帶一個 Authorization 標頭"}`。
+    - 瀏覽器：先用 `POST /api/session` 以權杖或帳號與密碼登入，之後靠登入 cookie；用 `DELETE /api/session` 登出。
 
-    同一個來源位址（IPv6 以 /64 網段計算）一分鐘內權杖錯了 10 次之後（`POST /api/session` 與 `Authorization: Bearer` 合計），這一分鐘內這個位址的登入與帶 `Authorization: Bearer` 的請求一律回 429 與 `{"detail": "嘗試太多次，請一分鐘後再試"}`，連正確的權杖也一樣；其他位址與已經用 cookie 登入的瀏覽器不受影響。服務在反向代理或 Docker 的連接埠轉送後面時，看到的來源位址可能都一樣，這時等於所有人一起計算；在 `.env` 設 `FORWARDED_ALLOW_IPS` 後才採用反向代理送來的位址。
+    同時帶了有效的登入 cookie 與 `Authorization` 時，以 cookie 的帳號為準。
 
-    `.env` 的 `ASR_AGENT_TOKEN` 是給 AI 代理（MCP、Agent Skill）用的第二組權杖，同樣放在 `Authorization: Bearer`。它只能做這些事：`GET /api/update` 以外的所有 `GET`，以及 `POST /api/jobs`、`POST /api/hotwords/count`、`PATCH /api/jobs/{job_id}/speakers/{speaker_id}`、`POST /api/jobs/{job_id}/renders`。檢查更新與其他寫入（取消工作、刪除燒好的影片、改詞彙表、語者庫、逐字稿內容、更新、硬體設定、登出其他瀏覽器）回 403 與 `{"detail": "代理專用權杖不能做這件事，請在網頁操作"}`，也不能用來登入網頁。
+    同一個來源位址（IPv6 以 /64 網段計算）一分鐘內權杖或密碼錯了 10 次之後（`POST /api/session`、`Authorization: Bearer` 與 `/api/account` 底下要確認的 `current` 合計），這一分鐘內這個位址的登入、帶 `Authorization: Bearer` 的請求與需要 `current` 的操作一律回 429 與 `{"detail": "嘗試太多次，請一分鐘後再試"}`，連正確的權杖與密碼也一樣；其他位址不受影響，已經用 cookie 登入的瀏覽器做其他事也不受影響。服務在反向代理或 Docker 的連接埠轉送後面時，看到的來源位址可能都一樣，這時等於所有人一起計算；在 `.env` 設 `FORWARDED_ALLOW_IPS` 後才採用反向代理送來的位址。
 
-    `ASR_ACCESS_TOKEN` 是 `off` 時不檢查，兩種都不用帶（`ASR_AGENT_TOKEN` 也必須是 `off`）。
+    同一個帳號一小時內密碼錯了 50 次之後（不分來源位址，`current` 填錯也算），這個帳號暫時不能用密碼登入，`current` 也不能填密碼，回 429 與 `{"detail": "這個帳號的密碼錯太多次，請一小時後再試，或改用權杖"}`；用權杖登入、`current` 填權杖都不受影響。服務同時最多檢查 2 個密碼、再讓 4 個排隊；排隊滿了，或等了 10 秒還沒輪到的請求回 503 與 `{"detail": "同時登入的人太多，請稍後再試"}`。
+
+    代理專用權杖是給 AI 代理（MCP、Agent Skill）用的第二組權杖，同樣放在 `Authorization: Bearer`：管理員的是 `.env` 的 `ASR_AGENT_TOKEN`，其他使用者用 `POST /api/account/agent-token` 自己產生。它只能做這些事：`GET /api/update`、`GET /api/account`、`GET /api/users` 以外的所有 `GET`，以及 `POST /api/jobs`、`POST /api/hotwords/count`、`PATCH /api/jobs/{job_id}/speakers/{speaker_id}`、`POST /api/jobs/{job_id}/renders`。其他請求（檢查更新、取消工作或燒錄、分享、改詞彙表、語者庫、逐字稿內容、更新、硬體設定、登出其他瀏覽器、帳號與使用者）回 403 與 `{"detail": "代理專用權杖不能做這件事，請在網頁操作"}`，也不能用來登入網頁。
+
+    `ASR_ACCESS_TOKEN` 是 `off` 時不檢查，兩種都不用帶（`ASR_AGENT_TOKEN` 也必須是 `off`）。這時沒有帳號，每個請求都是管理員，登入、帳號與使用者的端點回 404 與 `{"detail": "這個服務沒有設定存取權杖"}`；已經有使用者時，服務不會以 `off` 啟動。
+
+    ## 帳號與權限
+
+    持有 `ASR_ACCESS_TOKEN` 的人是唯一的管理員（`id` 是 `admin`，名稱是「管理員」），他的權杖只在 `.env` 裡設定，沒有密碼。其他使用者由管理員用 `POST /api/users` 新增。
+
+    誰能對一個工作做什麼：
+
+    | 帳號 | 查看、匯出、燒錄字幕 | 取消 | 改字幕、替說話者改名、記住聲音、改分享設定 |
+    | --- | --- | --- | --- |
+    | 送出工作的人 | 可以 | 可以 | 可以 |
+    | 管理員 | 可以 | 可以 | 403 |
+    | 工作公開或分享給他的人 | 可以 | 403 | 403 |
+    | 其他人 | 404 | 404 | 404 |
+
+    - 看不到的工作和不存在的工作一樣回 404；看得到但不能改時回 403 與 `{"detail": "只有送出這個工作的人能修改它"}`。
+    - 代理專用權杖只看得到所屬帳號送出的工作，以及公開或分享給這個帳號的工作；`ASR_AGENT_TOKEN` 也一樣，不能像管理員那樣看到所有工作。
+    - 燒錄工作只有送出燒錄的人與管理員能查詢、下載與取消，其他人回 404，就算字幕來源的工作有分享給他也一樣。
+    - 詞彙表每個帳號各有一份；語者庫由所有使用者共用，只有第一個記住那個聲音的人與管理員能刪除。
+    - 檢查更新與更新、重新調校、改用其他硬體設定、新增、重設與刪除使用者只有管理員能做；`GET /api/performance` 只有管理員與 `ASR_AGENT_TOKEN` 能讀。其他人回 403 與 `{"detail": "只有管理員能做這件事"}`。
+
+    ## 確認是同一個帳號
+
+    靠 cookie 登入的請求可以帶標頭 `X-ListenMiao-User`，值是畫面上這個帳號的 `id`（`GET /api/config` 的 `user.id`）。這個瀏覽器後來改用別的帳號登入時，服務回 401 與 `{"detail": "這個瀏覽器已經改用別的帳號登入，請重新登入"}`，還開著的舊分頁就不會用新的帳號做事。沒有帶這個標頭、用 `Authorization: Bearer` 或 `ASR_ACCESS_TOKEN` 是 `off` 時不檢查。
 
     ## 一次完整的辨識
 
@@ -108,7 +135,12 @@ security:
 tags:
   - name: service
     summary: 服務
-    description: 服務狀態、設定與網頁錯誤回報。
+    description: 服務狀態、登入、設定與網頁錯誤回報。
+    kind: nav
+  - name: accounts
+    summary: 帳號與使用者
+    description: |
+      `/api/account` 是送出請求的人自己的帳號，`/api/users` 由管理員用來新增、重設與刪除使用者。`ASR_ACCESS_TOKEN` 是 `off` 時沒有帳號，這一組端點都回 404；代理專用權杖一律回 403。
     kind: nav
   - name: hardware
     summary: 硬體與調校
@@ -116,17 +148,17 @@ tags:
     kind: nav
   - name: glossary
     summary: 詞彙表與熱詞
-    description: 熱詞讓模型更容易辨識出人名與專有名詞；取代規則在辨識後把固定的錯字改掉。
+    description: 熱詞讓模型更容易辨識出人名與專有名詞；取代規則在辨識後把固定的錯字改掉。每個帳號各有一份詞彙表。
     kind: nav
   - name: jobs
     summary: 辨識工作
-    description: 建立、查詢與取消辨識工作。工作依序處理，一次一個。
+    description: 建立、查詢、取消與分享辨識工作。所有使用者的工作排在同一個佇列，依序處理，一次一個。
     kind: nav
   - name: transcript
     summary: 編輯字幕
     parent: jobs
     description: |
-      修改已完成的辨識結果。每次修改都會讓 `result.revision` 加一並寫回磁碟；整份取代時要帶上目前的 `revision`，避免覆蓋別的分頁做的修改。
+      修改已完成的辨識結果。每次修改都會讓 `result.revision` 加一並寫回磁碟；整份取代時要帶上目前的 `revision`，避免覆蓋別的分頁做的修改。只有送出工作的人能修改。
     kind: nav
   - name: exports
     summary: 匯出
@@ -141,7 +173,7 @@ tags:
   - name: voices
     summary: 語者庫
     description: |
-      記住說話者的聲音，之後的辨識結果遇到相似的聲音會自動帶入名字。只有提供分辨說話者（`models.json` 的 `speakers` 不是 `null`）時才能使用；否則這一組端點都回 404。
+      記住說話者的聲音，之後的辨識結果遇到相似的聲音會自動帶入名字。只有提供分辨說話者（`models.json` 的 `speakers` 不是 `null`）時才能使用；否則這一組端點都回 404。語者庫由所有使用者共用。
     kind: nav
 
 paths:
@@ -200,7 +232,7 @@ paths:
                   serializedValue: |
                     # HELP listenmiao_info Version of the running service.
                     # TYPE listenmiao_info gauge
-                    listenmiao_info{version="0.7.30"} 1
+                    listenmiao_info{version="0.7.31"} 1
                     # HELP listenmiao_jobs Transcription jobs waiting in the queue or being processed.
                     # TYPE listenmiao_jobs gauge
                     listenmiao_jobs{status="queued"} 0
@@ -222,13 +254,13 @@ paths:
     post:
       operationId: createSession
       tags: [service]
-      summary: 用存取權杖登入網頁
+      summary: 用權杖或帳號與密碼登入網頁
       description: |
-        只在 `.env` 設定了 `ASR_ACCESS_TOKEN` 時使用。權杖正確就設定登入 cookie，之後同一個瀏覽器的請求不必再帶權杖。每次登入都發一個新的隨機值，不是權杖本身，也不是由權杖導出；同一個瀏覽器原本的登入同時失效。服務只在 `ASR_DATA_DIR/sessions.json` 存它的雜湊與到期時間，重新啟動後仍然有效。
+        只在 `.env` 設定了 `ASR_ACCESS_TOKEN` 時使用。請求內容有兩種，只能擇一：`token`（管理員是 `ASR_ACCESS_TOKEN` 的值，其他人是自己的權杖），或 `name` 與 `password`（用 `PUT /api/account/password` 設定過密碼的使用者；管理員沒有密碼）。正確就設定登入 cookie，之後同一個瀏覽器的請求不必再帶權杖。每次登入都發一個新的隨機值，不是權杖本身，也不是由權杖導出；同一個瀏覽器原本的登入同時失效。服務只在 `ASR_DATA_DIR/sessions.json` 存它的雜湊、使用者編號與到期時間，重新啟動後仍然有效。
 
-        cookie 是 `HttpOnly`、`SameSite=Strict`、保留 30 天，到期後要重新輸入權杖。網頁以 HTTP 開啟時 cookie 叫 `breeze_asr_session`；以 HTTPS 開啟時叫 `__Host-breeze_asr_session` 並加上 `Secure`，同時清掉 HTTP 用的那一個。改掉 `ASR_ACCESS_TOKEN` 後所有瀏覽器都要重新登入。
+        cookie 是 `HttpOnly`、`SameSite=Strict`、保留 30 天，到期後要重新登入。網頁以 HTTP 開啟時 cookie 叫 `breeze_asr_session`；以 HTTPS 開啟時叫 `__Host-breeze_asr_session` 並加上 `Secure`，同時清掉 HTTP 用的那一個。改掉 `ASR_ACCESS_TOKEN` 後所有瀏覽器都要重新登入。
 
-        權杖前後的空白與換行會先去掉。同一個來源位址一分鐘內權杖錯了 10 次之後（和 `Authorization: Bearer` 的錯誤合計），這一分鐘內這個位址的登入一律回 429，連正確的權杖也一樣。輸入 `ASR_AGENT_TOKEN` 的值回 403。
+        權杖前後的空白與換行會先去掉；密碼分大小寫，前後的空白也算，全形與半形英數視為相同；帳號不分大小寫，連續空白視為一個。同一個來源位址一分鐘內權杖或密碼錯了 10 次之後（和 `Authorization: Bearer` 的錯誤合計），這一分鐘內這個位址的登入一律回 429，連正確的也一樣；同一個帳號一小時內密碼錯了 50 次之後，暫時只能用權杖登入。代理專用權杖回 403。
 
         這個端點不需要權杖，所以請求必須帶 `Content-Length`（缺少回 411），超過 4 KB 時還沒讀內容就回 413，不會把整個請求讀進記憶體。
       security: []
@@ -239,9 +271,15 @@ paths:
             schema:
               $ref: "#/components/schemas/SessionLogin"
             examples:
-              login:
+              token:
+                summary: 用權杖登入
                 dataValue:
                   token: k3Jq9V_x2mL8tR4wZ0pN6sYb
+              password:
+                summary: 用帳號與密碼登入
+                dataValue:
+                  name: 王小明
+                  password: 藍鯨在窗邊慢慢喝三杯冰紅茶
       responses:
         "204":
           summary: 已登入
@@ -252,7 +290,7 @@ paths:
                 type: string
               example: __Host-breeze_asr_session=Xq3v…; HttpOnly; Max-Age=2592000; Path=/; SameSite=strict; Secure
         "401":
-          summary: 權杖不正確
+          summary: 權杖、帳號或密碼不正確
           content:
             application/json:
               schema:
@@ -261,6 +299,14 @@ paths:
                 wrong:
                   dataValue:
                     detail: 存取權杖不正確
+                wrongPassword:
+                  summary: 帳號不存在、還沒設定密碼或密碼不對，都是同一則
+                  dataValue:
+                    detail: 帳號或密碼不正確
+                changed:
+                  summary: 登入途中密碼或權杖被換掉
+                  dataValue:
+                    detail: 帳號、密碼或權杖剛才改掉了，請重新登入
         "403":
           summary: 來自其他網站的請求，或用代理專用權杖登入
           content:
@@ -273,17 +319,9 @@ paths:
                     detail: 拒絕來自其他網站的請求
                 agentToken:
                   dataValue:
-                    detail: 代理專用權杖不能登入網頁，請輸入 ASR_ACCESS_TOKEN 的值
+                    detail: 代理專用權杖不能登入網頁，網頁由使用者自己登入
         "404":
-          summary: 服務沒有設定存取權杖
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/Error"
-              examples:
-                off:
-                  dataValue:
-                    detail: 這個服務沒有設定存取權杖
+          $ref: "#/components/responses/LoginOff"
         "408":
           $ref: "#/components/responses/Stalled"
         "411":
@@ -299,17 +337,19 @@ paths:
                   dataValue:
                     detail: 登入資料太大
         "422":
-          $ref: "#/components/responses/ValidationFailed"
-        "429":
-          summary: 錯誤次數太多
+          summary: 欄位型別錯誤，或不是兩種登入方式其中之一
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/Error"
+                $ref: "#/components/schemas/AnyError"
               examples:
-                locked:
+                mixed:
                   dataValue:
-                    detail: 嘗試太多次，請一分鐘後再試
+                    detail: 請給帳號與密碼，或只給權杖
+        "429":
+          $ref: "#/components/responses/TooManyAttempts"
+        "503":
+          $ref: "#/components/responses/PasswordChecksBusy"
     delete:
       operationId: deleteSession
       tags: [service]
@@ -325,22 +365,16 @@ paths:
         "403":
           $ref: "#/components/responses/CrossSite"
         "404":
-          summary: 服務沒有設定存取權杖
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/Error"
-              examples:
-                off:
-                  dataValue:
-                    detail: 這個服務沒有設定存取權杖
+          $ref: "#/components/responses/LoginOff"
 
   /api/sessions:
+    parameters:
+      - $ref: "#/components/parameters/ExpectedUser"
     get:
       operationId: countSessions
       tags: [service]
-      summary: 目前有幾個瀏覽器登入中
-      description: 包含送出這個請求的瀏覽器。只回數量，服務不記錄是哪些裝置。
+      summary: 自己的帳號目前有幾個瀏覽器登入中
+      description: 只算送出請求的帳號，包含送出這個請求的瀏覽器。只回數量，服務不記錄是哪些裝置。
       responses:
         "200":
           summary: 登入中的瀏覽器數
@@ -361,7 +395,7 @@ paths:
       tags: [service]
       summary: 登出其他瀏覽器
       description: |
-        讓送出這個請求的瀏覽器以外的登入全部在服務端失效，回傳剩下幾個。用 `Authorization: Bearer` 呼叫而沒有帶登入 cookie 時，所有瀏覽器都會登出。代理專用權杖不能用。
+        讓自己的帳號在其他瀏覽器的登入全部在服務端失效，回傳剩下幾個；別人的登入不受影響。用 `Authorization: Bearer` 呼叫而沒有帶登入 cookie 時，自己的所有瀏覽器都會登出。代理專用權杖不能用。
       responses:
         "200":
           summary: 剩下幾個瀏覽器登入中
@@ -376,11 +410,333 @@ paths:
         "401":
           $ref: "#/components/responses/Unauthorized"
         "403":
-          $ref: "#/components/responses/CrossSite"
+          $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/LoginOff"
 
+  /api/account:
+    parameters:
+      - $ref: "#/components/parameters/ExpectedUser"
+    get:
+      operationId: getAccount
+      tags: [accounts]
+      summary: 自己的帳號
+      responses:
+        "200":
+          summary: 送出請求的帳號
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Account"
+              examples:
+                user:
+                  summary: 一般使用者
+                  dataValue:
+                    id: 4c8e1f7a2b9d0e63
+                    name: 王小明
+                    admin: false
+                    has_password: true
+                    has_agent_token: false
+                admin:
+                  summary: 管理員，設定了 `ASR_AGENT_TOKEN`
+                  dataValue:
+                    id: admin
+                    name: 管理員
+                    admin: true
+                    has_password: false
+                    has_agent_token: true
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/AgentRefused"
+        "404":
+          $ref: "#/components/responses/LoginOff"
+
+  /api/account/password:
+    parameters:
+      - $ref: "#/components/parameters/ExpectedUser"
+    put:
+      operationId: changePassword
+      tags: [accounts]
+      summary: 設定或更改自己的密碼
+      description: |
+        設定後可以用帳號與密碼登入網頁，權杖仍然有效。密碼 12 到 128 個字元，不能包含自己的帳號（帳號不到 3 個字時不檢查），也不能很容易被猜到（字元種類太少、含有常見密碼或鍵盤上連續的字、同一小段重複或同一個字元連續出現）。
+
+        成功後，這個帳號在其他瀏覽器的登入全部失效。服務只存密碼的 scrypt 雜湊。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PasswordChange"
+            examples:
+              first:
+                summary: 第一次設定，用權杖確認
+                dataValue:
+                  current: Vn4rT8yLq2XcW6mZ0pKs9DfGh3JbA5uEo7iRtYwQx1M
+                  password: 藍鯨在窗邊慢慢喝三杯冰紅茶
+      responses:
+        "204":
+          summary: 已儲存
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/NotConfirmed"
+        "404":
+          $ref: "#/components/responses/LoginOff"
+        "409":
+          $ref: "#/components/responses/AdminCredentials"
+        "422":
+          summary: 欄位缺少，或密碼不合規定
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AnyError"
+              examples:
+                tooShort:
+                  dataValue:
+                    detail: 密碼至少要 12 個字元
+                tooLong:
+                  dataValue:
+                    detail: 密碼最多 128 個字元
+                hasName:
+                  dataValue:
+                    detail: 密碼不能包含自己的帳號
+                weak:
+                  dataValue:
+                    detail: 這個密碼含有產品名稱、常見密碼或鍵盤上連續的字，很容易被猜到，請換一個
+        "429":
+          $ref: "#/components/responses/TooManyAttempts"
+        "503":
+          $ref: "#/components/responses/PasswordChecksBusy"
+
+  /api/account/token:
+    parameters:
+      - $ref: "#/components/parameters/ExpectedUser"
+    post:
+      operationId: renewToken
+      tags: [accounts]
+      summary: 換新自己的權杖
+      description: |
+        產生新的個人權杖，只在這個回應裡出現一次，服務只存它的 SHA-256 雜湊。原本的權杖立即失效，這個帳號在其他瀏覽器的登入也全部失效；密碼與代理專用權杖不變。
+      requestBody:
+        $ref: "#/components/requestBodies/CurrentCredential"
+      responses:
+        "200":
+          $ref: "#/components/responses/NewToken"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/NotConfirmed"
+        "404":
+          $ref: "#/components/responses/LoginOff"
+        "409":
+          $ref: "#/components/responses/AdminCredentials"
+        "422":
+          $ref: "#/components/responses/ValidationFailed"
+        "429":
+          $ref: "#/components/responses/TooManyAttempts"
+        "503":
+          $ref: "#/components/responses/PasswordChecksBusy"
+
+  /api/account/agent-token:
+    parameters:
+      - $ref: "#/components/parameters/ExpectedUser"
+    post:
+      operationId: renewAgentToken
+      tags: [accounts]
+      summary: 產生自己的代理專用權杖
+      description: |
+        產生給 AI 代理用的權杖，能做的事和 `ASR_AGENT_TOKEN` 一樣受限，只看得到這個帳號看得到的工作。權杖只在這個回應裡出現一次，服務只存它的 SHA-256 雜湊。每個帳號只有一組，原本的代理專用權杖立即失效；個人權杖、密碼與瀏覽器的登入不變。
+      requestBody:
+        $ref: "#/components/requestBodies/CurrentCredential"
+      responses:
+        "200":
+          $ref: "#/components/responses/NewToken"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/NotConfirmed"
+        "404":
+          $ref: "#/components/responses/LoginOff"
+        "409":
+          $ref: "#/components/responses/AdminCredentials"
+        "422":
+          $ref: "#/components/responses/ValidationFailed"
+        "429":
+          $ref: "#/components/responses/TooManyAttempts"
+        "503":
+          $ref: "#/components/responses/PasswordChecksBusy"
+    delete:
+      operationId: revokeAgentToken
+      tags: [accounts]
+      summary: 停用自己的代理專用權杖
+      description: 代理專用權杖立即失效。不用再確認密碼或權杖；沒有代理專用權杖時一樣回 204。
+      responses:
+        "204":
+          summary: 已停用
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/LoginOff"
+        "409":
+          $ref: "#/components/responses/AdminCredentials"
+
+  /api/users:
+    parameters:
+      - $ref: "#/components/parameters/ExpectedUser"
+    get:
+      operationId: listUsers
+      tags: [accounts]
+      summary: 使用者清單
+      description: 依新增的先後排列，不含管理員。每位登入的使用者都能讀，用來選分享的對象；`created_at`、`has_password`、`has_agent_token` 只有管理員看得到。
+      responses:
+        "200":
+          summary: 管理員以外的使用者
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/UserList"
+              examples:
+                admin:
+                  summary: 管理員看到的
+                  $ref: "#/components/examples/UserList"
+                user:
+                  summary: 其他使用者看到的
+                  dataValue:
+                    users:
+                      - id: 4c8e1f7a2b9d0e63
+                        name: 王小明
+                      - id: a17f3c5e9b20d864
+                        name: 陳美玲
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/AgentRefused"
+        "404":
+          $ref: "#/components/responses/LoginOff"
+    post:
+      operationId: addUser
+      tags: [accounts]
+      summary: 新增使用者
+      description: |
+        只有管理員能用。`name` 是登入用的帳號：全形英數會轉成半形，連續空白合併成一個空格，最多 32 個字；不能和別人相同（不分大小寫），也不能是 `admin` 或「管理員」。最多 200 位使用者。
+
+        回應的 `token` 是這位使用者的個人權杖，只出現這一次，請交給對方；之後忘記時用 `POST /api/users/{user_id}/reset` 產生新的。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/NewUser"
+            examples:
+              name:
+                dataValue:
+                  name: 陳美玲
+      responses:
+        "201":
+          summary: 已新增
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/IssuedUser"
+              examples:
+                added:
+                  $ref: "#/components/examples/IssuedUser"
+          links:
+            resetUser:
+              operationId: resetUser
+              parameters:
+                user_id: $response.body#/user/id
+              description: 重設這位使用者
+            deleteUser:
+              operationId: deleteUser
+              parameters:
+                user_id: $response.body#/user/id
+              description: 刪除這位使用者
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/AdminOnly"
+        "404":
+          $ref: "#/components/responses/LoginOff"
+        "422":
+          summary: 欄位缺少、帳號不合規定，或使用者已達上限
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AnyError"
+              examples:
+                empty:
+                  dataValue:
+                    detail: 帳號不可空白
+                tooLong:
+                  dataValue:
+                    detail: 帳號最多 32 個字
+                taken:
+                  dataValue:
+                    detail: 已經有人用這個帳號，請換一個
+                full:
+                  dataValue:
+                    detail: 最多 200 位使用者
+
+  /api/users/{user_id}/reset:
+    parameters:
+      - $ref: "#/components/parameters/UserId"
+      - $ref: "#/components/parameters/ExpectedUser"
+    post:
+      operationId: resetUser
+      tags: [accounts]
+      summary: 重設使用者的登入
+      description: 只有管理員能用。產生新的個人權杖；原本的權杖、密碼與代理專用權杖都失效，這位使用者的所有瀏覽器都要重新登入。工作、詞彙表與分享設定不變。
+      responses:
+        "200":
+          summary: 新的權杖
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/IssuedUser"
+              examples:
+                reset:
+                  $ref: "#/components/examples/IssuedUser"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/AdminOnly"
+        "404":
+          $ref: "#/components/responses/UserNotFound"
+
+  /api/users/{user_id}:
+    parameters:
+      - $ref: "#/components/parameters/UserId"
+      - $ref: "#/components/parameters/ExpectedUser"
+    delete:
+      operationId: deleteUser
+      tags: [accounts]
+      summary: 刪除使用者
+      description: 只有管理員能用，無法復原。這位使用者的權杖與登入立即失效，工作（處理中的會先取消）、逐字稿、燒好的影片與詞彙表一起刪除；登入紀錄、排隊中工作的錄音、逐字稿或詞彙表刪不掉時回 500，使用者還留在清單裡，可以再刪一次；燒好的影片刪不掉時（例如正在下載）仍回 200，服務會在背景重試到刪除為止；處理中工作的錄音刪不掉時也回 200，只記在日誌，下次啟動服務時刪除；他記住的聲音留在共用的語者庫，之後只有管理員能刪除。
+      responses:
+        "200":
+          summary: 刪除後的使用者清單
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/UserList"
+              examples:
+                remaining:
+                  $ref: "#/components/examples/UserList"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/AdminOnly"
+        "404":
+          $ref: "#/components/responses/UserNotFound"
+
   /api/client-errors:
+    parameters:
+      - $ref: "#/components/parameters/ExpectedUser"
     post:
       operationId: reportClientError
       tags: [service]
@@ -408,7 +764,7 @@ paths:
         "401":
           $ref: "#/components/responses/Unauthorized"
         "403":
-          $ref: "#/components/responses/CrossSite"
+          $ref: "#/components/responses/Forbidden"
         "422":
           $ref: "#/components/responses/ValidationFailed"
         "429":
@@ -416,6 +772,8 @@ paths:
           description: 沒有內容。這則錯誤沒有被記錄。
 
   /api/config:
+    parameters:
+      - $ref: "#/components/parameters/ExpectedUser"
     get:
       operationId: getConfig
       tags: [service]
@@ -427,6 +785,7 @@ paths:
         - 硬體調校的狀態與實測紀錄
         - 分辨說話者、自動標點、監看資料夾是否提供及其狀態（沒有提供時是 `null`）
         - 可匯出的格式與各項上限
+        - 送出請求的帳號，以及有沒有其他使用者可以分享工作
       responses:
         "200":
           summary: 目前的設定與狀態
@@ -441,12 +800,14 @@ paths:
           $ref: "#/components/responses/Unauthorized"
 
   /api/update:
+    parameters:
+      - $ref: "#/components/parameters/ExpectedUser"
     get:
       operationId: checkUpdate
       tags: [service]
       summary: 檢查有沒有新版
       description: |
-        服務這時才連到 GitHub 查詢最新的正式版；平常不會連線。`how` 不是 `null` 時，不能從網頁更新，照它說的做法更新。代理專用權杖不能用，回 403。
+        服務這時才連到 GitHub 查詢最新的正式版；平常不會連線。`how` 不是 `null` 時，不能從網頁更新，照它說的做法更新。只有管理員能用。
       responses:
         "200":
           summary: 目前與最新的版本
@@ -466,13 +827,16 @@ paths:
         "401":
           $ref: "#/components/responses/Unauthorized"
         "403":
-          summary: 用代理專用權杖檢查更新
+          summary: 不是管理員，或用了代理專用權杖
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
               examples:
-                agent:
+                notAdmin:
+                  dataValue:
+                    detail: 只有管理員能做這件事
+                agentToken:
                   dataValue:
                     detail: 代理專用權杖不能做這件事，請在網頁操作
         "502":
@@ -486,7 +850,7 @@ paths:
       tags: [service]
       summary: 關閉服務並更新到最新版
       description: |
-        記下更新要求後關閉服務；啟動腳本接著下載最新版的 zip、核對 SHA-256、換上新版的檔案並重裝套件，再重新啟動服務。`.env`、資料目錄與改過的檔案都會保留。只有用桌面捷徑或 `scripts/start` 啟動、以 Releases 的 zip 安裝時可以使用。
+        記下更新要求後關閉服務；啟動腳本接著下載最新版的 zip、核對 SHA-256、換上新版的檔案並重裝套件，再重新啟動服務。`.env`、資料目錄與改過的檔案都會保留。只有用桌面捷徑或 `scripts/start` 啟動、以 Releases 的 zip 安裝時可以使用。只有管理員能用。
       responses:
         "202":
           summary: 服務即將關閉並更新
@@ -502,9 +866,9 @@ paths:
         "401":
           $ref: "#/components/responses/Unauthorized"
         "403":
-          $ref: "#/components/responses/CrossSite"
+          $ref: "#/components/responses/AdminOnly"
         "409":
-          summary: 不能從網頁更新，或還有辨識、燒錄工作在進行
+          summary: 不能從網頁更新，或還有上傳、辨識、燒錄在進行
           content:
             application/json:
               schema:
@@ -512,15 +876,17 @@ paths:
               examples:
                 busy:
                   dataValue:
-                    detail: 還有辨識或燒錄工作在進行，請等全部完成後再更新
+                    detail: 還有上傳、辨識或燒錄在進行，請等全部完成後再更新
 
   /api/performance:
+    parameters:
+      - $ref: "#/components/parameters/ExpectedUser"
     get:
       operationId: getPerformance
       tags: [hardware]
       summary: 目前的記憶體與最近的辨識效能
       description: |
-        每次辨識成功都會記下一筆效能紀錄，存在 `ASR_DATA_DIR/performance.json`，重新啟動服務後仍然保留；失敗或取消的工作不記錄。紀錄不含檔名與工作編號。網頁的「硬體」視窗開著時會反覆讀取這個端點。
+        每次辨識成功都會記下一筆效能紀錄，存在 `ASR_DATA_DIR/performance.json`，重新啟動服務後仍然保留；失敗或取消的工作不記錄。紀錄不含檔名與工作編號。網頁的「硬體」視窗開著時會反覆讀取這個端點。只有管理員與 `ASR_AGENT_TOKEN` 能讀。
       responses:
         "200":
           summary: 目前的記憶體與辨識紀錄
@@ -546,14 +912,26 @@ paths:
                         on_battery: false
         "401":
           $ref: "#/components/responses/Unauthorized"
+        "403":
+          summary: 不是管理員的帳號
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+              examples:
+                notAdmin:
+                  dataValue:
+                    detail: 只有管理員能做這件事
 
   /api/hardware/retune:
+    parameters:
+      - $ref: "#/components/parameters/ExpectedUser"
     post:
       operationId: retuneHardware
       tags: [hardware]
       summary: 重新調校
       description: |
-        刪除硬體設定檔並重新啟動推論子行程：重新偵測硬體，把預設模型轉成要實測的權重格式並逐一實測（Core i7-9700 上約 7–9 分鐘，Core Ultra 7 155U 上約 7 分鐘），期間無法辨識。進度從 `GET /api/config` 的 `hardware` 讀取。
+        刪除硬體設定檔並重新啟動推論子行程：重新偵測硬體，把預設模型轉成要實測的權重格式並逐一實測（Core i7-9700 上約 7–9 分鐘，Core Ultra 7 155U 上約 7 分鐘），期間無法辨識。進度從 `GET /api/config` 的 `hardware` 讀取。只有管理員能用。
       responses:
         "202":
           summary: 已開始重新調校
@@ -570,7 +948,7 @@ paths:
         "401":
           $ref: "#/components/responses/Unauthorized"
         "403":
-          $ref: "#/components/responses/CrossSite"
+          $ref: "#/components/responses/AdminOnly"
         "409":
           summary: 還有工作在排隊或處理中，或正在調校中
           content:
@@ -586,6 +964,8 @@ paths:
                     detail: 正在調校中
 
   /api/hardware/settings:
+    parameters:
+      - $ref: "#/components/parameters/ExpectedUser"
     post:
       operationId: chooseHardware
       tags: [hardware]
@@ -593,7 +973,7 @@ paths:
       description: |
         改用實測紀錄裡的另一個設定。`label` 取自 `GET /api/config` 的 `hardware.tuning.candidates[].label`，只能選實測時跑得起來的項目（`status` 是 `ok` 或 `rejected`，錯誤率不合格的也可以選）。
 
-        服務會依該項目量到的記憶體重新決定可以同時常駐幾個模型，寫回硬體設定檔，再重新啟動推論子行程。該權重格式已被調校清掉時，第一次使用會重新轉換。
+        服務會依該項目量到的記憶體重新決定可以同時常駐幾個模型，寫回硬體設定檔，再重新啟動推論子行程。該權重格式已被調校清掉時，第一次使用會重新轉換。只有管理員能用。
       requestBody:
         required: true
         content:
@@ -618,7 +998,7 @@ paths:
         "401":
           $ref: "#/components/responses/Unauthorized"
         "403":
-          $ref: "#/components/responses/CrossSite"
+          $ref: "#/components/responses/AdminOnly"
         "409":
           summary: 還有工作在排隊或處理中，或推論設定還沒就緒
           content:
@@ -650,11 +1030,13 @@ paths:
                     detail: 手寫的硬體設定檔沒有實測紀錄，請直接修改設定檔
 
   /api/glossary:
+    parameters:
+      - $ref: "#/components/parameters/ExpectedUser"
     get:
       operationId: getGlossary
       tags: [glossary]
       summary: 讀取詞彙表
-      description: 還沒存過時熱詞是空字串、取代規則是空陣列。
+      description: 送出請求的帳號自己的詞彙表；還沒存過時熱詞是空字串、取代規則是空陣列。管理員的存在 `ASR_DATA_DIR/glossary.json`，其他使用者的存在 `ASR_DATA_DIR/glossaries/<使用者編號>.json`。
       responses:
         "200":
           summary: 目前的詞彙表
@@ -673,7 +1055,7 @@ paths:
         "401":
           $ref: "#/components/responses/Unauthorized"
         "422":
-          summary: glossary.json 被手動改壞，或服務讀不到
+          summary: 詞彙表的檔案被手動改壞，或服務讀不到
           content:
             application/json:
               schema:
@@ -687,9 +1069,9 @@ paths:
       tags: [glossary]
       summary: 儲存詞彙表
       description: |
-        整份取代詞彙表。熱詞與每條規則的連續空白、換行會先合併成一個空格再檢查長度；`find` 與 `replace` 相同的規則會略過。
+        整份取代送出請求的帳號自己的詞彙表。熱詞與每條規則的連續空白、換行會先合併成一個空格再檢查長度；`find` 與 `replace` 相同的規則會略過。
 
-        取代規則會套用到之後完成的辨識結果（在加標點之前），每個位置只套清單裡第一條符合的規則，取代後的文字不會再被其他規則取代；某段字幕取代後變成空白就會被刪掉。已有的結果不受影響。熱詞是網頁建立工作時預先帶入的值，監看資料夾也會用它。
+        取代規則會套用到這個帳號之後完成的辨識結果（在加標點之前），每個位置只套清單裡第一條符合的規則，取代後的文字不會再被其他規則取代；某段字幕取代後變成空白就會被刪掉。已有的結果不受影響。熱詞是網頁建立工作時預先帶入的值；監看資料夾的工作屬於管理員，用管理員的詞彙表。
       requestBody:
         required: true
         content:
@@ -713,7 +1095,7 @@ paths:
         "401":
           $ref: "#/components/responses/Unauthorized"
         "403":
-          $ref: "#/components/responses/CrossSite"
+          $ref: "#/components/responses/Forbidden"
         "422":
           summary: 格式不對或超過上限
           content:
@@ -732,6 +1114,8 @@ paths:
                     detail: 熱詞最多 1000 個字
 
   /api/hotwords/count:
+    parameters:
+      - $ref: "#/components/parameters/ExpectedUser"
     post:
       operationId: countHotwords
       tags: [glossary]
@@ -792,11 +1176,13 @@ paths:
                     detail: 外部辨識服務 轉呼叫外部服務，不支援熱詞
 
   /api/jobs:
+    parameters:
+      - $ref: "#/components/parameters/ExpectedUser"
     get:
       operationId: listJobs
       tags: [jobs]
       summary: 列出保留中的工作
-      description: 包含排隊中、處理中與還沒過期的已結束工作，最新建立的在前。只有摘要，完整結果用 `GET /api/jobs/{job_id}`。
+      description: 列出看得到的工作：自己送出的，以及公開或分享給自己的；管理員看得到所有工作。包含排隊中、處理中與還沒過期的已結束工作，最新建立的在前。只有摘要，完整結果用 `GET /api/jobs/{job_id}`。
       responses:
         "200":
           summary: 工作清單
@@ -808,7 +1194,7 @@ paths:
                 two:
                   dataValue:
                     jobs:
-                      - id: q3Zt0k8yJmQe2LxW
+                      - id: 9b27e4f01c5d4e8a93b6d7f0a2c81e5f
                         model: MediaTek-Research/Breeze-ASR-25
                         filename: 週會.m4a
                         audio_seconds: 1824.5
@@ -817,7 +1203,11 @@ paths:
                         created_at: 1793583123.41
                         finished_at: null
                         segments: null
-                      - id: 3f9a1c0b7d2e4a6f8b1c9d0e
+                        owner:
+                          id: 4c8e1f7a2b9d0e63
+                          name: 王小明
+                        mine: true
+                      - id: 3f9a1c0b7d2e4a6f8b1c9d0e5a7b2c4d
                         model: MediaTek-Research/Breeze-ASR-25
                         filename: lecture.mp4
                         audio_seconds: 29.11
@@ -826,6 +1216,10 @@ paths:
                         created_at: 1793579011.02
                         finished_at: 1793579030.77
                         segments: 7
+                        owner:
+                          id: admin
+                          name: 管理員
+                        mine: false
         "401":
           $ref: "#/components/responses/Unauthorized"
     post:
@@ -833,7 +1227,7 @@ paths:
       tags: [jobs]
       summary: 建立辨識工作
       description: |
-        上傳音訊或影片檔並排入佇列。檔案先在服務端用 ffmpeg 轉成 16 kHz 單聲道，轉不出音訊、長度超過上限或熱詞太長時立即回錯誤，不會排入佇列。
+        上傳音訊或影片檔並排入佇列，工作屬於送出請求的帳號。檔案先在服務端用 ffmpeg 轉成 16 kHz 單聲道，轉不出音訊、長度超過上限或熱詞太長時立即回錯誤，不會排入佇列。
 
         回應除了工作狀態，還多一個 `waveform`：把整段音訊等分成 4000 格、每格的峰值，網頁在瀏覽器無法自行解碼時用它畫波形。
 
@@ -887,7 +1281,7 @@ paths:
                   summary: 前面還有一個工作在處理
                   description: "`waveform` 實際有 4000 個數字，這裡只列出開頭幾個。"
                   dataValue:
-                    id: q3Zt0k8yJmQe2LxW
+                    id: 9b27e4f01c5d4e8a93b6d7f0a2c81e5f
                     model: MediaTek-Research/Breeze-ASR-25
                     filename: meeting.m4a
                     audio_seconds: 1824.5
@@ -901,6 +1295,13 @@ paths:
                     jobs_ahead: 1
                     punctuation: true
                     hotwords: 與會者有王小明、陳美玲，會中提到 Kubernetes。
+                    owner:
+                      id: 4c8e1f7a2b9d0e63
+                      name: 王小明
+                    mine: true
+                    sharing:
+                      public: false
+                      users: []
                     waveform: [0.0, 0.012, 0.348, 0.512, 1.0, 0.761]
           links:
             getJob:
@@ -957,7 +1358,7 @@ paths:
                     detail: 檔案裡沒有可辨識的音訊
                 cannotDecode:
                   dataValue:
-                    detail: '無法解析這個檔案的音訊：Error opening input files: Invalid data found when processing input'
+                    detail: 無法解析這個檔案的音訊，檔案可能損壞或不是支援的格式
                 tooLong:
                   dataValue:
                     detail: 音訊長度超過上限 10800 秒
@@ -975,6 +1376,7 @@ paths:
                         msg: Field required
         "503":
           summary: 排隊的工作已達上限
+          description: 上限是 `ASR_MAX_QUEUE`，所有使用者合計。
           content:
             application/json:
               schema:
@@ -987,6 +1389,7 @@ paths:
   /api/jobs/{job_id}:
     parameters:
       - $ref: "#/components/parameters/JobId"
+      - $ref: "#/components/parameters/ExpectedUser"
     get:
       operationId: getJob
       tags: [jobs]
@@ -1003,6 +1406,8 @@ paths:
         | `status` 是 `succeeded` | `result` |
 
         辨識與分辨說話者同時進行：`stage` 是 `transcribing` 時可能已經有 `speakers_progress`。
+
+        `hotwords` 與 `sharing` 只給送出工作的人與管理員看，其他人看到的是 `null`；`mine` 是 `false` 時不能修改這個工作。
       responses:
         "200":
           summary: 工作狀態
@@ -1015,10 +1420,12 @@ paths:
                   $ref: "#/components/examples/JobTranscribing"
                 succeeded:
                   $ref: "#/components/examples/JobSucceeded"
+                viewer:
+                  $ref: "#/components/examples/JobShared"
                 failed:
                   summary: 失敗
                   dataValue:
-                    id: q3Zt0k8yJmQe2LxW
+                    id: 9b27e4f01c5d4e8a93b6d7f0a2c81e5f
                     model: MediaTek-Research/Breeze-ASR-25
                     filename: 週會.m4a
                     audio_seconds: 1824.5
@@ -1030,6 +1437,13 @@ paths:
                     error: 推論行程意外結束（可能是驅動程式錯誤或記憶體不足），已自動重新啟動，請再送出一次
                     punctuation: false
                     hotwords: ""
+                    owner:
+                      id: 4c8e1f7a2b9d0e63
+                      name: 王小明
+                    mine: true
+                    sharing:
+                      public: false
+                      users: []
           links:
             exportJob:
               operationId: exportJob
@@ -1044,7 +1458,7 @@ paths:
       operationId: cancelJob
       tags: [jobs]
       summary: 取消工作
-      description: 排隊中的工作立即變成 `cancelled`。處理中的工作會結束推論子行程（與分辨說話者、自動標點的子行程）再重新啟動，`status` 稍後才變成 `cancelled`，回應裡仍是 `running`。
+      description: 排隊中的工作立即變成 `cancelled`。處理中的工作會結束推論子行程（與分辨說話者、自動標點的子行程）再重新啟動，`status` 稍後才變成 `cancelled`，回應裡仍是 `running`。送出工作的人與管理員能取消。
       responses:
         "200":
           summary: 已取消或取消中
@@ -1058,7 +1472,7 @@ paths:
         "401":
           $ref: "#/components/responses/Unauthorized"
         "403":
-          $ref: "#/components/responses/CrossSite"
+          $ref: "#/components/responses/OwnerOnly"
         "404":
           $ref: "#/components/responses/JobNotFound"
         "409":
@@ -1072,9 +1486,73 @@ paths:
                   dataValue:
                     detail: 這個工作已經結束，無法取消
 
+  /api/jobs/{job_id}/sharing:
+    parameters:
+      - $ref: "#/components/parameters/JobId"
+      - $ref: "#/components/parameters/ExpectedUser"
+    put:
+      operationId: shareJob
+      tags: [jobs]
+      summary: 設定誰看得到這個工作
+      description: |
+        整份取代分享設定，只有送出工作的人能用。看得到的人能查看、匯出與燒錄字幕，不能修改或取消。排隊中、處理中與已結束的工作都能設定；不會改變 `result.revision`，也不會延長保留時間。
+
+        - `public` 是 `true` 時，這個服務的所有使用者登入後都看得到；沒有登入的人還是看不到。
+        - `users` 是分享對象的編號（`GET /api/users` 的 `id`），`public` 是 `true` 時也會照樣存起來。自己的編號會略過；管理員本來就看得到所有工作，不能放進去。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/JobSharingUpdate"
+            examples:
+              onePerson:
+                summary: 只分享給一位使用者
+                dataValue:
+                  public: false
+                  users: [a17f3c5e9b20d864]
+              everyone:
+                summary: 公開給所有使用者
+                dataValue:
+                  public: true
+                  users: []
+              nobody:
+                summary: 不再分享
+                dataValue:
+                  public: false
+                  users: []
+      responses:
+        "200":
+          summary: 更新後的工作狀態
+          description: 新的設定在 `sharing`。
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Job"
+              examples:
+                succeeded:
+                  $ref: "#/components/examples/JobSucceeded"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/OwnerOnly"
+        "404":
+          $ref: "#/components/responses/JobNotFound"
+        "422":
+          summary: 欄位缺少、超過 200 人，或有不存在的使用者
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AnyError"
+              examples:
+                unknownUser:
+                  dataValue:
+                    detail: 要分享的對象裡有不存在的使用者，請重新選擇
+
   /api/jobs/{job_id}/transcript:
     parameters:
       - $ref: "#/components/parameters/JobId"
+      - $ref: "#/components/parameters/ExpectedUser"
     put:
       operationId: replaceTranscript
       tags: [transcript]
@@ -1082,6 +1560,7 @@ paths:
       description: |
         網頁的改文字、改時間、分割、合併、刪除、改說話者、合併說話者、尋找取代與復原都是送這個請求（只有在「說話者」面板改名字用 `PATCH …/speakers/{speaker_id}`）。
 
+        - 只有送出工作的人能用，管理員也不能改別人的字幕。
         - `revision` 必須等於目前 `result.revision`，否則回 409。
         - 字幕依開始時間排序；每段的結束時間不可早於開始時間，而且在 0 到音訊長度之間（容許 0.01 秒誤差）；時間四捨五入到 0.01 秒。最多 20000 段。
         - 每段文字的連續空白與換行會合併成一個空格，不可空白，最多 500 字。
@@ -1117,7 +1596,7 @@ paths:
                       similarity: null
                     - id: S2
                       name: 陳美玲
-                      voice_id: 5e1f0a9c3b7d2e48
+                      voice_id: 5e1f0a9c3b7d2e48a6c0f1935d8b7e24
                       similarity: 0.82
               noSpeakers:
                 summary: 沒有分辨說話者的結果
@@ -1143,7 +1622,7 @@ paths:
         "401":
           $ref: "#/components/responses/Unauthorized"
         "403":
-          $ref: "#/components/responses/CrossSite"
+          $ref: "#/components/responses/OwnerOnly"
         "404":
           $ref: "#/components/responses/ResultNotFound"
         "409":
@@ -1189,12 +1668,13 @@ paths:
     parameters:
       - $ref: "#/components/parameters/JobId"
       - $ref: "#/components/parameters/SpeakerId"
+      - $ref: "#/components/parameters/ExpectedUser"
     patch:
       operationId: renameSpeaker
       tags: [transcript]
       summary: 替說話者改名
       description: |
-        名字的連續空白與換行會合併成一個空格，不可空白，最多 40 字。
+        只有送出工作的人能用。名字的連續空白與換行會合併成一個空格，不可空白，最多 40 字。
 
         名字有變時，這位說話者與語者庫的對應（`voice_id`、`similarity`）會清成 `null`，`result.revision` 加一；名字沒變則什麼都不改。改名不會延長結果的保留時間。
       requestBody:
@@ -1220,7 +1700,18 @@ paths:
         "401":
           $ref: "#/components/responses/Unauthorized"
         "403":
-          $ref: "#/components/responses/CrossSite"
+          summary: 來自其他網站的請求，或不是送出這個工作的人
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+              examples:
+                notOwner:
+                  dataValue:
+                    detail: 只有送出這個工作的人能修改它
+                crossSite:
+                  dataValue:
+                    detail: 拒絕來自其他網站的請求
         "404":
           summary: 找不到工作、還沒有辨識結果，或沒有這位說話者
           content:
@@ -1229,6 +1720,9 @@ paths:
                 $ref: "#/components/schemas/Error"
               examples:
                 job:
+                  dataValue:
+                    detail: 找不到這個工作，可能已過期
+                noResult:
                   dataValue:
                     detail: 找不到這個工作的辨識結果，可能已過期
                 speaker:
@@ -1252,12 +1746,13 @@ paths:
     parameters:
       - $ref: "#/components/parameters/JobId"
       - $ref: "#/components/parameters/SegmentIndex"
+      - $ref: "#/components/parameters/ExpectedUser"
     patch:
       operationId: editSegment
       tags: [transcript]
       summary: 修改一段字幕的文字
       description: |
-        修改第 `index` 段（從 0 起算）的文字。連續空白與換行會合併成一個空格，不可空白，最多 500 字。文字有變時 `result.revision` 加一，全文 `text` 一起更新。
+        修改第 `index` 段（從 0 起算）的文字，只有送出工作的人能用。連續空白與換行會合併成一個空格，不可空白，最多 500 字。文字有變時 `result.revision` 加一，全文 `text` 一起更新。
 
         時間不能用這個端點改；要改時間、分割或合併，用 `PUT /api/jobs/{job_id}/transcript`。
       requestBody:
@@ -1283,7 +1778,7 @@ paths:
         "401":
           $ref: "#/components/responses/Unauthorized"
         "403":
-          $ref: "#/components/responses/CrossSite"
+          $ref: "#/components/responses/OwnerOnly"
         "404":
           summary: 找不到工作、還沒有辨識結果，或沒有這一段
           content:
@@ -1292,6 +1787,9 @@ paths:
                 $ref: "#/components/schemas/Error"
               examples:
                 job:
+                  dataValue:
+                    detail: 找不到這個工作，可能已過期
+                noResult:
                   dataValue:
                     detail: 找不到這個工作的辨識結果，可能已過期
                 segment:
@@ -1315,12 +1813,13 @@ paths:
     parameters:
       - $ref: "#/components/parameters/JobId"
       - $ref: "#/components/parameters/ExportFormat"
+      - $ref: "#/components/parameters/ExpectedUser"
     get:
       operationId: exportJob
       tags: [exports]
       summary: 下載結果
       description: |
-        以附件下載目前已儲存的字幕（包含所有修改）。檔名沿用上傳的檔名、換成對應的副檔名。
+        以附件下載目前已儲存的字幕（包含所有修改）。看得到這個工作的人都能下載。檔名沿用上傳的檔名、換成對應的副檔名。
 
         | `fmt` | 內容 |
         | --- | --- |
@@ -1418,9 +1917,13 @@ paths:
                       - id: S1
                         name: 王小明
                         seconds: 4.2
+                        voice_match: false
+                        similarity: null
                       - id: S2
                         name: 陳美玲
                         seconds: 5.6
+                        voice_match: true
+                        similarity: 0.82
         "401":
           $ref: "#/components/responses/Unauthorized"
         "404":
@@ -1442,6 +1945,7 @@ paths:
   /api/jobs/{job_id}/renders:
     parameters:
       - $ref: "#/components/parameters/JobId"
+      - $ref: "#/components/parameters/ExpectedUser"
     post:
       operationId: createRender
       tags: [renders]
@@ -1449,7 +1953,7 @@ paths:
       description: |
         上傳這份字幕的原始影片，服務把目前已儲存的字幕（樣式同 ASS 匯出，畫布與斷行依這支影片的尺寸）燒進畫面，輸出 H.264／AAC 的 MP4。影片長度必須和辨識時的音訊相差 2 秒以內；只有封面圖的音訊檔不算影片。
 
-        一次燒一支，其他排隊；進度用 `GET /api/renders/{render_id}` 查詢。
+        看得到這個工作的人都能燒錄，燒錄工作屬於送出燒錄的人。所有使用者的燒錄一次燒一支，其他排隊；進度用 `GET /api/renders/{render_id}` 查詢。
       parameters:
         - $ref: "#/components/parameters/ContentLength"
       requestBody:
@@ -1471,8 +1975,8 @@ paths:
               examples:
                 queued:
                   dataValue:
-                    id: b8Wm2TqZ0rKc4NvE
-                    job_id: 3f9a1c0b7d2e4a6f8b1c9d0e
+                    id: b8Wm2TqZ0rKc4NvExY7uPd
+                    job_id: 3f9a1c0b7d2e4a6f8b1c9d0e5a7b2c4d
                     status: queued
                     progress: 0.0
                     error: null
@@ -1539,11 +2043,12 @@ paths:
   /api/renders/{render_id}:
     parameters:
       - $ref: "#/components/parameters/RenderId"
+      - $ref: "#/components/parameters/ExpectedUser"
     get:
       operationId: getRender
       tags: [renders]
       summary: 查詢燒錄進度
-      description: 燒好的影片和辨識結果一樣保留 `ASR_JOB_TTL_SECONDS` 秒；服務重新啟動時會清掉。
+      description: 只有送出燒錄的人與管理員能查詢。燒好的影片和辨識結果一樣保留 `ASR_JOB_TTL_SECONDS` 秒；服務重新啟動時會清掉。
       responses:
         "200":
           summary: 燒錄狀態
@@ -1554,8 +2059,8 @@ paths:
               examples:
                 running:
                   dataValue:
-                    id: b8Wm2TqZ0rKc4NvE
-                    job_id: 3f9a1c0b7d2e4a6f8b1c9d0e
+                    id: b8Wm2TqZ0rKc4NvExY7uPd
+                    job_id: 3f9a1c0b7d2e4a6f8b1c9d0e5a7b2c4d
                     status: running
                     progress: 0.415
                     error: null
@@ -1564,11 +2069,11 @@ paths:
                     finished_at: null
                 failed:
                   dataValue:
-                    id: b8Wm2TqZ0rKc4NvE
-                    job_id: 3f9a1c0b7d2e4a6f8b1c9d0e
+                    id: b8Wm2TqZ0rKc4NvExY7uPd
+                    job_id: 3f9a1c0b7d2e4a6f8b1c9d0e5a7b2c4d
                     status: failed
                     progress: 0.12
-                    error: 燒錄字幕失敗：Error opening output files：No space left on device
+                    error: 燒錄字幕失敗（結束碼 1），原因記在服務日誌
                     filename: lecture-字幕.mp4
                     created_at: 1793579120.55
                     finished_at: 1793579133.9
@@ -1580,7 +2085,7 @@ paths:
       operationId: cancelRender
       tags: [renders]
       summary: 取消燒錄
-      description: 排隊中的立即變成 `cancelled`；燒錄中的會先變成 `cancelling`，ffmpeg 結束後才變成 `cancelled`。
+      description: 排隊中的立即變成 `cancelled`；燒錄中的會先變成 `cancelling`，ffmpeg 結束後才變成 `cancelled`。只有送出燒錄的人與管理員能取消。
       responses:
         "200":
           summary: 已取消或取消中
@@ -1591,7 +2096,7 @@ paths:
         "401":
           $ref: "#/components/responses/Unauthorized"
         "403":
-          $ref: "#/components/responses/CrossSite"
+          $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/RenderNotFound"
         "409":
@@ -1608,11 +2113,12 @@ paths:
   /api/renders/{render_id}/file:
     parameters:
       - $ref: "#/components/parameters/RenderId"
+      - $ref: "#/components/parameters/ExpectedUser"
     get:
       operationId: downloadRender
       tags: [renders]
       summary: 下載燒好字幕的影片
-      description: 以附件下載，檔名是「原檔名-字幕.mp4」。支援 `Range` 請求，可以續傳或直接在播放器裡拖曳。
+      description: 以附件下載，檔名是「原檔名-字幕.mp4」。只有送出燒錄的人與管理員能下載。支援 `Range` 請求，可以續傳或直接在播放器裡拖曳。
       parameters:
         - name: Range
           in: header
@@ -1671,11 +2177,13 @@ paths:
           summary: "`Range` 超出檔案大小"
 
   /api/voices:
+    parameters:
+      - $ref: "#/components/parameters/ExpectedUser"
     get:
       operationId: listVoices
       tags: [voices]
       summary: 語者庫清單
-      description: 依加入的先後排列，不含聲紋本身。
+      description: 所有使用者共用同一份語者庫。依加入的先後排列，不含聲紋本身。
       responses:
         "200":
           summary: 語者庫裡的人
@@ -1695,11 +2203,11 @@ paths:
       tags: [voices]
       summary: 記住說話者的聲音
       description: |
-        把某個結果裡的說話者，以目前的名字記進語者庫；語者庫已有同名的人時累加聲紋（每人最多保留最近的 128 個聲紋向量）。之後辨識遇到相似的聲音（相似度達 `models.json` 的 `speakers.match_threshold`）會自動帶入這個名字。
+        把某個結果裡的說話者，以目前的名字記進語者庫；語者庫已有同名的人時累加聲紋（每人最多保留最近的 128 個聲紋向量）。之後辨識遇到相似的聲音（相似度達 `models.json` 的 `speakers.match_threshold`）會自動帶入這個名字，所有使用者的工作都一樣。只有送出工作的人能記住裡面的聲音；第一個記住這個名字的人是這個聲音的 `owner`，別人之後累加聲紋時不會改變。
 
         說話者必須先改掉預設名字（「說話者 1」這類），而且要有聲紋（見 `result.voiceprint_speakers`；手動新增的說話者沒有）。成功後這位說話者的 `voice_id` 會指向語者庫的這個人，`result.revision` 加一。
 
-        語者庫已有同名的人、而這段聲音卻比較像語者庫裡的另一個人時，回 409 而不寫入，避免把別人的聲音混進去；確定是本人就帶 `confirm: true` 再送一次。比較時不算同一場錄音裡其他說話者記下的聲紋。
+        語者庫已有同名的人、而這段聲音卻比較像語者庫裡的另一個人時，回 409 而不寫入，避免把別人的聲音混進去；確定是本人就帶 `confirm: true` 再送一次。比較時不算同一場錄音裡其他說話者記下的聲紋。同名的聲音是別人記住的、而且和這段聲音的相似度不到 `speakers.match_threshold` 時也一樣先回 409：可能是同名的另一個人。
       requestBody:
         required: true
         content:
@@ -1709,12 +2217,12 @@ paths:
             examples:
               s1:
                 dataValue:
-                  job_id: 3f9a1c0b7d2e4a6f8b1c9d0e
+                  job_id: 3f9a1c0b7d2e4a6f8b1c9d0e5a7b2c4d
                   speaker_id: S1
               confirmed:
                 summary: 被 409 提醒後，確定是本人
                 dataValue:
-                  job_id: 3f9a1c0b7d2e4a6f8b1c9d0e
+                  job_id: 3f9a1c0b7d2e4a6f8b1c9d0e5a7b2c4d
                   speaker_id: S1
                   confirm: true
       responses:
@@ -1733,7 +2241,7 @@ paths:
         "401":
           $ref: "#/components/responses/Unauthorized"
         "403":
-          $ref: "#/components/responses/CrossSite"
+          $ref: "#/components/responses/OwnerOnly"
         "404":
           summary: 沒有提供分辨說話者、找不到工作或說話者，或這位說話者沒有聲紋
           content:
@@ -1746,6 +2254,9 @@ paths:
                     detail: 這個服務沒有提供分辨說話者
                 job:
                   dataValue:
+                    detail: 找不到這個工作，可能已過期
+                noResult:
+                  dataValue:
                     detail: 找不到這個工作的辨識結果，可能已過期
                 speaker:
                   dataValue:
@@ -1754,7 +2265,7 @@ paths:
                   dataValue:
                     detail: 這位說話者沒有聲紋（手動新增的說話者，或改版前產生的結果），無法記住聲音
         "409":
-          summary: 這段聲音比較像語者庫裡的另一個人，沒有寫入
+          summary: 這段聲音比較像語者庫裡的另一個人，或和別人記住的同名聲音不像，沒有寫入
           content:
             application/json:
               schema:
@@ -1763,6 +2274,9 @@ paths:
                 closerVoice:
                   dataValue:
                     detail: 這段聲音比較像語者庫裡的「陳美玲」（相似度 0.306），和「王小明」原有的聲音只有 0.270，還沒有記住
+                unlikeVoice:
+                  dataValue:
+                    detail: 語者庫的「王小明」是「管理員」記住的，這段聲音和它不像（相似度 0.081），還沒有記住；如果是不同的人，請換一個名字
         "422":
           summary: 欄位缺少，或說話者還是預設名字
           content:
@@ -1777,11 +2291,12 @@ paths:
   /api/voices/{voice_id}:
     parameters:
       - $ref: "#/components/parameters/VoiceId"
+      - $ref: "#/components/parameters/ExpectedUser"
     delete:
       operationId: forgetVoice
       tags: [voices]
       summary: 從語者庫刪除
-      description: 刪除這個人與他的聲紋。保留中的結果裡對應到他的說話者，`voice_id` 與 `similarity` 會清成 `null`，名字不變；那些結果的 `revision` 也會增加。
+      description: 刪除這個人與他的聲紋，只有第一個記住這個聲音的人（`owner`）與管理員能用。所有使用者保留中的結果裡對應到他的說話者，`voice_id` 與 `similarity` 會清成 `null`，名字不變；那些結果的 `revision` 不變，開著的人可以繼續編輯。
       responses:
         "200":
           summary: 刪除後的清單
@@ -1795,7 +2310,21 @@ paths:
         "401":
           $ref: "#/components/responses/Unauthorized"
         "403":
-          $ref: "#/components/responses/CrossSite"
+          summary: 不是第一個記住這個聲音的人或管理員、用了代理專用權杖，或來自其他網站的請求
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+              examples:
+                notOwner:
+                  dataValue:
+                    detail: 只有第一個記住這個聲音的人或管理員能刪除它
+                agentToken:
+                  dataValue:
+                    detail: 代理專用權杖不能做這件事，請在網頁操作
+                crossSite:
+                  dataValue:
+                    detail: 拒絕來自其他網站的請求
         "404":
           summary: 沒有提供分辨說話者，或語者庫裡沒有這個人
           content:
@@ -1816,11 +2345,11 @@ components:
       name: job_id
       in: path
       required: true
-      description: 工作編號，`POST /api/jobs` 回傳的 `id`（24 個十六進位字元；0.7.2 以前建立的是 16 個字元的 URL-safe Base64，可能以 `-` 開頭）。
+      description: 工作編號，`POST /api/jobs` 回傳的 `id`（32 個十六進位字元；較早的版本建立的可能比較短，也可能以 `-` 開頭）。
       schema:
         type: string
         pattern: "^[A-Za-z0-9_-]+$"
-      example: 3f9a1c0b7d2e4a6f8b1c9d0e
+      example: 3f9a1c0b7d2e4a6f8b1c9d0e5a7b2c4d
     RenderId:
       name: render_id
       in: path
@@ -1828,15 +2357,31 @@ components:
       description: 燒錄工作編號，`POST /api/jobs/{job_id}/renders` 回傳的 `id`。
       schema:
         type: string
-      example: b8Wm2TqZ0rKc4NvE
+      example: b8Wm2TqZ0rKc4NvExY7uPd
+    UserId:
+      name: user_id
+      in: path
+      required: true
+      description: 使用者編號，`GET /api/users` 的 `id`（16 個十六進位字元）。管理員不在裡面，填 `admin` 回 404。
+      schema:
+        type: string
+      example: a17f3c5e9b20d864
+    ExpectedUser:
+      name: X-ListenMiao-User
+      in: header
+      required: false
+      description: 畫面上這個帳號的 `id`（`GET /api/config` 的 `user.id`）。靠 cookie 登入的請求帶了這個標頭、而這個瀏覽器已經改用別的帳號登入時回 401；用 `Authorization` 或服務沒有設定存取權杖時不檢查。
+      schema:
+        type: string
+      example: 4c8e1f7a2b9d0e63
     VoiceId:
       name: voice_id
       in: path
       required: true
-      description: 語者庫裡的人的編號（`GET /api/voices` 的 `id`；16 個十六進位字元，0.7.2 以前記住的是 URL-safe Base64，可能以 `-` 開頭）。
+      description: 語者庫裡的人的編號（`GET /api/voices` 的 `id`；32 個十六進位字元，較早的版本記住的可能比較短，也可能以 `-` 開頭）。
       schema:
         type: string
-      example: 5e1f0a9c3b7d2e48
+      example: 5e1f0a9c3b7d2e48a6c0f1935d8b7e24
     SpeakerId:
       name: speaker_id
       in: path
@@ -1890,12 +2435,26 @@ components:
       schema:
         type: string
 
+  requestBodies:
+    CurrentCredential:
+      required: true
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/CurrentCredential"
+          examples:
+            password:
+              summary: 用目前的密碼確認
+              dataValue:
+                current: 藍鯨在窗邊慢慢喝三杯冰紅茶
+
   responses:
     Unauthorized:
-      summary: 沒有帶正確的存取權杖
+      summary: 沒有登入或帶正確的權杖，或登入的帳號已經不是同一個
       description: 只在 `.env` 設定了 `ASR_ACCESS_TOKEN` 時出現。
       headers:
         WWW-Authenticate:
+          description: 只在 `detail` 是「需要存取權杖」時出現
           schema:
             type: string
             const: Bearer
@@ -1907,6 +2466,14 @@ components:
             missing:
               dataValue:
                 detail: 需要存取權杖
+            switched:
+              summary: "`X-ListenMiao-User` 和登入 cookie 的帳號不同"
+              dataValue:
+                detail: 這個瀏覽器已經改用別的帳號登入，請重新登入
+            removed:
+              summary: 請求處理到一半，帳號被管理員刪除
+              dataValue:
+                detail: 這個帳號已經刪除
     CrossSite:
       summary: 來自其他網站的請求
       description: 瀏覽器帶來的 `Sec-Fetch-Site` 是 `cross-site` 或 `same-site`；沒有這個標頭時，`Origin` 和 `Host` 不同。
@@ -1918,6 +2485,136 @@ components:
             crossSite:
               dataValue:
                 detail: 拒絕來自其他網站的請求
+    Forbidden:
+      summary: 用了代理專用權杖，或來自其他網站的請求
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+          examples:
+            agentToken:
+              dataValue:
+                detail: 代理專用權杖不能做這件事，請在網頁操作
+            crossSite:
+              dataValue:
+                detail: 拒絕來自其他網站的請求
+    AgentRefused:
+      summary: 用了代理專用權杖
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+          examples:
+            agentToken:
+              dataValue:
+                detail: 代理專用權杖不能做這件事，請在網頁操作
+    AdminOnly:
+      summary: 不是管理員、用了代理專用權杖，或來自其他網站的請求
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+          examples:
+            notAdmin:
+              dataValue:
+                detail: 只有管理員能做這件事
+            agentToken:
+              dataValue:
+                detail: 代理專用權杖不能做這件事，請在網頁操作
+            crossSite:
+              dataValue:
+                detail: 拒絕來自其他網站的請求
+    OwnerOnly:
+      summary: 看得到這個工作但不能這樣做、用了代理專用權杖，或來自其他網站的請求
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+          examples:
+            notOwner:
+              dataValue:
+                detail: 只有送出這個工作的人能修改它
+            agentToken:
+              dataValue:
+                detail: 代理專用權杖不能做這件事，請在網頁操作
+            crossSite:
+              dataValue:
+                detail: 拒絕來自其他網站的請求
+    NotConfirmed:
+      summary: "`current` 不正確、用了代理專用權杖，或來自其他網站的請求"
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+          examples:
+            wrong:
+              dataValue:
+                detail: 目前的密碼或權杖不正確
+            agentToken:
+              dataValue:
+                detail: 代理專用權杖不能做這件事，請在網頁操作
+            crossSite:
+              dataValue:
+                detail: 拒絕來自其他網站的請求
+    AdminCredentials:
+      summary: 管理員的權杖在 `.env` 設定，不能用這個端點改；或確認之後密碼或權杖被別的請求改掉，沒有寫入
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+          examples:
+            admin:
+              dataValue:
+                detail: 管理員的權杖設定在服務的 .env（ASR_ACCESS_TOKEN 與 ASR_AGENT_TOKEN），不能在這裡改
+            changed:
+              dataValue:
+                detail: 這個帳號的密碼或權杖剛才改掉了，請用目前的密碼或權杖再試一次
+    TooManyAttempts:
+      summary: 權杖或密碼錯太多次
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+          examples:
+            source:
+              dataValue:
+                detail: 嘗試太多次，請一分鐘後再試
+            account:
+              dataValue:
+                detail: 這個帳號的密碼錯太多次，請一小時後再試，或改用權杖
+    PasswordChecksBusy:
+      summary: 同時檢查的密碼太多：排隊滿了，或等了 10 秒還沒輪到
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+          examples:
+            busy:
+              dataValue:
+                detail: 同時登入的人太多，請稍後再試
+    UserNotFound:
+      summary: 沒有這位使用者，或服務沒有設定存取權杖
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+          examples:
+            missing:
+              dataValue:
+                detail: 找不到這位使用者
+            off:
+              dataValue:
+                detail: 這個服務沒有設定存取權杖
+    NewToken:
+      summary: 新的權杖
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/NewToken"
+          examples:
+            token:
+              dataValue:
+                token: Hc2Xv7QmB9sKe4TzLp0RyWn6UdJf8GaN1oViE3bMq5Y
     ValidationFailed:
       summary: 欄位缺少或型別錯誤
       content:
@@ -1933,6 +2630,7 @@ components:
                     msg: Field required
     JobNotFound:
       summary: 找不到工作，或已過期
+      description: 別人的工作沒有公開或分享給自己時也一樣，不會透露它存在。
       content:
         application/json:
           schema:
@@ -1943,13 +2641,16 @@ components:
                 detail: 找不到這個工作，可能已過期
     ResultNotFound:
       summary: 找不到工作，或還沒有辨識結果
-      description: 工作不存在、已過期，或還沒成功完成（排隊中、處理中、失敗、取消）都回 404。
+      description: 工作不存在、看不到、已過期，或還沒成功完成（排隊中、處理中、失敗、取消）都回 404。
       content:
         application/json:
           schema:
             $ref: "#/components/schemas/Error"
           examples:
             missing:
+              dataValue:
+                detail: 找不到這個工作，可能已過期
+            noResult:
               dataValue:
                 detail: 找不到這個工作的辨識結果，可能已過期
     NoResult:
@@ -1965,6 +2666,7 @@ components:
                 detail: 這個工作還沒有辨識結果
     RenderNotFound:
       summary: 找不到燒錄工作，或已過期
+      description: 別人送出的燒錄工作也一樣（管理員除外）。
       content:
         application/json:
           schema:
@@ -2038,25 +2740,57 @@ components:
           - find: 嗯，
             replace: ""
     VoiceList:
-      summary: 兩個人
+      summary: 兩個人，由王小明讀取
       dataValue:
         voices:
-          - id: 5e1f0a9c3b7d2e48
+          - id: 5e1f0a9c3b7d2e48a6c0f1935d8b7e24
             name: 陳美玲
             samples: 3
             outdated: false
             created_at: 1793401220.6
             updated_at: 1793579201.3
-          - id: 7fLh0QwZcYs
+            owner:
+              id: admin
+              name: 管理員
+            removable: false
+          - id: c41d8e7f2a6b4093b5e8f71d0c9a3e62
             name: 王小明
             samples: 1
             outdated: false
             created_at: 1793579188.9
             updated_at: 1793579188.9
+            owner:
+              id: 4c8e1f7a2b9d0e63
+              name: 王小明
+            removable: true
+    UserList:
+      summary: 兩位使用者
+      dataValue:
+        users:
+          - id: 4c8e1f7a2b9d0e63
+            name: 王小明
+            created_at: 1793400000.5
+            has_password: true
+            has_agent_token: false
+          - id: a17f3c5e9b20d864
+            name: 陳美玲
+            created_at: 1793486400.2
+            has_password: false
+            has_agent_token: false
+    IssuedUser:
+      summary: 使用者與只出現一次的權杖
+      dataValue:
+        user:
+          id: a17f3c5e9b20d864
+          name: 陳美玲
+          created_at: 1793486400.2
+          has_password: false
+          has_agent_token: false
+        token: Vn4rT8yLq2XcW6mZ0pKs9DfGh3JbA5uEo7iRtYwQx1M
     JobTranscribing:
       summary: 辨識中，同時分辨說話者
       dataValue:
-        id: q3Zt0k8yJmQe2LxW
+        id: 9b27e4f01c5d4e8a93b6d7f0a2c81e5f
         model: MediaTek-Research/Breeze-ASR-25
         filename: 週會.m4a
         audio_seconds: 1824.5
@@ -2072,10 +2806,17 @@ components:
         speakers_progress: 0.655
         punctuation: true
         hotwords: 與會者有王小明、陳美玲，會中提到 Kubernetes。
+        owner:
+          id: 4c8e1f7a2b9d0e63
+          name: 王小明
+        mine: true
+        sharing:
+          public: false
+          users: []
     JobSucceeded:
-      summary: 完成，有分辨說話者
+      summary: 完成，有分辨說話者，並分享給一位使用者
       dataValue:
-        id: 3f9a1c0b7d2e4a6f8b1c9d0e
+        id: 3f9a1c0b7d2e4a6f8b1c9d0e5a7b2c4d
         model: MediaTek-Research/Breeze-ASR-25
         filename: lecture.mp4
         audio_seconds: 29.11
@@ -2087,6 +2828,15 @@ components:
         error: null
         punctuation: true
         hotwords: ""
+        owner:
+          id: 4c8e1f7a2b9d0e63
+          name: 王小明
+        mine: true
+        sharing:
+          public: false
+          users:
+            - id: a17f3c5e9b20d864
+              name: 陳美玲
         result:
           revision: 4
           punctuation_error: null
@@ -2111,12 +2861,34 @@ components:
             - id: S2
               name: 陳美玲
               seconds: 5.6
-              voice_id: 5e1f0a9c3b7d2e48
+              voice_id: 5e1f0a9c3b7d2e48a6c0f1935d8b7e24
               similarity: 0.82
           voiceprint_speakers: [S1, S2]
           speakers_error: null
           audio_seconds: 29.11
           processing_seconds: 18.4
+    JobShared:
+      summary: 別人分享給自己、還在排隊的工作
+      dataValue:
+        id: 9b27e4f01c5d4e8a93b6d7f0a2c81e5f
+        model: MediaTek-Research/Breeze-ASR-25
+        filename: 週會.m4a
+        audio_seconds: 1824.5
+        status: queued
+        stage: null
+        speakers_mode: auto
+        created_at: 1793583123.41
+        finished_at: null
+        error: null
+        queue_position: 1
+        jobs_ahead: 1
+        punctuation: true
+        hotwords: null
+        owner:
+          id: 4c8e1f7a2b9d0e63
+          name: 王小明
+        mine: false
+        sharing: null
     ConfigReady:
       summary: 調校完成，兩個模型都已就緒
       dataValue:
@@ -2220,6 +2992,11 @@ components:
         watch: null
         formats: [txt, srt, vtt, ass, md, docx, json]
         login: true
+        user:
+          id: admin
+          name: 管理員
+          admin: true
+        sharing: true
         max_upload_mb: 2048
         max_audio_seconds: 10800
         max_text_length: 500
@@ -2232,12 +3009,12 @@ components:
     accessToken:
       type: http
       scheme: bearer
-      description: "`.env` 的 `ASR_ACCESS_TOKEN`，命令列工具、MCP server 與其他程式用這個。"
+      description: "管理員的 `ASR_ACCESS_TOKEN`、其他使用者的個人權杖，或能做的事受限的代理專用權杖。命令列工具、MCP server 與其他程式用這個。"
     session:
       type: apiKey
       in: cookie
       name: breeze_asr_session
-      description: "`POST /api/session` 設定的 cookie，網頁用這個。"
+      description: "`POST /api/session` 設定的 cookie，網頁用這個。以 HTTPS 開啟時叫 `__Host-breeze_asr_session`。"
 
   schemas:
     UpdateCheck:
@@ -2309,12 +3086,33 @@ components:
           const: ok
 
     SessionLogin:
+      description: 兩種登入方式擇一，不能同時給。
+      oneOf:
+        - $ref: "#/components/schemas/TokenLogin"
+        - $ref: "#/components/schemas/PasswordLogin"
+    TokenLogin:
       type: object
       required: [token]
       properties:
         token:
           type: string
-          description: "`.env` 的 `ASR_ACCESS_TOKEN`"
+          description: 管理員是 `.env` 的 `ASR_ACCESS_TOKEN`，其他使用者是自己的個人權杖
+      not:
+        anyOf:
+          - required: [name]
+          - required: [password]
+    PasswordLogin:
+      type: object
+      required: [name, password]
+      properties:
+        name:
+          type: string
+          description: 帳號，不分大小寫
+        password:
+          type: string
+          description: 用 `PUT /api/account/password` 設定的密碼
+      not:
+        required: [token]
 
     SessionCount:
       type: object
@@ -2323,7 +3121,108 @@ components:
         count:
           type: integer
           minimum: 0
-          description: 登入中的瀏覽器數
+          description: 自己的帳號登入中的瀏覽器數
+
+    UserRef:
+      type: object
+      required: [id, name]
+      properties:
+        id:
+          type: string
+          description: 使用者編號，16 個十六進位字元；管理員是 `admin`
+        name:
+          type: string
+          description: 帳號；管理員是「管理員」，已經刪除的使用者是「已刪除的使用者」
+    Account:
+      type: object
+      required: [id, name, admin, has_password, has_agent_token]
+      properties:
+        id:
+          type: string
+          description: 使用者編號；管理員是 `admin`
+        name:
+          type: string
+          description: 帳號
+        admin:
+          type: boolean
+          description: 是否是管理員
+        has_password:
+          type: boolean
+          description: 是否設定了密碼；管理員一律是 `false`
+        has_agent_token:
+          type: boolean
+          description: 是否有代理專用權杖；管理員是有沒有設定 `ASR_AGENT_TOKEN`
+    PasswordChange:
+      type: object
+      required: [current, password]
+      properties:
+        current:
+          type: string
+          description: 目前的密碼或個人權杖
+        password:
+          type: string
+          minLength: 12
+          maxLength: 128
+          description: 新密碼
+    CurrentCredential:
+      type: object
+      required: [current]
+      properties:
+        current:
+          type: string
+          description: 目前的密碼或個人權杖
+    NewToken:
+      type: object
+      required: [token]
+      properties:
+        token:
+          type: string
+          description: 新的權杖，43 個字元的 URL-safe Base64；只出現這一次
+    User:
+      type: object
+      required: [id, name]
+      properties:
+        id:
+          type: string
+          description: 使用者編號
+        name:
+          type: string
+          description: 帳號
+        created_at:
+          type: number
+          description: 新增的時間（Unix 秒）；只有管理員看得到
+        has_password:
+          type: boolean
+          description: 是否設定了密碼；只有管理員看得到
+        has_agent_token:
+          type: boolean
+          description: 是否有代理專用權杖；只有管理員看得到
+    UserList:
+      type: object
+      required: [users]
+      properties:
+        users:
+          type: array
+          description: 依新增的先後排列，不含管理員
+          items:
+            $ref: "#/components/schemas/User"
+    NewUser:
+      type: object
+      required: [name]
+      properties:
+        name:
+          type: string
+          description: 登入用的帳號，整理空白後最多 32 個字
+          examples: [陳美玲]
+    IssuedUser:
+      type: object
+      required: [user, token]
+      properties:
+        user:
+          $ref: "#/components/schemas/User"
+        token:
+          type: string
+          description: 這位使用者新的個人權杖，43 個字元的 URL-safe Base64；只出現這一次
 
     ClientErrorReport:
       type: object
@@ -2351,6 +3250,8 @@ components:
         - watch
         - formats
         - login
+        - user
+        - sharing
         - max_upload_mb
         - max_audio_seconds
         - max_text_length
@@ -2378,7 +3279,7 @@ components:
             - $ref: "#/components/schemas/FeatureStatus"
             - type: "null"
         watch:
-          description: 監看資料夾的設定與狀態；沒有監看（`ASR_WATCH_DIR=off`）時是 `null`
+          description: 監看資料夾的設定與狀態；沒有監看（`ASR_WATCH_DIR=off`），或不是管理員與 `ASR_AGENT_TOKEN` 送出的請求時是 `null`
           anyOf:
             - $ref: "#/components/schemas/WatchStatus"
             - type: "null"
@@ -2389,7 +3290,24 @@ components:
             $ref: "#/components/schemas/ExportFormat"
         login:
           type: boolean
-          description: 服務是否要求存取權杖（`ASR_ACCESS_TOKEN` 不是 `off`）；網頁依此決定要不要顯示「登出」
+          description: 服務是否要求存取權杖（`ASR_ACCESS_TOKEN` 不是 `off`）；網頁依此決定要不要顯示帳號
+        user:
+          type: object
+          description: 送出請求的帳號；不要求存取權杖時一律是管理員
+          required: [id, name, admin]
+          properties:
+            id:
+              type: string
+              description: 使用者編號，也是 `X-ListenMiao-User` 要帶的值；管理員是 `admin`
+            name:
+              type: string
+              description: 帳號
+            admin:
+              type: boolean
+              description: 能不能做管理員的事；用 `ASR_AGENT_TOKEN` 時 `id` 是 `admin`，但這裡是 `false`
+        sharing:
+          type: boolean
+          description: 除了自己與管理員，還有沒有其他使用者；網頁依此決定要不要顯示「分享」
         max_upload_mb:
           type: integer
           description: 上傳檔案的上限（MB），`ASR_MAX_UPLOAD_MB`
@@ -2943,7 +3861,7 @@ components:
 
     JobSummary:
       type: object
-      required: [id, model, filename, audio_seconds, status, stage, created_at, finished_at, segments]
+      required: [id, model, filename, audio_seconds, status, stage, created_at, finished_at, segments, owner, mine]
       properties:
         id:
           type: string
@@ -2964,6 +3882,12 @@ components:
         segments:
           type: [integer, "null"]
           description: 完成後的字幕段數；還沒完成是 `null`
+        owner:
+          description: 送出這個工作的人；監看資料夾的工作屬於管理員
+          $ref: "#/components/schemas/UserRef"
+        mine:
+          type: boolean
+          description: 是否是送出請求的帳號自己的工作
     JobList:
       type: object
       required: [jobs]
@@ -2988,6 +3912,9 @@ components:
         - error
         - punctuation
         - hotwords
+        - owner
+        - mine
+        - sharing
       properties:
         id:
           type: string
@@ -3044,8 +3971,19 @@ components:
           type: boolean
           description: 建立時是否要求自動加標點
         hotwords:
-          type: string
-          description: 使用的熱詞
+          type: [string, "null"]
+          description: 使用的熱詞，空字串表示沒有用；只有送出工作的人與管理員看得到，其他人看到的是 `null`
+        owner:
+          description: 送出這個工作的人；監看資料夾的工作屬於管理員
+          $ref: "#/components/schemas/UserRef"
+        mine:
+          type: boolean
+          description: 是否是送出請求的帳號自己的工作
+        sharing:
+          description: 分享設定；只有送出工作的人與管理員看得到，其他人看到的是 `null`
+          anyOf:
+            - $ref: "#/components/schemas/JobSharing"
+            - type: "null"
         result:
           $ref: "#/components/schemas/TranscriptResult"
       allOf:
@@ -3066,6 +4004,31 @@ components:
           else:
             not:
               required: [result]
+    JobSharing:
+      type: object
+      required: [public, users]
+      properties:
+        public:
+          type: boolean
+          description: 是否公開給這個服務的所有使用者
+        users:
+          type: array
+          description: 指定分享的使用者，不含已經刪除的人
+          items:
+            $ref: "#/components/schemas/UserRef"
+    JobSharingUpdate:
+      type: object
+      required: [public, users]
+      properties:
+        public:
+          type: boolean
+          description: 是否公開給這個服務的所有使用者
+        users:
+          type: array
+          maxItems: 200
+          description: 分享對象的編號（`GET /api/users` 的 `id`）；空陣列表示不指定
+          items:
+            type: string
     CreatedJob:
       allOf:
         - $ref: "#/components/schemas/Job"
@@ -3347,7 +4310,7 @@ components:
 
     Voice:
       type: object
-      required: [id, name, samples, outdated, created_at, updated_at]
+      required: [id, name, samples, outdated, created_at, updated_at, owner, removable]
       properties:
         id:
           type: string
@@ -3364,6 +4327,12 @@ components:
           type: number
         updated_at:
           type: number
+        owner:
+          description: 第一個記住這個聲音的人
+          $ref: "#/components/schemas/UserRef"
+        removable:
+          type: boolean
+          description: 送出請求的帳號能不能刪除它（第一個記住的人與管理員可以）
     VoiceList:
       type: object
       required: [voices]
@@ -3384,7 +4353,7 @@ components:
         confirm:
           type: boolean
           default: false
-          description: 這段聲音比較像語者庫裡的另一個人時仍然記住。
+          description: 這段聲音比較像語者庫裡的另一個人，或和別人記住的同名聲音不像時，仍然記住。
     RememberVoiceResult:
       type: object
       required: [voice, job]

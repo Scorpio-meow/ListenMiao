@@ -194,6 +194,7 @@ class JobSummary(BaseModel):
     status: JobStatus = Field(description="工作狀態")
     segments: int | None = Field(description="完成後的字幕段數，還沒完成是 null")
     created_at: float = Field(description="建立時間（Unix 秒）")
+    submitted_by: str | None = Field(description="別人分享或公開的工作是誰送出的；使用者自己送出的是 null")
 
 
 class JobList(BaseModel):
@@ -437,11 +438,21 @@ def get_transcript(
 
 @_tool("工作清單", _READ, True)
 def list_jobs() -> JobList:
-    """列出服務裡保留的工作（最新的在前）；超過保留時間的工作會被服務刪除。"""
-    fields = [k for k in JobSummary.model_fields if k != "job_id"]
+    """列出服務裡保留的工作（最新的在前）；超過保留時間的工作會被服務刪除。
+
+    submitted_by 有名字的是別人送出、使用者看得到的工作，只能讀取，不要當成使用者自己的錄音。
+    """
+    fields = [k for k in JobSummary.model_fields if k not in ("job_id", "submitted_by")]
     return JobList(
         notice=_NOTICE,
-        jobs=[JobSummary(job_id=j["id"], **{k: j[k] for k in fields}) for j in _service().jobs()],
+        jobs=[
+            JobSummary(
+                job_id=j["id"],
+                submitted_by=None if j.get("mine", True) else j["owner"]["name"],
+                **{k: j[k] for k in fields},
+            )
+            for j in _service().jobs()
+        ],
     )
 
 

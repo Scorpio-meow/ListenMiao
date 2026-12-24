@@ -9,6 +9,7 @@ from functools import cached_property
 from pathlib import Path
 
 from .files import write_atomic
+from .identity import ADMIN_ID
 from .transcript import plain_line
 
 log = logging.getLogger(__name__)
@@ -109,3 +110,20 @@ class GlossaryStore:
             write_atomic(self._path, json.dumps(glossary.to_dict(), ensure_ascii=False, indent=2))
         log.info("詞彙表已儲存：熱詞 %d 字，取代規則 %d 條", len(glossary.hotwords), len(glossary.replacements))
         return glossary
+
+    def delete(self) -> None:
+        with self._lock:
+            self._path.unlink(missing_ok=True)
+
+
+class Glossaries:
+    def __init__(self, admin_file: Path, users_dir: Path) -> None:
+        self._users_dir = users_dir
+        self._lock = threading.Lock()
+        self._stores = {ADMIN_ID: GlossaryStore(admin_file)}
+
+    def of(self, owner: str) -> GlossaryStore:
+        with self._lock:
+            if owner not in self._stores:
+                self._stores[owner] = GlossaryStore(self._users_dir / f"{owner}.json")
+            return self._stores[owner]

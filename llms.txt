@@ -3,7 +3,7 @@
 
 ## Docs
 - [README.md](README.md): 介紹、快速開始、功能、支援的模型、系統需求、常用設定
-- [docs/deployment.md](docs/deployment.md): 安裝腳本與 Windows 系統匣啟動、Docker、更新版本、讓其他電腦與手機連線、監看資料夾、日誌、資源限制與轉呼叫、GPU 支援
+- [docs/deployment.md](docs/deployment.md): 安裝腳本與 Windows 系統匣啟動、Docker、更新版本、讓其他電腦與手機連線、多人使用、監看資料夾、日誌、資源限制與轉呼叫、GPU 支援
 - [docs/troubleshooting.md](docs/troubleshooting.md): 疑難排解：畫面上的錯誤訊息原文、原因與處理，依啟動、連線、辨識、速度、錄音、說話者與標點、燒錄字幕、更新、系統匣分類
 - [docs/configuration.md](docs/configuration.md): `.env`、`models.json`、硬體設定檔
 - [docs/how-it-works.md](docs/how-it-works.md): 架構、自動調校、句子分段、分辨說話者與語者庫、熱詞、詞彙表、自動標點、編輯與復原、燒錄字幕
@@ -13,7 +13,7 @@
 - [skills/listenmiao/SKILL.md](skills/listenmiao/SKILL.md): 給 AI 工具用的 Agent Skill（英文）：轉逐字稿、熱詞、說話者改名、會議紀錄、燒錄字幕、詞彙表與語者庫、啟動與排錯
 - [skills/listenmiao/references/setup.md](skills/listenmiao/references/setup.md): Skill 用的安裝、啟動、更新、錯誤對照與日誌（英文）
 - [skills/listenmiao/references/api.md](skills/listenmiao/references/api.md): Skill 直接呼叫 API 的方式（英文）
-- [SECURITY.md](SECURITY.md): 部署範圍與存取權杖、已有的防護、漏洞回報
+- [SECURITY.md](SECURITY.md): 部署範圍與存取權杖、帳號與權限、已有的防護、漏洞回報
 - [PRIVACY.md](PRIVACY.md): 隱私權政策：資料存放與保留期限、瀏覽器存的資料、對外連線、用量回報、刪除方式
 - [CONTRIBUTING.md](CONTRIBUTING.md): 開發環境、提交前檢查、撰寫原則
 
@@ -21,6 +21,7 @@
 - [app/__main__.py](app/__main__.py), [app/logsetup.py](app/logsetup.py), [app/tray.py](app/tray.py): 啟動服務；日誌（終端機與 `ASR_DATA_DIR/logs`）；Windows 的系統匣圖示
 - [app/main.py](app/main.py): FastAPI 路由與服務組裝
 - [app/config.py](app/config.py): 讀取並檢查 `.env` 設定
+- [app/identity.py](app/identity.py), [app/users.py](app/users.py), [app/sessions.py](app/sessions.py): 每個請求是誰送的（權杖與代理專用權杖）、使用者帳號與密碼（`ASR_DATA_DIR/users.json`）、網頁登入
 - [app/catalog.py](app/catalog.py): 讀取並檢查 `models.json`
 - [app/jobs.py](app/jobs.py): 工作佇列、結果儲存與過期清理、字幕編輯與版本號
 - [app/inference.py](app/inference.py): 推論子行程、當掉後自動重新啟動，以及取消工作、切換設定時的重新啟動

@@ -4,22 +4,48 @@
 
 網頁用的就是這組 API，除了給監控系統抓取的 `/metrics`，所有路徑都在 `/api` 底下。機器可讀的完整規格是 [`openapi.yaml`](openapi.yaml)（OpenAPI 3.2，含每個欄位、狀態碼與範例，可匯入 Postman、Insomnia 等工具）；服務執行時 `/api/openapi.json` 另有 FastAPI 自動產生的簡略版。
 
-**本頁**：[存取權杖](#存取權杖) · [錯誤](#錯誤) · [一次完整的辨識](#一次完整的辨識) · [端點一覽](#端點一覽) · [服務狀態與登入](#服務狀態與登入) · [設定與更新](#設定與更新) · [硬體](#硬體) · [詞彙表與熱詞](#詞彙表與熱詞) · [辨識工作](#辨識工作) · [燒錄字幕](#燒錄字幕) · [語者庫](#語者庫)
+**本頁**：[存取權杖](#存取權杖) · [帳號與權限](#帳號與權限) · [錯誤](#錯誤) · [一次完整的辨識](#一次完整的辨識) · [端點一覽](#端點一覽) · [服務狀態與登入](#服務狀態與登入) · [帳號與使用者](#帳號與使用者) · [設定與更新](#設定與更新) · [硬體](#硬體) · [詞彙表與熱詞](#詞彙表與熱詞) · [辨識工作](#辨識工作) · [燒錄字幕](#燒錄字幕) · [語者庫](#語者庫)
 
 ## 存取權杖
 
 服務設定了[存取權杖](configuration.md#存取權杖)時，除了 `GET /api/health`、`GET /metrics`、`POST /api/session`、`DELETE /api/session` 與網頁本身的靜態檔案，每個請求都要帶權杖：
 
-- 程式（curl、命令列工具、MCP server）：每個請求帶 `Authorization: Bearer <權杖>`。
-- 瀏覽器：先用 [`POST /api/session`](#post-apisession) 登入，之後靠 cookie；用 [`DELETE /api/session`](#delete-apisession) 登出。
+- 程式（curl、命令列工具、MCP server）：每個請求帶 `Authorization: Bearer <權杖>`。管理員的權杖是 `ASR_ACCESS_TOKEN`，其他使用者用自己的個人權杖。
+- 瀏覽器：先用 [`POST /api/session`](#post-apisession) 以權杖或帳號與密碼登入，之後靠 cookie；用 [`DELETE /api/session`](#delete-apisession) 登出。
 
-`ASR_ACCESS_TOKEN` 是 `off` 時不檢查，兩種都不用帶。
+同時帶了有效的登入 cookie 與 `Authorization` 時，以 cookie 的帳號為準。`ASR_ACCESS_TOKEN` 是 `off` 時不檢查，兩種都不用帶。
 
-[`ASR_AGENT_TOKEN`](configuration.md#代理專用權杖) 是給 AI 代理用的第二組權杖，同樣放在 `Authorization: Bearer`。它只能做這些事：`GET /api/update` 以外的所有 `GET`，以及送出辨識（`POST /api/jobs`）、計算熱詞（`POST /api/hotwords/count`）、替說話者改名（`PATCH /api/jobs/{id}/speakers/{speaker_id}`）、燒錄字幕（`POST /api/jobs/{id}/renders`）。檢查更新與其他寫入（包括取消工作、刪除燒好的影片與登出其他瀏覽器）回 403 與 `{"detail": "代理專用權杖不能做這件事，請在網頁操作"}`，也不能用來登入網頁。
+[代理專用權杖](configuration.md#代理專用權杖)是給 AI 代理用的第二組權杖，同樣放在 `Authorization: Bearer`：管理員的是 `.env` 的 `ASR_AGENT_TOKEN`，其他使用者用 [`POST /api/account/agent-token`](#post-apiaccountagent-token) 自己產生。它只能做這些事：
+
+- `GET /api/update`、`GET /api/account`、`GET /api/users` 以外的所有 `GET`
+- 送出辨識（`POST /api/jobs`）、計算熱詞（`POST /api/hotwords/count`）、替說話者改名（`PATCH /api/jobs/{id}/speakers/{speaker_id}`）、燒錄字幕（`POST /api/jobs/{id}/renders`）
+
+其他請求（包括檢查更新、取消工作、分享、刪除燒好的影片與登出其他瀏覽器）回 403 與 `{"detail": "代理專用權杖不能做這件事，請在網頁操作"}`，也不能用來登入網頁。
 
 ```bash
 curl -H "Authorization: Bearer $ASR_ACCESS_TOKEN" http://127.0.0.1:7860/api/jobs
 ```
+
+## 帳號與權限
+
+持有 `ASR_ACCESS_TOKEN` 的人是唯一的管理員，`id` 是 `admin`、名稱是「管理員」，沒有密碼；其他使用者由管理員新增，見[多人使用](deployment.md#多人使用)。`ASR_ACCESS_TOKEN` 是 `off` 時沒有帳號，每個請求都是管理員，登入、[帳號與使用者](#帳號與使用者)的端點都回 404。
+
+誰能對一個工作做什麼：
+
+| 帳號 | 查看、匯出、燒錄字幕 | 取消 | 改字幕、替說話者改名、記住聲音、改分享設定 |
+| --- | --- | --- | --- |
+| 送出工作的人 | 可以 | 可以 | 可以 |
+| 管理員 | 可以 | 可以 | 403 |
+| 工作公開或分享給他的人 | 可以 | 403 | 403 |
+| 其他人 | 404 | 404 | 404 |
+
+- 看不到的工作和不存在的工作一樣回 404；看得到但不能改時回 403 與 `{"detail": "只有送出這個工作的人能修改它"}`。
+- 代理專用權杖只看得到所屬帳號送出的工作，以及公開或分享給這個帳號的工作；管理員的 `ASR_AGENT_TOKEN` 也一樣，不能看到所有工作。
+- 燒錄工作只有送出燒錄的人與管理員能查詢、下載與取消，其他人回 404，就算字幕來源的工作有分享給他也一樣。
+- 詞彙表每個帳號各有一份；語者庫由所有使用者共用，只有第一個記住那個聲音的人與管理員能刪除。
+- 檢查更新與更新、重新調校、改用其他硬體設定、新增、重設與刪除使用者只有管理員能做；`GET /api/performance` 只有管理員與 `ASR_AGENT_TOKEN` 能讀。其他人回 403 與 `{"detail": "只有管理員能做這件事"}`。
+
+靠 cookie 登入的請求可以帶標頭 `X-ListenMiao-User`，值是畫面上這個帳號的 `id`（[`GET /api/config`](#get-apiconfig) 的 `user.id`）。這個瀏覽器後來改用別的帳號登入時，服務回 401 與 `{"detail": "這個瀏覽器已經改用別的帳號登入，請重新登入"}`，還開著的舊分頁就不會用新的帳號做事。沒有帶這個標頭，或用 `Authorization: Bearer` 時不檢查。
 
 ## 錯誤
 
@@ -28,15 +54,15 @@ curl -H "Authorization: Bearer $ASR_ACCESS_TOKEN" http://127.0.0.1:7860/api/jobs
 | 狀態碼 | 情況 |
 | --- | --- |
 | 400 | 請求的 `Host` 標頭（網址裡的主機名稱）不在 `.env` 的 `ASR_ALLOWED_HOSTS` 裡；任何路徑都一樣，curl 等程式也是，見[設定](configuration.md#接受的主機名稱)；或需要權杖的請求帶了一個以上的 `Authorization` 標頭：`{"detail": "請求只能帶一個 Authorization 標頭"}` |
-| 401 | 需要權杖卻沒有帶正確的權杖：`{"detail": "需要存取權杖"}` 與 `WWW-Authenticate: Bearer` |
-| 403 | 瀏覽器從其他網站送來的 `POST`、`PUT`、`PATCH`、`DELETE`：有 `Sec-Fetch-Site` 時它是 `cross-site` 或 `same-site`；以 http 從其他電腦開啟、瀏覽器不送這個標頭時，`Origin` 的主機名稱與埠號和 `Host` 不同、是 `null` 或格式不對。curl 等不帶 `Origin` 的程式不受影響。或用代理專用權杖做它不能做的事 |
+| 401 | 需要權杖卻沒有登入或帶正確的權杖：`{"detail": "需要存取權杖"}` 與 `WWW-Authenticate: Bearer`；或登入的帳號和 `X-ListenMiao-User` 不同，或帳號在請求處理到一半時被刪除 |
+| 403 | 瀏覽器從其他網站送來的 `POST`、`PUT`、`PATCH`、`DELETE`：有 `Sec-Fetch-Site` 時它是 `cross-site` 或 `same-site`；以 http 從其他電腦開啟、瀏覽器不送這個標頭時，`Origin` 的主機名稱與埠號和 `Host` 不同、是 `null` 或格式不對。curl 等不帶 `Origin` 的程式不受影響。或用代理專用權杖做它不能做的事，或這個帳號沒有[權限](#帳號與權限) |
 | 408 | 請求內容傳到一半，超過 60 秒沒有收到任何資料，或 60 秒後平均每秒仍不到 1 KB；服務停止接收並關閉連線，請重新送出 |
 | 411 | `POST`、`PUT`、`PATCH`、`DELETE` 用了分段傳送（`Transfer-Encoding`）；上傳檔案（`POST /api/jobs`、`POST /api/jobs/{id}/renders`）與 `POST /api/session` 沒有 `Content-Length` 也是 411 |
 | 413 | 請求內容超過上限，還沒讀內容就拒絕：`PUT /api/jobs/{id}/transcript` 約 20 MB，其他 JSON 請求約 1.3 MB，上傳檔案見各端點 |
 | 422 | 欄位缺少或型別錯誤，`detail` 是陣列，每項有 `type`、`loc`、`msg`，不會回傳送來的值；數字欄位不接受 `NaN` 與 `Infinity` |
 | 500 | 服務發生未預期的錯誤：`{"detail": "服務發生未預期的錯誤，原因記在服務日誌"}`，細節只記在日誌 |
-| 503 | 排隊中與上傳中的工作已達 `ASR_MAX_QUEUE`；上傳檔案的端點在讀取內容之前就檢查 |
-| 429 | 同一個來源位址（IPv6 以 /64 網段計算）一分鐘內權杖錯了 10 次（網頁登入與 `Authorization: Bearer` 合計），這一分鐘內這個位址帶 `Authorization: Bearer` 的請求一律拒絕，連正確的權杖也一樣；其他位址與已經登入的瀏覽器不受影響。服務在反向代理或 Docker 的連接埠轉送後面時，看到的來源位址可能都一樣 |
+| 503 | 排隊中與上傳中的工作已達 `ASR_MAX_QUEUE`（所有使用者合計）；上傳檔案的端點在讀取內容之前就檢查 |
+| 429 | 同一個來源位址（IPv6 以 /64 網段計算）一分鐘內權杖或密碼錯了 10 次（網頁登入、`Authorization: Bearer` 與 `/api/account` 底下要確認的 `current` 合計），這一分鐘內這個位址帶 `Authorization: Bearer` 的請求與需要 `current` 的操作一律拒絕，連正確的權杖也一樣；其他位址不受影響，已經登入的瀏覽器做其他事也不受影響。服務在反向代理或 Docker 的連接埠轉送後面時，看到的來源位址可能都一樣 |
 
 ## 一次完整的辨識
 
@@ -54,24 +80,34 @@ curl -o meeting.srt http://127.0.0.1:7860/api/jobs/<id>/export/srt
 | --- | --- | --- |
 | `GET` | [`/api/health`](#get-apihealth) | 服務是否正常運作 |
 | `GET` | [`/metrics`](#get-metrics) | 給監控系統抓取的指標 |
-| `POST` | [`/api/session`](#post-apisession) | 用存取權杖登入網頁 |
+| `POST` | [`/api/session`](#post-apisession) | 用權杖或帳號與密碼登入網頁 |
 | `DELETE` | [`/api/session`](#delete-apisession) | 登出網頁 |
-| `GET` | [`/api/sessions`](#get-apisessions) | 目前有幾個瀏覽器登入中 |
+| `GET` | [`/api/sessions`](#get-apisessions) | 自己的帳號目前有幾個瀏覽器登入中 |
 | `DELETE` | [`/api/sessions`](#delete-apisessions) | 登出其他瀏覽器 |
 | `POST` | [`/api/client-errors`](#post-apiclient-errors) | 網頁回報錯誤到日誌 |
+| `GET` | [`/api/account`](#get-apiaccount) | 自己的帳號 |
+| `PUT` | [`/api/account/password`](#put-apiaccountpassword) | 設定或更改自己的密碼 |
+| `POST` | [`/api/account/token`](#post-apiaccounttoken) | 換新自己的權杖 |
+| `POST` | [`/api/account/agent-token`](#post-apiaccountagent-token) | 產生自己的代理專用權杖 |
+| `DELETE` | [`/api/account/agent-token`](#delete-apiaccountagent-token) | 停用自己的代理專用權杖 |
+| `GET` | [`/api/users`](#get-apiusers) | 使用者清單 |
+| `POST` | [`/api/users`](#post-apiusers) | 新增使用者（管理員） |
+| `POST` | [`/api/users/{id}/reset`](#post-apiusersidreset) | 重設使用者的登入（管理員） |
+| `DELETE` | [`/api/users/{id}`](#delete-apiusersid) | 刪除使用者（管理員） |
 | `GET` | [`/api/config`](#get-apiconfig) | 模型、硬體與各項功能的狀態，匯出格式與上限 |
-| `GET` | [`/api/update`](#get-apiupdate) | 檢查有沒有新版 |
-| `POST` | [`/api/update`](#post-apiupdate) | 關閉服務並更新到最新版 |
-| `GET` | [`/api/performance`](#get-apiperformance) | 目前的記憶體與最近的辨識效能 |
-| `POST` | [`/api/hardware/retune`](#post-apihardwareretune) | 重新調校 |
-| `POST` | [`/api/hardware/settings`](#post-apihardwaresettings) | 改用另一個實測過的設定 |
-| `GET` | [`/api/glossary`](#get-apiglossary) | 讀取詞彙表（熱詞與取代規則） |
-| `PUT` | [`/api/glossary`](#put-apiglossary) | 儲存詞彙表 |
+| `GET` | [`/api/update`](#get-apiupdate) | 檢查有沒有新版（管理員） |
+| `POST` | [`/api/update`](#post-apiupdate) | 關閉服務並更新到最新版（管理員） |
+| `GET` | [`/api/performance`](#get-apiperformance) | 目前的記憶體與最近的辨識效能（管理員） |
+| `POST` | [`/api/hardware/retune`](#post-apihardwareretune) | 重新調校（管理員） |
+| `POST` | [`/api/hardware/settings`](#post-apihardwaresettings) | 改用另一個實測過的設定（管理員） |
+| `GET` | [`/api/glossary`](#get-apiglossary) | 讀取自己的詞彙表（熱詞與取代規則） |
+| `PUT` | [`/api/glossary`](#put-apiglossary) | 儲存自己的詞彙表 |
 | `POST` | [`/api/hotwords/count`](#post-apihotwordscount) | 計算熱詞的 token 數與上限 |
-| `GET` | [`/api/jobs`](#get-apijobs) | 列出保留中的工作 |
+| `GET` | [`/api/jobs`](#get-apijobs) | 列出看得到的工作 |
 | `POST` | [`/api/jobs`](#post-apijobs) | 建立辨識工作 |
 | `GET` | [`/api/jobs/{id}`](#get-apijobsid) | 查詢工作狀態與結果 |
 | `DELETE` | [`/api/jobs/{id}`](#delete-apijobsid) | 取消排隊中或處理中的工作 |
+| `PUT` | [`/api/jobs/{id}/sharing`](#put-apijobsidsharing) | 設定誰看得到這個工作 |
 | `PUT` | [`/api/jobs/{id}/transcript`](#put-apijobsidtranscript) | 用整份字幕取代結果 |
 | `PATCH` | [`/api/jobs/{id}/speakers/{speaker_id}`](#patch-apijobsidspeakersspeaker_id) | 替說話者改名 |
 | `PATCH` | [`/api/jobs/{id}/segments/{index}`](#patch-apijobsidsegmentsindex) | 修改一段字幕的文字 |
@@ -114,16 +150,21 @@ curl -o meeting.srt http://127.0.0.1:7860/api/jobs/<id>/export/srt
 
 ### POST /api/session
 
-**請求：** JSON `{"token": "<ASR_ACCESS_TOKEN 的值>"}`，權杖前後的空白與換行會先去掉。
+**請求：** JSON，兩種擇一，不能同時給：
+
+- `{"token": "<權杖>"}`：管理員用 `ASR_ACCESS_TOKEN` 的值，其他人用自己的個人權杖。前後的空白與換行會先去掉。
+- `{"name": "<帳號>", "password": "<密碼>"}`：用 [`PUT /api/account/password`](#put-apiaccountpassword) 設定過密碼的使用者；管理員沒有密碼。帳號不分大小寫；密碼分大小寫，前後的空白也算，全形與半形英數視為相同。
 
 **回應：**
-- 204：設定登入 cookie，`HttpOnly`、`SameSite=Strict`、保留 30 天。網頁以 HTTP 開啟時叫 `breeze_asr_session`；以 HTTPS 開啟時叫 `__Host-breeze_asr_session` 並加上 `Secure`。每次登入都是新的隨機值，不是權杖本身，同一個瀏覽器原本的登入同時失效；服務只在 `ASR_DATA_DIR/sessions.json` 存它的雜湊與到期時間，重新啟動後仍然有效，改掉 `ASR_ACCESS_TOKEN` 後全部失效。
-- 401：權杖不正確
-- 403：輸入的是 `ASR_AGENT_TOKEN`，代理專用權杖不能登入網頁
+- 204：設定登入 cookie，`HttpOnly`、`SameSite=Strict`、保留 30 天。網頁以 HTTP 開啟時叫 `breeze_asr_session`；以 HTTPS 開啟時叫 `__Host-breeze_asr_session` 並加上 `Secure`。每次登入都是新的隨機值，不是權杖本身，同一個瀏覽器原本的登入同時失效；服務只在 `ASR_DATA_DIR/sessions.json` 存它的雜湊、使用者編號與到期時間，重新啟動後仍然有效，改掉 `ASR_ACCESS_TOKEN` 後全部失效。
+- 401：權杖不正確，或帳號或密碼不正確（帳號不存在、還沒設定密碼也是同一則訊息）
+- 403：輸入的是代理專用權杖，它不能登入網頁
 - 404：服務沒有設定存取權杖（`ASR_ACCESS_TOKEN=off`）
 - 411：請求缺少 `Content-Length` 或用了分段傳送
 - 413：請求超過 4 KB；這個端點不需要權杖，所以還沒讀內容就拒絕
-- 429：同一個來源位址一分鐘內權杖錯了 10 次（網頁登入與 `Authorization: Bearer` 合計），這一分鐘內這個位址的登入一律拒絕，連正確的權杖也一樣
+- 422：不是上面兩種其中之一
+- 429：同一個來源位址一分鐘內權杖或密碼錯了 10 次（網頁登入與 `Authorization: Bearer` 合計），這一分鐘內這個位址的登入一律拒絕，連正確的也一樣；或同一個帳號一小時內密碼錯了 50 次（不分來源位址），暫時只能用權杖登入
+- 503：服務同時最多檢查 2 個密碼、再讓 4 個排隊；排隊滿了立刻回 503，排了 10 秒還沒輪到也一樣，請稍後再試，或改用權杖登入
 
 ### DELETE /api/session
 
@@ -136,12 +177,12 @@ curl -o meeting.srt http://127.0.0.1:7860/api/jobs/<id>/export/srt
 ### GET /api/sessions
 
 **回應：**
-- 200：`{"count": 2}`，目前登入中的瀏覽器數，包含送出這個請求的瀏覽器；服務不記錄是哪些裝置
+- 200：`{"count": 2}`，自己的帳號目前登入中的瀏覽器數，包含送出這個請求的瀏覽器；服務不記錄是哪些裝置
 - 404：服務沒有設定存取權杖（`ASR_ACCESS_TOKEN=off`）
 
 ### DELETE /api/sessions
 
-讓送出這個請求的瀏覽器以外的登入全部在服務端失效。用 `Authorization: Bearer` 呼叫而沒有帶登入 cookie 時，所有瀏覽器都會登出。代理專用權杖不能用。
+讓自己的帳號在其他瀏覽器的登入全部在服務端失效，別人的登入不受影響。用 `Authorization: Bearer` 呼叫而沒有帶登入 cookie 時，自己的所有瀏覽器都會登出。代理專用權杖不能用。
 
 **回應：**
 - 200：`{"count": 1}`，剩下幾個瀏覽器登入中
@@ -154,6 +195,93 @@ curl -o meeting.srt http://127.0.0.1:7860/api/jobs/<id>/export/srt
 **請求：** JSON `{"kind": "error", "message": "x is not defined", "source": "app.js:10:5"}`，三個欄位都必填。換行會併成一行，每欄只記前 1000 個字。
 
 **回應：** 204；整個服務一分鐘超過 30 則時回 429（沒有內容），這則不會記錄。
+
+## 帳號與使用者
+
+這一節的端點都不能用代理專用權杖（403）；`ASR_ACCESS_TOKEN` 是 `off` 時都回 404。使用者有 `id`（16 個十六進位字元）與 `name`（登入用的帳號）。服務把帳號存在 `ASR_DATA_DIR/users.json`，權杖只存 SHA-256 雜湊、密碼只存 scrypt 雜湊，所以新的權杖只在產生它的那個回應裡出現一次。
+
+需要 `current` 的請求要填目前的密碼或個人權杖，確認是本人。填錯回 403 與 `{"detail": "目前的密碼或權杖不正確"}`，也計入[登入](#post-apisession)的錯誤次數；次數太多回 429，密碼檢查太忙回 503。這個帳號的密碼錯太多次時，`current` 填正確的權杖仍然可以用。管理員的權杖在 `.env` 設定，用這些端點改會回 409；確認之後、寫入之前，密碼或權杖被別的請求改掉（例如管理員按了重設）時也回 409，沒有寫入。
+
+### GET /api/account
+
+**回應：** 200
+
+| 欄位 | 說明 |
+| --- | --- |
+| `id`、`name` | 自己的使用者編號與帳號；管理員是 `admin` 與「管理員」 |
+| `admin` | 是否是管理員 |
+| `has_password` | 是否設定了密碼；管理員一律是 `false` |
+| `has_agent_token` | 是否有代理專用權杖；管理員是有沒有設定 `ASR_AGENT_TOKEN` |
+
+### PUT /api/account/password
+
+設定後可以用帳號與密碼登入網頁，權杖仍然有效。成功後，這個帳號在其他瀏覽器的登入全部失效。
+
+**請求：** JSON `{"current": "<目前的密碼或權杖>", "password": "<新密碼>"}`
+
+**回應：**
+- 204：已儲存
+- 403：`current` 不正確
+- 409：送出請求的是管理員，或密碼或權杖剛才被改掉
+- 422：密碼不到 12 個字元、超過 128 個字元、包含自己的帳號（帳號不到 3 個字時不檢查），或很容易被猜到（判斷的規則同[存取權杖](configuration.md#存取權杖)的警告）
+- 429、503：見本節開頭
+
+### POST /api/account/token
+
+產生新的個人權杖。原本的權杖立即失效，這個帳號在其他瀏覽器的登入也全部失效；密碼與代理專用權杖不變。
+
+**請求：** JSON `{"current": "<目前的密碼或權杖>"}`
+
+**回應：**
+- 200：`{"token": "<新的權杖>"}`，43 個字元
+- 403、409、429、503：同 [`PUT /api/account/password`](#put-apiaccountpassword)
+
+### POST /api/account/agent-token
+
+產生自己的代理專用權杖，能做的事見[存取權杖](#存取權杖)。每個帳號只有一組，原本的代理專用權杖立即失效；個人權杖、密碼與瀏覽器的登入不變。
+
+**請求與回應：** 同 [`POST /api/account/token`](#post-apiaccounttoken)
+
+### DELETE /api/account/agent-token
+
+停用自己的代理專用權杖，不用再填 `current`。
+
+**回應：**
+- 204：已停用；沒有代理專用權杖時也一樣
+- 409：送出請求的是管理員，請改 `.env` 的 `ASR_AGENT_TOKEN`
+
+### GET /api/users
+
+**回應：** 200 `{"users": [...]}`，管理員以外的使用者，依新增的先後排列。每位登入的使用者都能讀，用來選[分享](#put-apijobsidsharing)的對象，每筆有 `id` 與 `name`；管理員還看得到 `created_at`（Unix 秒）、`has_password`、`has_agent_token`。
+
+### POST /api/users
+
+只有管理員能用。
+
+**請求：** JSON `{"name": "陳美玲"}`。帳號的全形英數會轉成半形，連續空白合併成一個空格，最多 32 個字；不能和別人相同（不分大小寫），也不能是 `admin` 或「管理員」。
+
+**回應：**
+- 201：`{"user": {"id", "name", "created_at", "has_password", "has_agent_token"}, "token": "<這個人的權杖>"}`，請把權杖交給對方
+- 403：不是管理員
+- 422：帳號空白、太長或已經有人用，或已達 200 位使用者
+
+### POST /api/users/{id}/reset
+
+只有管理員能用，給忘記密碼或弄丟權杖的人。原本的權杖、密碼與代理專用權杖都失效，這個人的所有瀏覽器都要重新登入；工作、詞彙表與分享設定不變。不用帶內容。
+
+**回應：**
+- 200：格式同 [`POST /api/users`](#post-apiusers)，`token` 是新的權杖
+- 403：不是管理員
+- 404：找不到這位使用者
+
+### DELETE /api/users/{id}
+
+只有管理員能用，無法復原。這個人的權杖與登入立即失效，工作（處理中的會先取消）、逐字稿、燒好的影片與詞彙表一起刪除；登入紀錄、排隊中工作的錄音、逐字稿或詞彙表刪不掉時回 500，使用者還留在清單裡，可以再刪一次；燒好的影片刪不掉時（例如正在下載）仍回 200，服務會在背景重試到刪除為止；處理中工作的錄音刪不掉時也回 200，只記在日誌，下次啟動服務時刪除；他記住的聲音留在共用的語者庫，之後只有管理員能刪除。
+
+**回應：**
+- 200：刪除後的清單，格式同 [`GET /api/users`](#get-apiusers)
+- 403：不是管理員
+- 404：找不到這位使用者
 
 ## 設定與更新
 
@@ -168,56 +296,63 @@ curl -o meeting.srt http://127.0.0.1:7860/api/jobs/<id>/export/srt
 | `hardware` | 調校狀態（`state`：`starting`、`tuning`、`ready`、`failed`、`not_needed`）、使用中的設定與實測紀錄 |
 | `speakers` | 分辨說話者模型的狀態、`max_speakers`、`max_name_length`；沒有提供這個功能時是 `null` |
 | `punctuation` | 標點模型的狀態（`state`：`downloading`、`ready`、`failed`）；沒有提供這個功能時是 `null` |
-| `watch` | 監看資料夾的設定與狀態（`directory`、`model`、`speakers`、`punctuation`、`formats`、處理中的 `active`、已完成的 `processed`、`error`）；沒有監看時是 `null` |
+| `watch` | 監看資料夾的設定與狀態（`directory`、`model`、`speakers`、`punctuation`、`formats`、處理中的 `active`、已完成的 `processed`、`error`）；沒有監看，或不是管理員與 `ASR_AGENT_TOKEN` 送出的請求時是 `null` |
 | `formats` | 可匯出的格式 |
-| `login` | 服務是否要求存取權杖（`ASR_ACCESS_TOKEN` 不是 `off`）；網頁依此決定要不要顯示「登出」 |
+| `login` | 服務是否要求存取權杖（`ASR_ACCESS_TOKEN` 不是 `off`）；網頁依此決定要不要顯示帳號 |
+| `user` | 送出請求的帳號：`id`、`name`、`admin`（能不能做管理員的事）。用 `ASR_AGENT_TOKEN` 時 `id` 是 `admin`，但 `admin` 是 `false` |
+| `sharing` | 除了自己與管理員，還有沒有其他使用者；網頁依此決定要不要顯示「分享」 |
 | `max_upload_mb`、`max_audio_seconds` | 上傳上限 |
 | `max_text_length`、`max_hotwords_length` | 一段字幕、熱詞的字數上限 |
 | `version` | `current`：服務的版本；`released`：CHANGELOG 記載的發布日期，找不到時是 `null` |
 
 ### GET /api/update
 
-服務這時才連到 GitHub 查詢最新的正式版，平常不會連線。代理專用權杖不能用，回 403。
+服務這時才連到 GitHub 查詢最新的正式版，平常不會連線。只有管理員能用。
 
 **回應：**
 - 200：`current`、`latest`、`newer`（最新版是否比較新）、`published`、`url`（Release 頁面）、`how`（不能從網頁更新時的原因與做法：用 git 取得、Docker、不是由啟動腳本啟動；可以更新時是 `null`）
+- 403：不是管理員，或用了代理專用權杖
 - 502：連不上 GitHub，或 GitHub 回應錯誤
 
 ### POST /api/update
 
-記下更新要求後關閉服務，由啟動腳本下載新版、核對 SHA-256、換上新版的檔案並重裝套件，再重新啟動。過程與保留哪些檔案見[更新版本](deployment.md#更新版本)。
+記下更新要求後關閉服務，由啟動腳本下載新版、核對 SHA-256、換上新版的檔案並重裝套件，再重新啟動。過程與保留哪些檔案見[更新版本](deployment.md#更新版本)。只有管理員能用。
 
 **回應：**
 - 202：`{"restarting": true}`，服務隨即關閉
-- 409：不能從網頁更新（原因同 `GET /api/update` 的 `how`），或還有辨識、燒錄工作在進行
+- 403：不是管理員，或用了代理專用權杖
+- 409：不能從網頁更新（原因同 `GET /api/update` 的 `how`），或還有上傳、辨識、燒錄在進行
 
 ## 硬體
 
 ### GET /api/performance
 
-每次辨識成功都會記下一筆效能紀錄，存在 `ASR_DATA_DIR/performance.json`，保留最近 200 筆，重新啟動服務後還在。失敗或取消的工作不記錄；紀錄不含檔名與工作編號。
+每次辨識成功都會記下一筆效能紀錄，存在 `ASR_DATA_DIR/performance.json`，保留最近 200 筆，重新啟動服務後還在。失敗或取消的工作不記錄；紀錄不含檔名與工作編號。只有管理員與 `ASR_AGENT_TOKEN` 能讀。
 
 **回應：**
 - 200：
   - `memory`：讀取當下的 `inference_bytes`（推論子行程使用的記憶體，子行程沒在執行時是 `null`，包括閒置超過 `ASR_MODEL_IDLE_SECONDS` 而結束的時候）、`available_bytes`、`total_bytes`（系統可用與全部的記憶體）
   - `runs`：辨識紀錄，最新的在前。每筆有 `finished_at`（Unix 秒）、`model`、`settings`（當時的推論設定，例如 `OpenVINO・GPU・int8`）、`audio_seconds`、`processing_seconds`（只算辨識，不含分辨說話者與自動標點）、`process_memory_bytes`、`available_memory_bytes`（辨識完成時推論子行程使用的、系統還能使用的記憶體）、`on_battery`（沒有電池或讀不到時是 `null`）。轉呼叫外部服務的模型，`settings` 與 `process_memory_bytes` 是 `null`
+- 403：不是管理員的帳號
 
 ### POST /api/hardware/retune
 
-重新偵測硬體，把預設模型重新轉成要實測的權重格式並實測（Core i7-9700 上約 7–9 分鐘，Core Ultra 7 155U 上約 7 分鐘），期間無法辨識。調校的做法見[運作方式](how-it-works.md#自動調校)。
+重新偵測硬體，把預設模型重新轉成要實測的權重格式並實測（Core i7-9700 上約 7–9 分鐘，Core Ultra 7 155U 上約 7 分鐘），期間無法辨識。調校的做法見[運作方式](how-it-works.md#自動調校)。只有管理員能用。
 
 **回應：**
 - 202：新的調校狀態
+- 403：不是管理員，或用了代理專用權杖
 - 409：還有工作在排隊或處理中，或正在調校中
 
 ### POST /api/hardware/settings
 
 **請求：** JSON `{"label": "Intel(R) UHD Graphics 630 (iGPU)（OpenVINO GPU・int8）"}`，`label` 取自 `GET /api/config` 的 `hardware.tuning.candidates[].label`。
 
-只能選實測時跑得起來的項目（錯誤率不合格的也可以選）。服務會依該項目量到的記憶體重新決定常駐模型數，寫回硬體設定檔，再重新啟動推論子行程；該格式已被調校清掉時，第一次使用會重新轉換。
+只有管理員能用。只能選實測時跑得起來的項目（錯誤率不合格的也可以選）。服務會依該項目量到的記憶體重新決定常駐模型數，寫回硬體設定檔，再重新啟動推論子行程；該格式已被調校清掉時，第一次使用會重新轉換。
 
 **回應：**
 - 202：新的硬體狀態
+- 403：不是管理員，或用了代理專用權杖
 - 409：還有工作在排隊或處理中，或推論設定還沒就緒
 - 422：設定檔沒有實測紀錄、找不到這個設定，或它實測時無法執行
 
@@ -225,17 +360,19 @@ curl -o meeting.srt http://127.0.0.1:7860/api/jobs/<id>/export/srt
 
 ### GET /api/glossary
 
-**回應：** 200 `{"hotwords": "…", "replacements": [{"find": "嗯，", "replace": ""}]}`，還沒存過時兩者都是空的。`glossary.json` 被手動改壞或服務讀不到時回 422，`detail` 說明原因。
+讀取自己的詞彙表。管理員的存在 `ASR_DATA_DIR/glossary.json`，其他使用者的存在 `ASR_DATA_DIR/glossaries/<使用者編號>.json`。
+
+**回應：** 200 `{"hotwords": "…", "replacements": [{"find": "嗯，", "replace": ""}]}`，還沒存過時兩者都是空的。檔案被手動改壞或服務讀不到時回 422，`detail` 說明原因。
 
 ### PUT /api/glossary
 
-整份取代詞彙表，JSON 格式同上。
+整份取代自己的詞彙表，JSON 格式同上。
 
 - 熱詞最多 1000 字。
 - 取代規則最多 500 條；`find` 不可空白，`find` 與 `replace` 各最多 100 字；`replace` 可以是空字串（刪掉那段文字）；兩者相同的規則會略過。
 - 連續空白與換行會合併成一個空格。
 
-取代規則會自動套用到之後完成的辨識結果（在加標點之前）：每個位置只套清單裡第一條符合的規則，取代後的文字不會再被其他規則取代。已有的結果不受影響。
+取代規則會自動套用到這個帳號之後完成的辨識結果（在加標點之前）：每個位置只套清單裡第一條符合的規則，取代後的文字不會再被其他規則取代。已有的結果不受影響。監看資料夾的工作屬於管理員，用管理員的詞彙表。
 
 **回應：**
 - 200：儲存後的詞彙表
@@ -254,7 +391,7 @@ curl -o meeting.srt http://127.0.0.1:7860/api/jobs/<id>/export/srt
 
 ### GET /api/jobs
 
-**回應：** 200 `{"jobs": [...]}`，最新的在前。每筆有 `id`、`model`、`filename`、`audio_seconds`、`status`、`stage`、`created_at`、`finished_at`，以及完成後的段數 `segments`（還沒完成是 `null`）。
+**回應：** 200 `{"jobs": [...]}`，看得到的工作：自己送出的，以及公開或分享給自己的；管理員看得到所有工作。最新的在前。每筆有 `id`、`model`、`filename`、`audio_seconds`、`status`、`stage`、`created_at`、`finished_at`，完成後的段數 `segments`（還沒完成是 `null`），以及送出的人 `owner`（`id`、`name`）與 `mine`（是不是自己的工作）。
 
 ### POST /api/jobs
 
@@ -269,16 +406,16 @@ curl -o meeting.srt http://127.0.0.1:7860/api/jobs/<id>/export/srt
 | `file` | 是 | 音訊或影片檔。服務依內容判斷格式，只接受 WAV、W64、MP3、FLAC、Ogg（含 Opus）、Matroska／WebM、MP4／MOV／M4A、AAC、AMR、ASF（WMA、WMV）、AIFF、CAF、AVI、FLV、MPEG-PS、MPEG-TS、AC-3、E-AC-3、WavPack、APE，其他格式（例如播放清單）回 422 |
 
 **回應：**
-- 202：工作狀態（格式同 [`GET /api/jobs/{id}`](#get-apijobsid)），另多一個 `waveform`：整段音訊等分成 4000 格、每格的峰值（0–1），瀏覽器無法自行解碼時網頁用它畫波形
+- 202：工作狀態，工作屬於送出請求的帳號（格式同 [`GET /api/jobs/{id}`](#get-apijobsid)），另多一個 `waveform`：整段音訊等分成 4000 格、每格的峰值（0–1），瀏覽器無法自行解碼時網頁用它畫波形
 - 400：不支援的模型，`speakers`、`punctuation` 不合法，這個服務沒有提供要求的功能，或表單超過 4 個文字欄位、1 個檔案或單一文字欄位 64 KB
 - 411：請求缺少 `Content-Length` 或用了分段傳送
 - 413：檔案超過 `ASR_MAX_UPLOAD_MB`
 - 422：無法解碼、音訊超過 `ASR_MAX_AUDIO_SECONDS`、熱詞太長，或轉呼叫外部服務的模型給了熱詞
-- 503：排隊的工作已達 `ASR_MAX_QUEUE`
+- 503：排隊的工作已達 `ASR_MAX_QUEUE`，所有使用者合計
 
 ### GET /api/jobs/{id}
 
-**回應：** 200，或 404（找不到或已過期）
+**回應：** 200，或 404（找不到、看不到或已過期）
 
 | 欄位 | 說明 |
 | --- | --- |
@@ -286,7 +423,10 @@ curl -o meeting.srt http://127.0.0.1:7860/api/jobs/<id>/export/srt
 | `status` | `queued`、`running`、`succeeded`、`failed`、`cancelled` |
 | `stage` | 處理中的階段：`preparing`、`loading`、`transcribing`、`punctuating`、`diarizing` |
 | `speakers_mode` | 建立時的 `speakers` |
-| `punctuation`、`hotwords` | 建立時是否自動加標點、使用的熱詞 |
+| `punctuation` | 建立時是否自動加標點 |
+| `hotwords` | 使用的熱詞，空字串表示沒有用；只有送出工作的人與管理員看得到，其他人看到的是 `null` |
+| `owner`、`mine` | 送出工作的人（`id`、`name`）、是不是自己的工作；`mine` 是 `false` 時不能修改 |
+| `sharing` | 分享設定：`public`（是否公開給所有使用者）與 `users`（指定的人，每位有 `id`、`name`）；只有送出工作的人與管理員看得到，其他人看到的是 `null` |
 | `created_at`、`finished_at` | Unix 時間 |
 | `error` | 失敗原因 |
 | `queue_position`、`jobs_ahead` | 只在排隊中出現 |
@@ -312,16 +452,32 @@ curl -o meeting.srt http://127.0.0.1:7860/api/jobs/<id>/export/srt
 
 ### DELETE /api/jobs/{id}
 
-排隊中的工作立即取消。處理中的工作會結束推論子行程再重新啟動，狀態稍後變成 `cancelled`。
+排隊中的工作立即取消。處理中的工作會結束推論子行程再重新啟動，狀態稍後變成 `cancelled`。送出工作的人與管理員能取消。
 
 **回應：**
 - 200：工作狀態
+- 403：看得到這個工作，但不是送出的人或管理員
 - 404：找不到工作
 - 409：工作已經結束
 
+### PUT /api/jobs/{id}/sharing
+
+整份取代分享設定，只有送出工作的人能用。看得到的人能查看、匯出與燒錄字幕，不能修改或取消。排隊中、處理中與已結束的工作都能設定；不會改變 `revision`，也不會延長保留時間。
+
+**請求：** JSON `{"public": false, "users": ["a17f3c5e9b20d864"]}`，兩個欄位都必填
+
+- `public` 是 `true` 時，這個服務的所有使用者登入後都看得到；沒有登入的人還是看不到。
+- `users` 是分享對象的編號，取自 [`GET /api/users`](#get-apiusers)，`public` 是 `true` 時也會照樣存起來。自己的編號會略過；管理員本來就看得到所有工作，不能放進去。
+
+**回應：**
+- 200：更新後的工作狀態，新的設定在 `sharing`
+- 403：看得到這個工作，但不是送出的人
+- 404：找不到工作
+- 422：有不存在的使用者，或超過 200 人
+
 ### PUT /api/jobs/{id}/transcript
 
-網頁的改文字、改時間、分割、合併、刪除、改說話者、合併說話者、尋找取代與復原都送這個請求；只有「說話者」面板改名字用 [`PATCH …/speakers/{speaker_id}`](#patch-apijobsidspeakersspeaker_id)。
+網頁的改文字、改時間、分割、合併、刪除、改說話者、合併說話者、尋找取代與復原都送這個請求；只有「說話者」面板改名字用 [`PATCH …/speakers/{speaker_id}`](#patch-apijobsidspeakersspeaker_id)。只有送出工作的人能用，管理員也不能改別人的字幕。
 
 **請求：** JSON
 
@@ -342,35 +498,38 @@ curl -o meeting.srt http://127.0.0.1:7860/api/jobs/<id>/export/srt
 
 **回應：**
 - 200：更新後的工作狀態
-- 404：找不到工作
+- 403：看得到這個工作，但不是送出的人
+- 404：找不到工作，或還沒有辨識結果
 - 409：`revision` 不符
 - 422：內容不合法；`segments` 與 `speakers` 各自只回報第一個格式錯誤
 
 ### PATCH /api/jobs/{id}/speakers/{speaker_id}
 
-改名不會延長結果的保留時間；修改字幕才會從那時重新起算。
+只有送出工作的人能用。改名不會延長結果的保留時間；修改字幕才會從那時重新起算。
 
 **請求：** JSON `{"name": "王小明"}`
 
 **回應：**
 - 200：更新後的工作狀態
-- 404：找不到工作或說話者
+- 403：看得到這個工作，但不是送出的人
+- 404：找不到工作或說話者，或還沒有辨識結果
 - 422：名字空白或超過 40 字
 
 ### PATCH /api/jobs/{id}/segments/{index}
 
-修改第 `index` 段（從 0 起算）的文字。連續空白與換行會合併成一個空格；時間不能改，要改時間、分割或合併用 [`PUT /api/jobs/{id}/transcript`](#put-apijobsidtranscript)。結果的 `text` 與之後下載的檔案都會用修改後的文字。
+修改第 `index` 段（從 0 起算）的文字，只有送出工作的人能用。連續空白與換行會合併成一個空格；時間不能改，要改時間、分割或合併用 [`PUT /api/jobs/{id}/transcript`](#put-apijobsidtranscript)。結果的 `text` 與之後下載的檔案都會用修改後的文字。
 
 **請求：** JSON `{"text": "修正後的字幕"}`
 
 **回應：**
 - 200：更新後的工作狀態
-- 404：找不到工作或這一段
+- 403：看得到這個工作，但不是送出的人
+- 404：找不到工作或這一段，或還沒有辨識結果
 - 422：空白或超過 500 字
 
 ### GET /api/jobs/{id}/export/{fmt}
 
-以附件下載，檔名沿用上傳的檔名。`fmt` 是下列其中一種：
+以附件下載，檔名沿用上傳的檔名。看得到這個工作的人都能下載。`fmt` 是下列其中一種：
 
 | 格式 | 內容 |
 | --- | --- |
@@ -390,7 +549,7 @@ curl -o meeting.srt http://127.0.0.1:7860/api/jobs/<id>/export/srt
 
 ### POST /api/jobs/{id}/renders
 
-把目前已儲存的字幕燒進影片畫面。輸出是 H.264／AAC 的 MP4，字幕樣式同 ASS 匯出，畫布與斷行依這次上傳的影片尺寸計算；一次燒一支，其他排隊。
+把目前已儲存的字幕燒進影片畫面。輸出是 H.264／AAC 的 MP4，字幕樣式同 ASS 匯出，畫布與斷行依這次上傳的影片尺寸計算；一次燒一支，其他排隊。看得到這個工作的人都能燒錄，燒錄工作屬於送出燒錄的人。
 
 **請求：** `multipart/form-data`，欄位 `file` 是這份字幕的原始影片，長度必須和辨識時的音訊相差 2 秒以內。
 
@@ -401,13 +560,13 @@ curl -o meeting.srt http://127.0.0.1:7860/api/jobs/<id>/export/srt
 - 411：請求缺少 `Content-Length` 或用了分段傳送
 - 413：檔案超過 `ASR_MAX_UPLOAD_MB`
 - 422：檔案沒有影像（只有封面圖的音訊檔也算）、讀不到長度、長度不符，讀不到影格，或每秒像素數（寬 × 高 × 實際讀到的平均影格率，低於 24 時以 24 計算）超過 `ASR_MAX_RENDER_PIXELS`
-- 503：排隊中與上傳中的燒錄工作已達 `ASR_MAX_QUEUE`
+- 503：排隊中與上傳中的燒錄工作已達 `ASR_MAX_QUEUE`，所有使用者合計
 
-燒錄超過影片長度的 `ASR_RENDER_TIMEOUT_RATIO` 倍（再加 60 秒）還沒完成時中止，狀態變成 `failed`。燒好的影片最多保留 `ASR_MAX_QUEUE` 支，超過時刪除最舊的。
+燒錄超過影片長度的 `ASR_RENDER_TIMEOUT_RATIO` 倍（再加 60 秒）還沒完成時中止，狀態變成 `failed`。燒好的影片所有使用者合計最多保留 `ASR_MAX_QUEUE` 支，超過時刪除影片最多的那位使用者最舊的一支。
 
 ### GET /api/renders/{id}
 
-燒好的影片和辨識結果一樣保留 `ASR_JOB_TTL_SECONDS`；服務重新啟動時會清掉。
+燒好的影片和辨識結果一樣保留 `ASR_JOB_TTL_SECONDS`；服務重新啟動時會清掉。查詢、取消與下載都只有送出燒錄的人與管理員能用，其他人回 404。
 
 **回應：**
 - 200：燒錄狀態（欄位同上），`status` 是 `queued`、`running`、`cancelling`、`succeeded`、`failed`、`cancelled`，`progress` 是 0–1
@@ -433,28 +592,34 @@ curl -o meeting.srt http://127.0.0.1:7860/api/jobs/<id>/export/srt
 
 ### GET /api/voices
 
+所有使用者共用同一份語者庫。
+
 **回應：**
-- 200：`{"voices": [...]}`，每筆有 `id`、`name`、`samples`、`outdated`、`created_at`、`updated_at`，不含聲紋本身
+- 200：`{"voices": [...]}`，每筆有 `id`、`name`、`samples`、`outdated`、`created_at`、`updated_at`、`owner`（第一個記住這個聲音的人，有 `id`、`name`）與 `removable`（自己能不能刪除它），不含聲紋本身
 - 404：沒有提供分辨說話者
 
 ### POST /api/voices
 
-把某個結果裡的說話者以目前的名字記進語者庫，同名的人會累加聲紋。
+把某個結果裡的說話者以目前的名字記進語者庫，同名的人會累加聲紋。只有送出工作的人能記住裡面的聲音；第一個記住這個名字的人是 `owner`，別人之後累加聲紋時不會改變。
 
-語者庫已有同名的人、而這段聲音卻比較像語者庫裡的另一個人時，先回 409 而不寫入，避免把別人的聲音混進去；確定是本人就帶 `"confirm": true` 再送一次。比較時不算同一場錄音裡其他說話者記下的聲紋。
+語者庫已有同名的人、而這段聲音卻比較像語者庫裡的另一個人時，先回 409 而不寫入，避免把別人的聲音混進去；確定是本人就帶 `"confirm": true` 再送一次。比較時不算同一場錄音裡其他說話者記下的聲紋。同名的聲音是別人記住的、而且和這段聲音的相似度不到 `match_threshold` 時也一樣先回 409：可能是同名的另一個人，請換一個名字。
 
 **請求：** JSON `{"job_id": "…", "speaker_id": "S1"}`；可加 `"confirm": true`，沒帶就是 `false`
 
 **回應：**
 - 201：`{"voice": {"id", "name", "samples"}, "job": 更新後的工作狀態}`
-- 404：找不到工作或說話者，或這位說話者沒有聲紋（手動新增的說話者，見 `voiceprint_speakers`）
-- 409：這段聲音比較像語者庫裡的另一個人，`detail` 寫明是誰與兩邊的相似度；沒有寫入
+- 403：看得到這個工作，但不是送出的人
+- 404：找不到工作或說話者，還沒有辨識結果，或這位說話者沒有聲紋（手動新增的說話者，見 `voiceprint_speakers`）
+- 409：這段聲音比較像語者庫裡的另一個人，或和別人記住的同名聲音不像，`detail` 寫明是誰與相似度；沒有寫入
 - 422：說話者還是預設名字，請先取名
 
 ### DELETE /api/voices/{id}
 
+只有第一個記住這個聲音的人（`owner`）與管理員能用。
+
 **回應：**
 - 200：刪除後的清單 `{"voices": [...]}`
+- 403：不是 `owner` 或管理員，或用了代理專用權杖
 - 404：語者庫裡沒有這個人
 
 ---

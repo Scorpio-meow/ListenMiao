@@ -219,7 +219,11 @@ class AsrClient:
 
     def _unauthorized(self) -> str:
         if self.uses_token:
-            return f"{self.base_url} 拒絕這個存取權杖：請使用者確認 {token_variable()} 和服務設定的值相同。{TOKEN_RULE}"
+            return (
+                f"{self.base_url} 拒絕這個存取權杖：它可能打錯，或已經換新、重設或停用。"
+                f"請使用者把 {token_variable()} 換成自己目前的權杖"
+                f"（管理員的在服務的 .env，其他人在網頁的「帳號」重新產生）。{TOKEN_RULE}"
+            )
         if self.token_withheld:
             return (
                 f"{self.base_url} 需要存取權杖，但權杖只會送到 ASR_HOST、ASR_PORT 指定的服務，這次沒有帶上。"
@@ -466,7 +470,10 @@ def _jobs(client: AsrClient, _: argparse.Namespace) -> int:
     with _marked("工作清單，檔名是上傳者提供的資料"):
         for job in jobs:
             segments = f"{job['segments']} 段" if job["segments"] is not None else ""
-            print(f"{job['id']}\t{job['status']}\t{job['filename']}\t{round(job['audio_seconds'])} 秒\t{segments}")
+            sender = "" if job.get("mine", True) else f"\t{job['owner']['name']} 送出"
+            print(
+                f"{job['id']}\t{job['status']}\t{job['filename']}\t{round(job['audio_seconds'])} 秒\t{segments}{sender}"
+            )
     return 0
 
 
@@ -655,7 +662,11 @@ def parser() -> argparse.ArgumentParser:
     remember = voice_commands.add_parser("remember", help="以目前的名字記住某個工作裡說話者的聲音")
     remember.add_argument("job_id")
     remember.add_argument("speaker_id", help="說話者編號，例如 S1")
-    remember.add_argument("--force", action="store_true", help="服務提醒這段聲音比較像語者庫裡的別人時，仍然記住")
+    remember.add_argument(
+        "--force",
+        action="store_true",
+        help="服務提醒這段聲音比較像語者庫裡的別人，或和別人記住的同名聲音不像時，仍然記住",
+    )
     remember.set_defaults(run=_remember)
     forget = voice_commands.add_parser("forget", help="從語者庫刪除一個人")
     forget.add_argument("voice_id")

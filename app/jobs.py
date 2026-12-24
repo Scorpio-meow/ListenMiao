@@ -15,7 +15,8 @@ from enum import StrEnum
 from pathlib import Path
 
 from .files import write_atomic
-from .glossary import GlossaryError, GlossaryStore
+from .glossary import Glossaries, GlossaryError
+from .identity import ADMIN_ID, Principal
 from .inference import InferenceClient, InferenceError
 from .logsetup import remove_tree
 from .punctuation import PunctuationError, PunctuationService
@@ -78,6 +79,10 @@ class Job:
     speakers_mode: str
     punctuation: bool
     hotwords: str
+    owner: str
+    public: bool = False
+    shared_with: frozenset[str] = frozenset()
+    discard: bool = False
     created_at: float = field(default_factory=time.time)
     status: JobStatus = JobStatus.QUEUED
     stage: str | None = None
@@ -104,6 +109,9 @@ class Job:
         last_change = self.edited_at or self.finished_at
         return self.done and last_change is not None and last_change < cutoff
 
+    def readable_by(self, viewer: Principal) -> bool:
+        return viewer.admin or viewer.id == self.owner or self.public or viewer.id in self.shared_with
+
 
 @dataclass(frozen=True)
 class JobStats:
@@ -121,7 +129,7 @@ class JobQueue:
         inference: InferenceClient,
         speakers: SpeakerService | None,
         punctuation: PunctuationService | None,
-        glossary: GlossaryStore,
+        glossaries: Glossaries,
         work_dir: Path,
         results_dir: Path,
         max_queue: int,
@@ -130,7 +138,7 @@ class JobQueue:
         self._inference = inference
         self._speakers = speakers
         self._punctuation = punctuation
-        self._glossary = glossary
+        self._glossaries = glossaries
         self._work_dir = work_dir
         self._results_dir = results_dir
         self._max_queue = max_queue
@@ -178,6 +186,9 @@ class JobQueue:
             "speakers_mode": job.speakers_mode,
             "punctuation": job.punctuation,
             "hotwords": job.hotwords,
+            "owner": job.owner,
+            "public": job.public,
+            "shared_with": sorted(job.shared_with),
             "created_at": job.created_at,
             "finished_at": job.finished_at,
             "edited_at": job.edited_at,
@@ -209,6 +220,9 @@ class JobQueue:
                     speakers_mode=record.get("speakers_mode", SPEAKERS_OFF),
                     punctuation=record.get("punctuation", False),
                     hotwords=record.get("hotwords", ""),
+                    owner=record.get("owner", ADMIN_ID),
+                    public=record.get("public", False),
+                    shared_with=frozenset(record.get("shared_with", [])),
                     created_at=record["created_at"],
                     status=JobStatus.SUCCEEDED,
                     finished_at=record["finished_at"],
@@ -261,6 +275,7 @@ class JobQueue:
         speakers_mode: str,
         punctuation: bool,
         hotwords: str,
+        owner: str,
     ) -> Job:
         job_id = secrets.token_hex(16)
         audio_path = self._work_dir / f"{job_id}.f32"
@@ -281,13 +296,15 @@ class JobQueue:
                 speakers_mode=speakers_mode,
                 punctuation=punctuation,
                 hotwords=hotwords,
+                owner=owner,
             )
             self._jobs[job_id] = job
             self._pending.append(job_id)
             self._cond.notify()
         log.info(
-            "工作 %s 排入佇列：%s（%.1f 秒）→ %s，說話者 %s，標點 %s，熱詞 %d 字",
+            "工作 %s 由使用者 %s 排入佇列：%s（%.1f 秒）→ %s，說話者 %s，標點 %s，熱詞 %d 字",
             job_id,
+            owner,
             filename,
             audio_seconds,
             model_id,
@@ -319,9 +336,10 @@ class JobQueue:
         with self._cond:
             return self._jobs.get(job_id)
 
-    def summaries(self) -> list[dict]:
+    def summaries(self, viewer: Principal) -> list[dict]:
         with self._cond:
-            jobs = sorted(self._jobs.values(), key=lambda j: j.created_at, reverse=True)
+            readable = [j for j in self._jobs.values() if j.readable_by(viewer)]
+            jobs = sorted(readable, key=lambda j: j.created_at, reverse=True)
             return [
                 {
                     "id": j.id,
@@ -333,6 +351,8 @@ class JobQueue:
                     "created_at": j.created_at,
                     "finished_at": j.finished_at,
                     "segments": len(j.transcript.segments) if j.transcript is not None else None,
+                    "owner": j.owner,
+                    "mine": j.owner == viewer.id,
                 }
                 for j in jobs
             ]
@@ -364,7 +384,10 @@ class JobQueue:
                 job.status = JobStatus.CANCELLED
                 job.finished_at = time.time()
                 self._record_finished(job)
-                job.audio_path.unlink(missing_ok=True)
+                try:
+                    job.audio_path.unlink(missing_ok=True)
+                except OSError as exc:
+                    log.warning("無法刪除工作 %s 的錄音：%s", job_id, exc)
                 log.info("工作 %s 已取消", job_id)
                 return True
             if job.cancel_requested:
@@ -380,6 +403,45 @@ class JobQueue:
         self._inference.cancel(job_id)
         return True
 
+    def share(self, job_id: str, public: bool, shared_with: frozenset[str]) -> Job | None:
+        with self._cond:
+            job = self._jobs.get(job_id)
+            if job is None:
+                return None
+            before = (job.public, job.shared_with)
+            job.public, job.shared_with = public, shared_with
+            if job.transcript is not None and job.status is JobStatus.SUCCEEDED:
+                try:
+                    self._persist(job)
+                except BaseException:
+                    job.public, job.shared_with = before
+                    raise
+        log.info("工作 %s 的分享設定改成：%s，指定 %d 人", job_id, "公開" if public else "不公開", len(shared_with))
+        return job
+
+    def _drop(self, job: Job) -> None:
+        self._jobs.pop(job.id, None)
+        try:
+            self._result_path(job.id).unlink(missing_ok=True)
+        except OSError:
+            log.exception("無法刪除工作 %s 的結果", job.id)
+
+    def remove_owner(self, owner: str) -> None:
+        with self._cond:
+            owned = [job for job in self._jobs.values() if job.owner == owner]
+            for job in owned:
+                job.discard = True
+        for job in owned:
+            self.cancel(job.id)
+        with self._cond:
+            for job in owned:
+                if job.finished_at is not None:
+                    job.audio_path.unlink(missing_ok=True)
+                    self._result_path(job.id).unlink(missing_ok=True)
+                    self._jobs.pop(job.id, None)
+        if owned:
+            log.info("刪除使用者 %s 的 %d 筆工作", owner, len(owned))
+
     def _finished(self, job_id: str) -> Job:
         job = self._jobs.get(job_id)
         if job is None or job.transcript is None:
@@ -394,10 +456,11 @@ class JobQueue:
         self._change(job, replace(job.transcript, speakers=updated), job.edited_at)
 
     def _change(self, job: Job, transcript: Transcript, edited_at: float | None) -> None:
+        self._store(job, transcript, job.revision + 1, edited_at)
+
+    def _store(self, job: Job, transcript: Transcript, revision: int, edited_at: float | None) -> None:
         before = (job.transcript, job.revision, job.edited_at)
-        job.transcript = transcript
-        job.revision += 1
-        job.edited_at = edited_at
+        job.transcript, job.revision, job.edited_at = transcript, revision, edited_at
         try:
             self._persist(job)
         except BaseException:
@@ -481,11 +544,14 @@ class JobQueue:
         with self._cond:
             affected = 0
             for job in self._jobs.values():
-                speakers = job.transcript.speakers if job.transcript is not None else None
-                for speaker in speakers or []:
-                    if speaker.voice_id == voice_id:
-                        self._update_speaker(job, speaker.id, voice_id=None, similarity=None)
-                        affected += 1
+                speakers = (job.transcript.speakers if job.transcript is not None else None) or []
+                linked = sum(1 for speaker in speakers if speaker.voice_id == voice_id)
+                if linked:
+                    updated = [
+                        replace(s, voice_id=None, similarity=None) if s.voice_id == voice_id else s for s in speakers
+                    ]
+                    self._store(job, replace(job.transcript, speakers=updated), job.revision, job.edited_at)
+                    affected += linked
         if affected:
             log.info("語者庫刪除 %s 後，%d 位說話者不再對應到它", voice_id, affected)
 
@@ -504,6 +570,9 @@ class JobQueue:
                 "created_at": job.created_at,
                 "finished_at": job.finished_at,
                 "error": job.error,
+                "owner": job.owner,
+                "public": job.public,
+                "shared_with": sorted(job.shared_with),
             }
             if job.status is JobStatus.QUEUED:
                 data["queue_position"] = ahead + 1
@@ -661,7 +730,7 @@ class JobQueue:
         return labelled
 
     def _apply_glossary(self, job: Job, transcript: Transcript) -> Transcript:
-        glossary = self._glossary.get()
+        glossary = self._glossaries.of(job.owner).get()
         if not glossary.replacements or not transcript.segments:
             return transcript
         segments = [replace(s, text=glossary.apply(s.text)) for s in transcript.segments]
@@ -735,6 +804,8 @@ class JobQueue:
             with self._cond:
                 if job.done:
                     self._record_finished(job)
+                    if job.discard:
+                        self._drop(job)
 
     def _process(self, job: Job) -> None:
         started = time.perf_counter()
@@ -745,7 +816,7 @@ class JobQueue:
         try:
             if job.cancel_requested or self._stopping:
                 raise InferenceError("工作已取消")
-            self._glossary.get()
+            self._glossaries.of(job.owner).get()
             transcript = self._inference.transcribe(
                 job.id,
                 job.model_id,
@@ -808,7 +879,8 @@ class JobQueue:
         if job.status is JobStatus.SUCCEEDED:
             try:
                 with self._cond:
-                    self._persist(job)
+                    if not job.discard:
+                        self._persist(job)
             except Exception:
                 log.exception("工作 %s 的結果無法寫入磁碟，服務重新啟動後會遺失", job.id)
 

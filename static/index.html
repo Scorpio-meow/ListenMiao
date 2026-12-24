@@ -61,6 +61,7 @@
         <button type="button" class="tb-btn" id="glossary-btn">詞彙<span class="tb-count" id="glossary-summary"></span></button>
         <button type="button" class="tb-btn" id="voices-btn" hidden>語者庫<span class="tb-count" id="voices-summary"></span></button>
         <button type="button" class="tb-btn" id="hardware-btn" hidden>硬體</button>
+        <button type="button" class="tb-btn" id="account-btn" title="帳號" hidden><span class="account-name" id="account-label"></span></button>
       </div>
     </header>
     <section class="timeline-panel" aria-label="時間軸">
@@ -121,7 +122,7 @@
           <span class="head-meta" id="find-count" aria-live="polite"></span>
           <button type="button" class="tb-btn" id="find-prev" aria-label="上一個">↑</button>
           <button type="button" class="tb-btn" id="find-next" aria-label="下一個">↓</button>
-          <label class="tb-field">
+          <label class="tb-field" id="replace-field">
             <span>取代為</span>
             <input type="text" class="tb-input" id="replace-input" autocomplete="off" spellcheck="false">
           </label>
@@ -203,6 +204,16 @@
             <a class="tb-btn" id="dl-docx" download aria-disabled="true">DOCX</a>
             <a class="tb-btn" id="dl-json" download aria-disabled="true">JSON</a>
             <button type="button" class="tb-btn" id="burn-btn" disabled>燒錄字幕…</button>
+          </div>
+        </section>
+        <section class="panel" id="sharing-panel" aria-labelledby="sharing-title" hidden>
+          <h2 class="panel-head" id="sharing-title">分享<span class="head-meta" id="sharing-summary"></span></h2>
+          <div class="panel-body">
+            <label class="share-row">
+              <input type="checkbox" id="sharing-public">
+              <span>公開給所有使用者</span>
+            </label>
+            <ul class="share-list" id="sharing-people" aria-label="分享給指定的人"></ul>
           </div>
         </section>
         <section class="panel" aria-labelledby="info-title">
@@ -287,7 +298,7 @@
       <button class="link-btn" value="close">關閉</button>
     </form>
     <div class="dialog-body">
-      <p class="dialog-note">聲紋只存在這台伺服器。</p>
+      <p class="dialog-note">聲紋只存在這台伺服器。<span id="voices-shared" hidden>所有使用者共用同一份語者庫。</span></p>
       <ul class="voice-list" id="voice-list"></ul>
       <p class="panel-empty" id="voices-empty">沒有記住的聲音</p>
       <p class="dialog-note" id="voices-status" role="status"></p>
@@ -347,30 +358,83 @@
     </form>
     <div class="dialog-body">
       <p class="dialog-note" id="about-released"></p>
-      <p class="dialog-note">按「檢查更新」時才會連到 GitHub 查詢最新版本，平常不會連線。</p>
-      <p class="dialog-note" id="update-result" role="status"></p>
-      <div class="dialog-foot">
-        <a class="link-btn" id="update-notes" target="_blank" rel="noopener" hidden>更新內容</a>
-        <span class="tb-spacer"></span>
-        <button type="button" class="tb-btn" id="update-check">檢查更新</button>
-        <button type="button" class="tb-btn primary" id="update-apply" hidden>立即更新</button>
+      <div id="update-section">
+        <p class="dialog-note">按「檢查更新」時才會連到 GitHub 查詢最新版本，平常不會連線。</p>
+        <p class="dialog-note" id="update-result" role="status"></p>
+        <div class="dialog-foot">
+          <a class="link-btn" id="update-notes" target="_blank" rel="noopener" hidden>更新內容</a>
+          <span class="tb-spacer"></span>
+          <button type="button" class="tb-btn" id="update-check">檢查更新</button>
+          <button type="button" class="tb-btn primary" id="update-apply" hidden>立即更新</button>
+        </div>
       </div>
-      <div class="dialog-foot" id="logout-row" hidden>
-        <p class="dialog-note" id="logout-note" role="status">這個瀏覽器已用存取權杖登入。</p>
+    </div>
+  </dialog>
+  <dialog class="dialog" id="account-dialog" aria-labelledby="account-title">
+    <form method="dialog" class="dialog-head">
+      <h2 id="account-title">帳號</h2>
+      <span class="head-meta" id="account-name"></span>
+      <span class="tb-spacer"></span>
+      <button class="link-btn" value="close">關閉</button>
+    </form>
+    <div class="dialog-body">
+      <div class="account-login">
+        <p class="dialog-note" id="logout-note" role="status">這個瀏覽器已登入。</p>
         <span class="tb-spacer"></span>
         <button type="button" class="tb-btn" id="logout-others" hidden>登出其他瀏覽器</button>
         <button type="button" class="tb-btn" id="logout-btn">登出</button>
       </div>
+      <div class="new-token" id="new-token" hidden>
+        <p class="dialog-note" id="new-token-note" role="status"></p>
+        <div class="new-token-row">
+          <input type="text" class="tb-input" id="new-token-value" aria-labelledby="new-token-note" autocomplete="off" spellcheck="false" readonly>
+          <button type="button" class="tb-btn" id="new-token-copy">複製</button>
+        </div>
+      </div>
+      <form class="account-form" id="account-form" hidden novalidate>
+        <h3 class="dialog-section">密碼與權杖</h3>
+        <input type="text" class="control-hidden" id="account-username" autocomplete="username" tabindex="-1" aria-hidden="true" readonly>
+        <label class="cue-field" for="account-current">目前的密碼或權杖</label>
+        <input type="password" class="tb-input" id="account-current" autocomplete="current-password" autocapitalize="off" spellcheck="false">
+        <label class="cue-field" for="account-password">新密碼</label>
+        <input type="password" class="tb-input" id="account-password" autocomplete="new-password" autocapitalize="off" spellcheck="false" aria-describedby="account-password-note">
+        <p class="dialog-note" id="account-password-note">至少 12 個字元。設定後可以用帳號與密碼登入，權杖仍然有效。</p>
+        <div class="account-actions">
+          <button type="submit" class="tb-btn" id="account-password-save">設定密碼</button>
+          <button type="button" class="tb-btn" id="account-token-renew" title="原本的權杖會失效，其他瀏覽器要重新登入">換新權杖</button>
+          <button type="button" class="tb-btn" id="account-agent-renew" title="給 AI 代理用的權杖，只能送出與查看工作；原本的代理專用權杖會失效">產生代理專用權杖</button>
+          <button type="button" class="tb-btn" id="account-agent-revoke" hidden>停用代理專用權杖</button>
+        </div>
+      </form>
+      <div id="users-section" hidden>
+        <h3 class="dialog-section">使用者</h3>
+        <ul class="voice-list" id="user-list"></ul>
+        <form class="user-form" id="user-form" novalidate>
+          <label class="cue-field" for="user-name">新使用者的帳號</label>
+          <input type="text" class="tb-input" id="user-name" autocomplete="off" spellcheck="false" maxlength="32">
+          <button type="submit" class="tb-btn" id="user-add">新增</button>
+        </form>
+      </div>
+      <p class="dialog-note" id="account-status" role="status"></p>
     </div>
   </dialog>
   <dialog class="dialog narrow" id="login-dialog" aria-labelledby="login-title" aria-describedby="login-note">
     <div class="dialog-head">
-      <h2 id="login-title">存取權杖</h2>
+      <h2 id="login-title">登入</h2>
+      <span class="tb-spacer"></span>
+      <div class="head-tabs" role="radiogroup" aria-label="登入方式">
+        <input type="radio" name="login-mode" id="login-by-token" value="token" class="control-hidden" checked>
+        <label for="login-by-token">權杖</label>
+        <input type="radio" name="login-mode" id="login-by-password" value="password" class="control-hidden">
+        <label for="login-by-password">密碼</label>
+      </div>
     </div>
     <form class="dialog-body login-form" id="login-form" novalidate>
-      <p class="dialog-note" id="login-note">這個服務需要存取權杖，請輸入服務 <code>.env</code> 裡 <code>ASR_ACCESS_TOKEN</code> 的值。這個瀏覽器會記住登入 30 天；登出、權杖改掉或到期後要重新輸入。</p>
-      <label class="cue-field" for="login-token">權杖</label>
-      <input type="password" class="tb-input" id="login-token" name="token" autocomplete="current-password" autocapitalize="off" spellcheck="false" required>
+      <p class="dialog-note" id="login-note"></p>
+      <label class="cue-field" id="login-name-label" for="login-name" hidden>帳號</label>
+      <input type="text" class="tb-input" id="login-name" name="username" autocomplete="username" autocapitalize="off" spellcheck="false" hidden>
+      <label class="cue-field" id="login-secret-label" for="login-secret">權杖</label>
+      <input type="password" class="tb-input" id="login-secret" name="password" autocomplete="current-password" autocapitalize="off" spellcheck="false" required>
       <p class="dialog-note login-status" id="login-status" role="status"></p>
       <div class="dialog-foot">
         <span class="tb-spacer"></span>

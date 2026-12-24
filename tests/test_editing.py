@@ -1,16 +1,21 @@
 import time
 from dataclasses import replace
+from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
 
 from app import main as main_module
 from app.glossary import parse
+from app.identity import ADMIN, ADMIN_ID
 from app.jobs import JobStatus, RevisionConflict, TranscriptInvalid
 from app.speakers import NO_SPEECH
 from app.transcript import Segment, Speaker
 from tests.test_access_token import _app
 from tests.test_jobs import FakeInference, _queue, _submit, _wait
+
+STUB_JOB = SimpleNamespace(id="abc", owner=ADMIN_ID, readable_by=lambda _viewer: True)
+STUB_DESCRIPTION = {"id": "abc", "owner": ADMIN_ID, "public": False, "shared_with": [], "hotwords": ""}
 
 
 def _finished(tmp_path, speakers=False):
@@ -114,7 +119,7 @@ def test_speakers_must_match_the_result(tmp_path):
 
 def test_glossary_replacements_apply_to_new_results(tmp_path):
     queue = _queue(tmp_path, FakeInference(finish=True))
-    queue._glossary.save(parse({"hotwords": "", "replacements": [{"find": "你好", "replace": "您好"}]}))
+    queue._glossaries.of(ADMIN_ID).save(parse({"hotwords": "", "replacements": [{"find": "你好", "replace": "您好"}]}))
     job = _submit(queue, tmp_path)
     _wait(lambda: job.status is JobStatus.SUCCEEDED)
     assert job.transcript.segments[0].text == "您好"
@@ -124,7 +129,7 @@ def test_summaries_list_newest_first(tmp_path):
     queue, first = _finished(tmp_path)
     second = _submit(queue, tmp_path)
     _wait(lambda: second.status is JobStatus.SUCCEEDED)
-    summaries = queue.summaries()
+    summaries = queue.summaries(ADMIN)
     assert [s["id"] for s in summaries] == [second.id, first.id]
     assert summaries[0]["segments"] == 1
 
@@ -164,8 +169,8 @@ def test_remembering_a_voice_that_sounds_like_someone_else_needs_confirmation(tm
 
     slug = load_catalog(ROOT / "models.json").speakers.embedding.slug
     library = VoiceLibrary(tmp_path / "voices" / f"{slug}.json")
-    library.remember("小明", voice(1, 0))
-    library.remember("美玲", voice(0, 1))
+    library.remember("小明", voice(1, 0), "admin")
+    library.remember("美玲", voice(0, 1), "admin")
     sounds_like_meiling = voice(0.6, 0.8)
 
     class FakeQueue:
@@ -184,11 +189,14 @@ def test_remembering_a_voice_that_sounds_like_someone_else_needs_confirmation(tm
         def recording_voiceprints(self, job_id):
             return [sounds_like_meiling]
 
-        def link_voice(self, job_id, speaker_id, voice_id):
-            return job_id
+        def get(self, job_id):
+            return STUB_JOB
 
-        def describe(self, job_id):
-            return {"id": job_id}
+        def link_voice(self, job_id, speaker_id, voice_id):
+            return STUB_JOB
+
+        def describe(self, job):
+            return dict(STUB_DESCRIPTION)
 
     monkeypatch.setattr(main_module, "JobQueue", FakeQueue)
     client = TestClient(_app(tmp_path, None))
@@ -273,10 +281,13 @@ def test_saving_keeps_a_deleted_voice_as_unlinked_instead_of_rejecting(tmp_path,
 
         def replace_transcript(self, job_id, revision, segments, speakers):
             received.update(segments=segments, speakers=speakers)
-            return job_id
+            return STUB_JOB
 
-        def describe(self, job_id):
-            return {"id": job_id}
+        def get(self, job_id):
+            return STUB_JOB
+
+        def describe(self, job):
+            return dict(STUB_DESCRIPTION)
 
     monkeypatch.setattr(main_module, "JobQueue", RecordingQueue)
     body = {
@@ -299,7 +310,7 @@ def test_a_voice_link_is_dropped_when_the_name_belongs_to_someone_else(tmp_path,
 
     slug = load_catalog(ROOT / "models.json").speakers.embedding.slug
     voice = VoiceLibrary(tmp_path / "voices" / f"{slug}.json").remember(
-        "小明", Voiceprint(np.ones((1, 2), dtype=np.float32), np.ones(1, dtype=np.float32))
+        "小明", Voiceprint(np.ones((1, 2), dtype=np.float32), np.ones(1, dtype=np.float32)), "admin"
     )
     received = {}
 
@@ -315,7 +326,10 @@ def test_a_voice_link_is_dropped_when_the_name_belongs_to_someone_else(tmp_path,
 
         def replace_transcript(self, job_id, revision, segments, speakers):
             received.update(speakers=speakers)
-            return job_id
+            return STUB_JOB
+
+        def get(self, job_id):
+            return STUB_JOB
 
         def speaker_voice(self, job_id, speaker_id):
             return "小華", Voiceprint(np.ones((1, 2), dtype=np.float32), np.ones(1, dtype=np.float32))
@@ -326,8 +340,8 @@ def test_a_voice_link_is_dropped_when_the_name_belongs_to_someone_else(tmp_path,
         def link_voice(self, job_id, speaker_id, voice_id):
             raise OSError("磁碟已滿")
 
-        def describe(self, job_id):
-            return {"id": job_id}
+        def describe(self, job):
+            return dict(STUB_DESCRIPTION)
 
     monkeypatch.setattr(main_module, "JobQueue", RecordingQueue)
     client = TestClient(_app(tmp_path, None), raise_server_exceptions=False)

@@ -288,6 +288,14 @@ class Settings:
         return self.data_dir / "glossary.json"
 
     @property
+    def glossaries_dir(self) -> Path:
+        return self.data_dir / "glossaries"
+
+    @property
+    def users_file(self) -> Path:
+        return self.data_dir / "users.json"
+
+    @property
     def performance_file(self) -> Path:
         return self.data_dir / "performance.json"
 

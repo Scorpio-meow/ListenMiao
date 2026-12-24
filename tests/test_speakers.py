@@ -70,7 +70,8 @@ def test_label_numbers_speakers_by_first_appearance(tmp_path):
 
 def test_label_fills_names_from_voice_library(tmp_path):
     service = SpeakerService(_config(), tmp_path)
-    service.voices.remember("小明", Voiceprint(vectors=_unit(1, 0)[None, :], weights=np.ones(1, np.float32)))
+    voiceprint = Voiceprint(vectors=_unit(1, 0)[None, :], weights=np.ones(1, np.float32))
+    service.voices.remember("小明", voiceprint, "admin")
     labelled, _, ranking = service.label(_transcript(Segment(0.0, 1.0, "你好", None)), [_raw(_unit(1, 0), (0.0, 1.0))])
     [speaker] = labelled.speakers
     assert speaker.name == "小明"

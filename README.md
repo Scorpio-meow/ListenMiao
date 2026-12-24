@@ -93,7 +93,7 @@ NVIDIA、AMD 顯示卡與 GitHub 發布的映像檔，見[部署](docs/deploymen
 服務啟動後，安裝 [Agent Skill](docs/cli.md#agent-skill)，Claude Code、Codex 等 AI 工具就能幫你轉逐字稿、替說話者改名、整理會議紀錄與燒錄字幕。
 
 ```bash
-bunx skills@1.8.0 add Scorpio-meow/ListenMiao@v0.7.30 --skill listenmiao -g
+bunx skills@1.8.0 add Scorpio-meow/ListenMiao@v0.7.31 --skill listenmiao -g
 ```
 
 指令裡的 `@v版本` 固定裝那個發布版的 Skill，`skills@1.8.0` 固定 `skills` 指令本身的版本（1.8.0 是第一個把 `@v版本` 當成 git tag 的版本）。沒有 [Bun](https://bun.sh) 的話，把 `bunx` 換成 `npx`。各工具的資料夾、手動安裝與更新方式見[安裝 Skill](docs/cli.md#安裝-skill)。服務設了存取權杖時，可以另外設一組只給 AI 用的[代理專用權杖](docs/configuration.md#代理專用權杖)，AI 就不能改詞彙表、語者庫或服務設定。
@@ -117,6 +117,11 @@ bunx skills@1.8.0 add Scorpio-meow/ListenMiao@v0.7.30 --skill listenmiao -g
 - **字幕編輯**：波形時間軸、影片預覽疊上字幕、直接改字、對時、分割合併、尋找取代、復原與重做
 - **工作清單**：保留中的結果都列在「工作」，重新整理後自動開啟上次那一份
 - **匯出**：SRT、VTT、ASS、TXT、Markdown、DOCX、JSON，也能把字幕燒錄到原始影片
+
+**多人使用**
+
+- **[帳號](docs/deployment.md#多人使用)**：設了存取權杖後，管理員在網頁新增使用者，用權杖或自己設的密碼登入；每個人只看得到自己的工作，管理員看得到全部；詞彙表每人一份，語者庫共用
+- **分享**：把工作給指定的人看，或公開給所有使用者；對方可以匯出與燒錄字幕，不能修改
 
 **自動化**
 
@@ -154,8 +159,8 @@ bunx skills@1.8.0 add Scorpio-meow/ListenMiao@v0.7.30 --skill listenmiao -g
 | 變數 | 用途 | `.env.example` |
 | --- | --- | --- |
 | `ASR_HOST`、`ASR_PORT` | 監聽位址與埠 | `127.0.0.1`、`7860` |
-| `ASR_ACCESS_TOKEN` | [存取權杖](docs/configuration.md#存取權杖)；`ASR_HOST` 不是本機位址或用 Docker 時必須設定 | `off` |
-| `ASR_AGENT_TOKEN` | [代理專用權杖](docs/configuration.md#代理專用權杖)，給 MCP 與 Agent Skill 用，不能改詞彙表、語者庫或更新服務 | `off` |
+| `ASR_ACCESS_TOKEN` | [存取權杖](docs/configuration.md#存取權杖)，也是管理員的登入權杖；`ASR_HOST` 不是本機位址或用 Docker 時必須設定 | `off` |
+| `ASR_AGENT_TOKEN` | 管理員的[代理專用權杖](docs/configuration.md#代理專用權杖)，給 MCP 與 Agent Skill 用，不能改詞彙表、語者庫或更新服務 | `off` |
 | `ASR_ALLOWED_HOSTS` | [接受的主機名稱](docs/configuration.md#接受的主機名稱)，讓其他裝置連線時要加上它們網址裡的名稱 | `127.0.0.1,localhost` |
 | `ASR_SUBTITLE_FONT`、`ASR_SUBTITLE_FONTS_DIR` | ASS 匯出與燒錄字幕的[字型](docs/deployment.md#字幕字型) | Windows `"Microsoft JhengHei"`、macOS `"PingFang TC"`、Linux `"Noto Sans CJK TC"`；`fonts` |
 | `ASR_MAX_UPLOAD_MB`、`ASR_MAX_AUDIO_SECONDS` | 單檔大小與音訊長度上限 | `2048`、`10800`（2 GB、3 小時） |
@@ -167,7 +172,7 @@ bunx skills@1.8.0 add Scorpio-meow/ListenMiao@v0.7.30 --skill listenmiao -g
 
 | 文件 | 內容 |
 | --- | --- |
-| [部署](docs/deployment.md) | 安裝腳本、Docker、更新版本、從其他電腦與手機連線、監看資料夾、日誌、GPU 支援 |
+| [部署](docs/deployment.md) | 安裝腳本、Docker、更新版本、從其他電腦與手機連線、多人使用、監看資料夾、日誌、GPU 支援 |
 | [疑難排解](docs/troubleshooting.md) | 啟動不了、網頁打不開、辨識失敗或變慢、錄音、燒錄字幕、更新與系統匣的常見狀況與處理 |
 | [設定](docs/configuration.md) | `.env`、`models.json`、硬體設定檔 |
 | [運作方式](docs/how-it-works.md) | 架構、自動調校、句子分段、分辨說話者與語者庫、熱詞、自動標點、編輯與燒錄字幕 |
@@ -184,7 +189,7 @@ bunx skills@1.8.0 add Scorpio-meow/ListenMiao@v0.7.30 --skill listenmiao -g
 > [!WARNING]
 > `.env.example` 只監聽 `127.0.0.1`、不需要存取權杖。讓手機、平板或其他電腦連線前，必須設定存取權杖並把網址裡的名稱加進 `ASR_ALLOWED_HOSTS`（見[從手機或平板使用](docs/deployment.md#從手機或平板使用)），也請先看 [SECURITY.md](SECURITY.md)。
 
-錄音、逐字稿、詞彙表與語者庫都只存在本機的資料目錄；聲紋屬於個人生物特徵，記住別人的聲音前請先取得對方同意。資料存在哪裡、保留多久、會送到哪裡，見[隱私權政策](PRIVACY.md)。
+錄音、逐字稿、詞彙表與語者庫都只存在本機的資料目錄；聲紋屬於個人生物特徵，記住別人的聲音前請先取得對方同意。多人使用時，管理員與讀得到資料目錄的人看得到所有人的逐字稿。資料存在哪裡、保留多久、會送到哪裡，見[隱私權政策](PRIVACY.md)。
 
 ## 無障礙
 

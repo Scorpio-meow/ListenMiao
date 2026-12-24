@@ -334,6 +334,14 @@ AGENT_DENIED = {
     ("POST", "/api/voices"),
     ("DELETE", "/api/voices/{voice_id}"),
     ("DELETE", "/api/sessions"),
+    ("PUT", "/api/account/password"),
+    ("POST", "/api/account/token"),
+    ("POST", "/api/account/agent-token"),
+    ("DELETE", "/api/account/agent-token"),
+    ("POST", "/api/users"),
+    ("POST", "/api/users/{user_id}/reset"),
+    ("DELETE", "/api/users/{user_id}"),
+    ("PUT", "/api/jobs/{job_id}/sharing"),
 }
 
 
@@ -350,6 +358,8 @@ def test_every_write_endpoint_is_classified_for_the_agent_token(tmp_path):
         assert agent_may(method, concrete) == ((method, path) in AGENT_ALLOWED), (method, path)
     assert agent_may("GET", "/api/glossary")
     assert not agent_may("GET", "/api/update")
+    assert not agent_may("GET", "/api/users")
+    assert not agent_may("GET", "/api/account")
     assert not agent_may("PUT", "/api/glossary/")
 
 

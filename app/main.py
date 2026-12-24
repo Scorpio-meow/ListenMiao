@@ -12,19 +12,19 @@ import shutil
 import threading
 import time
 from collections import deque
-from collections.abc import AsyncIterator, Callable
-from contextlib import asynccontextmanager
+from collections.abc import AsyncIterator, Callable, Iterator
+from contextlib import asynccontextmanager, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Annotated
 from urllib.parse import quote, urlsplit
 
-from fastapi import BackgroundTasks, Body, FastAPI, File, Form, HTTPException, Request, UploadFile
+from fastapi import BackgroundTasks, Body, Depends, FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.exception_handlers import http_exception_handler
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Response
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, ConfigDict, FailFast
+from pydantic import BaseModel, ConfigDict, FailFast, Field
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.requests import cookie_parser
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
@@ -44,9 +44,10 @@ from .config import (
 )
 from .exports import FORMATS, ExportContext, render
 from .files import remove_partials
-from .glossary import MAX_HOTWORDS_LENGTH, MAX_REPLACEMENTS, MAX_TERM_LENGTH, GlossaryError, GlossaryStore, parse
+from .glossary import MAX_HOTWORDS_LENGTH, MAX_REPLACEMENTS, MAX_TERM_LENGTH, Glossaries, GlossaryError, parse
 from .hardware import HardwareProfile, SelectionError, load_profile, select
 from .hotwords import HotwordsCounter, HotwordsError
+from .identity import ADMIN, ADMIN_AGENT, ADMIN_ID, Principal
 from .inference import InferenceClient
 from .jobs import (
     SPEAKERS_AUTO,
@@ -65,10 +66,20 @@ from .logsetup import project, remove_tree
 from .metrics import MEDIA_TYPE, exposition, service_families
 from .performance import PerformanceLog, memory_now
 from .punctuation import PunctuationService
-from .renders import SOURCE_NAME, RenderQueue, RenderQueueFull
+from .renders import SOURCE_NAME, Render, RenderQueue, RenderQueueFull
 from .sessions import LIFETIME_SECONDS, SessionStore
 from .speakers import SpeakerService, default_speaker_name
 from .transcript import Segment, Speaker, plain_line
+from .users import (
+    MAX_USERS,
+    CredentialsChanged,
+    PasswordChecksBusy,
+    User,
+    UserError,
+    UserNotFound,
+    UserStore,
+    name_key,
+)
 from .watch import FolderWatcher
 
 log = logging.getLogger(__name__)
@@ -105,6 +116,7 @@ _SESSION_COOKIE = "breeze_asr_session"
 _SECURE_SESSION_COOKIE = "__Host-breeze_asr_session"
 _SESSION_COOKIES = (_SECURE_SESSION_COOKIE, _SESSION_COOKIE)
 _LOGIN_FAILURES_PER_MINUTE = 10
+_PASSWORD_FAILURES_PER_HOUR = 50
 _MAX_LOGIN_SOURCES = 4096
 _IPV6_SOURCE_PREFIX = 64
 _AGENT_WRITES = tuple(
@@ -116,9 +128,17 @@ _AGENT_WRITES = tuple(
         ("POST", r"/api/jobs/[^/]+/renders"),
     )
 )
-_UPDATE_PATH = "/api/update"
+_AGENT_HIDDEN = frozenset({"/api/update", "/api/users", "/api/account"})
 _AGENT_FORBIDDEN = "代理專用權杖不能做這件事，請在網頁操作"
+_ADMIN_ONLY = "只有管理員能做這件事"
+_OWNER_ONLY = "只有送出這個工作的人能修改它"
+_ADMIN_CREDENTIALS = "管理員的權杖設定在服務的 .env（ASR_ACCESS_TOKEN 與 ASR_AGENT_TOKEN），不能在這裡改"
+_ACCOUNT_REMOVED = "這個帳號已經刪除"
+_NO_SUCH_USER = "找不到這位使用者"
+_ACCOUNT_SWITCHED = "這個瀏覽器已經改用別的帳號登入，請重新登入"
+_USER_HEADER = b"x-listenmiao-user"
 _TOO_MANY_ATTEMPTS = "嘗試太多次，請一分鐘後再試"
+_TOO_MANY_PASSWORDS = "這個帳號的密碼錯太多次，請一小時後再試，或改用權杖"
 _NEEDS_LENGTH = "請求要帶 Content-Length，不能分段傳送"
 _BODY_IDLE_SECONDS = 60
 _BODY_MIN_BYTES_PER_SECOND = 1024
@@ -367,7 +387,7 @@ class AllowedHostsMiddleware:
 
 def agent_may(method: str, path: str) -> bool:
     if method in ("GET", "HEAD"):
-        return path != _UPDATE_PATH
+        return path not in _AGENT_HIDDEN
     return any(m == method and p.fullmatch(path) for m, p in _AGENT_WRITES)
 
 
@@ -400,31 +420,73 @@ def public_paths(static_dir: Path) -> frozenset[str]:
     return frozenset({"/", *_PUBLIC_API_PATHS, *files})
 
 
+class TokenOwners:
+    def __init__(self, access_token: str, agent_token: str | None, users: UserStore) -> None:
+        self._access_token = access_token.encode()
+        self._agent_token = agent_token.encode() if agent_token is not None else None
+        self._users = users
+
+    def find(self, token: bytes) -> Principal | None:
+        if hmac.compare_digest(token, self._access_token):
+            return ADMIN
+        if self._agent_token is not None and hmac.compare_digest(token, self._agent_token):
+            return ADMIN_AGENT
+        return self._users.by_token(token)
+
+
+class LocalAccessMiddleware:
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] == "http":
+            scope["viewer"] = ADMIN
+        await self.app(scope, receive, send)
+
+
 class AccessTokenMiddleware:
     def __init__(
         self,
         app: ASGIApp,
-        token: str,
-        agent_token: str | None,
+        owners: TokenOwners,
+        users: UserStore,
         sessions: SessionStore,
         public: frozenset[str],
         failures: _SourceLimit,
     ) -> None:
         self.app = app
-        self.token = token.encode()
-        self.agent_token = agent_token.encode() if agent_token is not None else None
+        self.owners = owners
+        self.users = users
         self.sessions = sessions
         self.public = public
         self.failures = failures
 
-    def _has_session(self, scope: Scope) -> bool:
-        return any(self.sessions.valid(session_id) for session_id in _session_ids(scope))
-
-    def _is_agent(self, token: bytes) -> bool:
-        return self.agent_token is not None and hmac.compare_digest(token, self.agent_token)
+    def _logged_in(self, scope: Scope) -> Principal | None:
+        for session_id in _session_ids(scope):
+            user_id = self.sessions.user(session_id)
+            viewer = self.users.principal(user_id) if user_id is not None else None
+            if viewer is not None:
+                return viewer
+        return None
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        if scope["type"] != "http" or scope["path"] in self.public or self._has_session(scope):
+        if scope["type"] != "http" or scope["path"] in self.public:
+            await self.app(scope, receive, send)
+            return
+        viewer = self._logged_in(scope)
+        if viewer is not None:
+            expected = [value for name, value in scope["headers"] if name == _USER_HEADER]
+            if any(value != viewer.id.encode() for value in expected):
+                if scope["method"] not in ("GET", "HEAD"):
+                    log.warning(
+                        "%s %s 被拒絕（401）：這個瀏覽器已經改用別的帳號登入（%s）",
+                        scope["method"],
+                        _one_line(scope["path"]),
+                        _client_host(scope),
+                    )
+                await JSONResponse({"detail": _ACCOUNT_SWITCHED}, status_code=401)(scope, receive, send)
+                return
+            scope["viewer"] = viewer
             await self.app(scope, receive, send)
             return
         authorization = [value for name, value in scope["headers"] if name == b"authorization"]
@@ -445,21 +507,25 @@ class AccessTokenMiddleware:
         if token is not None and self.failures.full(source, now):
             await JSONResponse({"detail": _TOO_MANY_ATTEMPTS}, status_code=429)(scope, receive, send)
             return
-        if token is not None and hmac.compare_digest(token, self.token):
+        viewer = self.owners.find(token) if token is not None else None
+        if viewer is not None and (not viewer.agent or agent_may(scope["method"], scope["path"])):
+            if viewer.agent and scope["method"] not in ("GET", "HEAD"):
+                log.info(
+                    "%s %s 由使用者 %s 的代理專用權杖送出（%s）",
+                    scope["method"],
+                    _one_line(scope["path"]),
+                    viewer.id,
+                    _client_host(scope),
+                )
+            scope["viewer"] = viewer
             await self.app(scope, receive, send)
             return
-        if token is not None and self._is_agent(token):
-            if agent_may(scope["method"], scope["path"]):
-                if scope["method"] not in ("GET", "HEAD"):
-                    log.info(
-                        "%s %s 由代理專用權杖送出（%s）", scope["method"], _one_line(scope["path"]), _client_host(scope)
-                    )
-                await self.app(scope, receive, send)
-                return
+        if viewer is not None:
             log.warning(
-                "%s %s 被拒絕（403）：代理專用權杖不能做這件事（%s）",
+                "%s %s 被拒絕（403）：使用者 %s 的代理專用權杖不能做這件事（%s）",
                 scope["method"],
                 _one_line(scope["path"]),
+                viewer.id,
                 _client_host(scope),
             )
             await JSONResponse({"detail": _AGENT_FORBIDDEN}, status_code=403)(scope, receive, send)
@@ -483,8 +549,49 @@ class AccessTokenMiddleware:
         await response(scope, receive, send)
 
 
+def _viewer(request: Request) -> Principal:
+    return request.scope["viewer"]
+
+
+Viewer = Annotated[Principal, Depends(_viewer)]
+
+
+def _admin(viewer: Viewer) -> Principal:
+    if not viewer.admin:
+        raise HTTPException(status_code=403, detail=_ADMIN_ONLY)
+    return viewer
+
+
+def _admin_account(viewer: Viewer) -> None:
+    if viewer.id != ADMIN_ID:
+        raise HTTPException(status_code=403, detail=_ADMIN_ONLY)
+
+
+AdminOnly = Depends(_admin)
+
+
 class SessionLogin(BaseModel):
-    token: str
+    token: str | None = None
+    name: str | None = None
+    password: str | None = None
+
+
+class NewUser(BaseModel):
+    name: str
+
+
+class NewPassword(BaseModel):
+    current: str
+    password: str
+
+
+class CurrentCredential(BaseModel):
+    current: str
+
+
+class JobSharing(BaseModel):
+    public: bool
+    users: Annotated[list[str], Field(max_length=MAX_USERS)]
 
 
 class SpeakerName(BaseModel):
@@ -745,21 +852,31 @@ def create_app(settings: Settings) -> FastAPI:
     inference = InferenceClient(settings, catalog, performance.add)
     speaker_service = SpeakerService(catalog.speakers, settings.voices_dir) if catalog.speakers is not None else None
     punctuation_service = PunctuationService(catalog.punctuation) if catalog.punctuation is not None else None
-    glossary = GlossaryStore(settings.glossary_file)
+    glossaries = Glossaries(settings.glossary_file, settings.glossaries_dir)
+    users = UserStore(settings.users_file, time.time)
+    if settings.access_token is None and users.all():
+        raise ConfigError(
+            f"已經有 {len(users.all())} 位使用者，ASR_ACCESS_TOKEN 不可以是 off，否則連得到服務的人都看得到所有人的逐字稿；"
+            "請設回權杖；確定不要這些使用者時，先在網頁的「帳號」刪除他們（工作與逐字稿會一起刪除），再改成 off"
+        )
     counter = HotwordsCounter()
     client_errors = _RateLimit(_CLIENT_ERRORS_PER_MINUTE, 60)
     login_failures = _SourceLimit(_LOGIN_FAILURES_PER_MINUTE, 60, _MAX_LOGIN_SOURCES)
+    password_failures = _SourceLimit(_PASSWORD_FAILURES_PER_HOUR, 3600, _MAX_LOGIN_SOURCES)
     sessions = (
         SessionStore(settings.sessions_file, settings.access_token, time.time)
         if settings.access_token is not None
         else None
+    )
+    token_owners = (
+        TokenOwners(settings.access_token, settings.agent_token, users) if settings.access_token is not None else None
     )
     _warn_weak_settings(settings, [(m.id, m.remote.url) for m in catalog.models if m.remote is not None])
     queue = JobQueue(
         inference,
         speaker_service,
         punctuation_service,
-        glossary,
+        glossaries,
         settings.jobs_dir,
         settings.results_dir,
         settings.max_queue,
@@ -808,6 +925,7 @@ def create_app(settings: Settings) -> FastAPI:
         source: Path,
         filename: str,
         options: tuple[str, str, bool, str],
+        owner: str,
         with_peaks: bool,
     ) -> tuple[Job, list[float] | None]:
         model, mode, punctuation, hotwords = options
@@ -817,7 +935,7 @@ def create_app(settings: Settings) -> FastAPI:
             seconds, problems = decode_to_file(source, settings.max_audio_seconds, settings.max_frame_pixels, decoded)
             peaks = waveform(decoded, _WAVEFORM_BUCKETS) if with_peaks else None
             video_size = probe_media(source, settings.max_frame_pixels).video_size
-            job = queue.submit(model, filename, decoded, seconds, video_size, mode, punctuation, hotwords)
+            job = queue.submit(model, filename, decoded, seconds, video_size, mode, punctuation, hotwords, owner)
         finally:
             _discard(decoded)
         if problems:
@@ -843,7 +961,7 @@ def create_app(settings: Settings) -> FastAPI:
             raise ConfigError(f"監看資料夾的設定有誤：{exc.detail}") from exc
 
         def enqueue(source: Path) -> Job:
-            hotwords = glossary.get().hotwords
+            hotwords = glossaries.of(ADMIN_ID).get().hotwords
             spec = catalog.get(watch.model)
             if spec.local is None:
                 hotwords = ""
@@ -851,7 +969,7 @@ def create_app(settings: Settings) -> FastAPI:
             options = (watch.model, watch.speakers, watch.punctuation, hotwords)
             queue.reserve()
             try:
-                job, _ = _submit_file(source, _clean_filename(source.name), options, with_peaks=False)
+                job, _ = _submit_file(source, _clean_filename(source.name), options, ADMIN_ID, with_peaks=False)
             finally:
                 queue.release()
             return job
@@ -865,7 +983,7 @@ def create_app(settings: Settings) -> FastAPI:
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         settings.compile_cache_dir.mkdir(parents=True, exist_ok=True)
-        remove_partials(settings.data_dir, settings.results_dir, settings.voices_dir)
+        remove_partials(settings.data_dir, settings.results_dir, settings.voices_dir, settings.glossaries_dir)
         queue.start()
         renders.start()
         inference.start()
@@ -876,9 +994,10 @@ def create_app(settings: Settings) -> FastAPI:
         if watcher is not None:
             watcher.start()
         log.info(
-            "服務就緒：%d 個模型（預設 %s），分辨說話者%s，自動標點%s，監看資料夾%s，資料目錄 %s",
+            "服務就緒：%d 個模型（預設 %s），管理員以外的使用者 %d 位，分辨說話者%s，自動標點%s，監看資料夾%s，資料目錄 %s",
             len(catalog.models),
             catalog.default_model,
+            len(users.all()),
             "開啟" if speaker_service is not None else "關閉",
             "開啟" if punctuation_service is not None else "關閉",
             f" {settings.watch.directory}" if settings.watch is not None else "關閉",
@@ -965,20 +1084,64 @@ def create_app(settings: Settings) -> FastAPI:
     if settings.access_token is not None:
         app.add_middleware(
             AccessTokenMiddleware,
-            token=settings.access_token,
-            agent_token=settings.agent_token,
+            owners=token_owners,
+            users=users,
             sessions=sessions,
             public=public_paths(STATIC_DIR),
             failures=login_failures,
         )
+    else:
+        app.add_middleware(LocalAccessMiddleware)
     app.add_middleware(AllowedHostsMiddleware, allowed=settings.allowed_hosts)
     app.add_middleware(SecurityHeadersMiddleware)
 
-    def _job_or_404(job_id: str):
+    def _job_or_404(job_id: str, viewer: Principal) -> Job:
         job = queue.get(job_id)
-        if job is None:
+        if job is None or not job.readable_by(viewer):
             raise HTTPException(status_code=404, detail="找不到這個工作，可能已過期")
         return job
+
+    def _own_job(job_id: str, viewer: Principal) -> Job:
+        job = _job_or_404(job_id, viewer)
+        if job.owner != viewer.id:
+            raise HTTPException(status_code=403, detail=_OWNER_ONLY)
+        return job
+
+    def _named(user_id: str) -> dict:
+        return {"id": user_id, "name": users.name_of(user_id)}
+
+    def _described(job: Job, viewer: Principal) -> dict:
+        data = queue.describe(job)
+        public, shared_with = data.pop("public"), data.pop("shared_with")
+        mine = job.owner == viewer.id
+        known = [user_id for user_id in shared_with if users.get(user_id) is not None]
+        full = mine or viewer.admin
+        return {
+            **data,
+            "owner": _named(job.owner),
+            "mine": mine,
+            "hotwords": data["hotwords"] if full else None,
+            "sharing": {"public": public, "users": [_named(user_id) for user_id in known]} if full else None,
+        }
+
+    def _voices(viewer: Principal) -> dict:
+        return {
+            "voices": [
+                {**voice, "owner": _named(voice["owner"]), "removable": viewer.admin or voice["owner"] == viewer.id}
+                for voice in _speakers_or_404().voices.entries()
+            ]
+        }
+
+    def _erase(user_id: str) -> None:
+        _sessions_or_404().keep_only(user_id, [])
+        queue.remove_owner(user_id)
+        renders.remove_owner(user_id)
+        glossaries.of(user_id).delete()
+
+    def _still_registered(viewer: Principal) -> None:
+        if users.principal(viewer.id) is None:
+            _erase(viewer.id)
+            raise HTTPException(status_code=401, detail=_ACCOUNT_REMOVED)
 
     def _speakers_or_404() -> SpeakerService:
         if speaker_service is None:
@@ -989,9 +1152,9 @@ def create_app(settings: Settings) -> FastAPI:
         if job.status is not JobStatus.SUCCEEDED or job.transcript is None:
             raise HTTPException(status_code=409, detail="這個工作還沒有辨識結果")
 
-    def _render_or_404(render_id: str):
+    def _render_or_404(render_id: str, viewer: Principal) -> Render:
         render = renders.get(render_id)
-        if render is None:
+        if render is None or not (viewer.admin or render.owner == viewer.id):
             raise HTTPException(status_code=404, detail="找不到這個燒錄工作，可能已過期")
         return render
 
@@ -1011,26 +1174,93 @@ def create_app(settings: Settings) -> FastAPI:
             raise HTTPException(status_code=404, detail="這個服務沒有設定存取權杖")
         return sessions
 
+    def _by_token(raw: str, source: str, now: float) -> Principal:
+        found = token_owners.find(_encodable(raw.strip()).encode())
+        if found is None:
+            _count_failure(login_failures, source, now)
+            raise HTTPException(status_code=401, detail="存取權杖不正確")
+        if found.agent:
+            raise HTTPException(status_code=403, detail="代理專用權杖不能登入網頁，網頁由使用者自己登入")
+        return found
+
+    def _password_failed(account: str, source: str, now: float) -> None:
+        _count_failure(login_failures, source, now)
+        password_failures.acquire(account, now)
+        if password_failures.full(account, now):
+            log.warning("有帳號一小時內密碼錯 %d 次，接下來暫時只能用權杖登入", password_failures.limit)
+
+    @contextmanager
+    def _account_errors() -> Iterator[None]:
+        try:
+            yield
+        except UserNotFound as exc:
+            raise HTTPException(status_code=401, detail=_ACCOUNT_REMOVED) from exc
+        except CredentialsChanged as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except UserError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        except PasswordChecksBusy as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+    def _by_password(name: str, password: str, source: str, now: float) -> User:
+        account = name_key(name)
+        if password_failures.full(account, now):
+            raise HTTPException(status_code=429, detail=_TOO_MANY_PASSWORDS)
+        with _account_errors():
+            user = users.by_password(name, password)
+        if user is None:
+            _password_failed(account, source, now)
+            raise HTTPException(status_code=401, detail="帳號或密碼不正確")
+        return user
+
+    def _confirmed(viewer: Principal, current: str, request: Request) -> User:
+        user = _own_account(viewer)
+        source, now = request_source(request.scope), time.monotonic()
+        account = name_key(user.name)
+        if login_failures.full(source, now):
+            raise HTTPException(status_code=429, detail=_TOO_MANY_ATTEMPTS)
+        if users.has_token(user, current):
+            return user
+        if password_failures.full(account, now):
+            raise HTTPException(status_code=429, detail=_TOO_MANY_PASSWORDS)
+        with _account_errors():
+            confirmed = users.has_password(user, current)
+        if not confirmed:
+            _password_failed(account, source, now)
+            raise HTTPException(status_code=403, detail="目前的密碼或權杖不正確")
+        return user
+
     @app.post("/api/session", status_code=204)
     def login(body: SessionLogin, request: Request) -> Response:
         store = _sessions_or_404()
         source = request_source(request.scope)
         now = time.monotonic()
+        by_token = body.token is not None and body.name is None and body.password is None
+        by_password = body.token is None and body.name is not None and body.password is not None
+        if not by_token and not by_password:
+            raise HTTPException(status_code=422, detail="請給帳號與密碼，或只給權杖")
         if login_failures.full(source, now):
             raise HTTPException(status_code=429, detail=_TOO_MANY_ATTEMPTS)
-        given = _encodable(body.token.strip()).encode()
-        if settings.agent_token is not None and hmac.compare_digest(given, settings.agent_token.encode()):
-            raise HTTPException(status_code=403, detail="代理專用權杖不能登入網頁，網頁由使用者自己登入")
-        if not hmac.compare_digest(given, settings.access_token.encode()):
-            _count_failure(login_failures, source, now)
-            raise HTTPException(status_code=401, detail="存取權杖不正確")
-        for session_id in _session_ids(request.scope):
+        if by_token:
+            user_id = _by_token(body.token, source, now).id
+            session_id = store.create(user_id)
+            unchanged = token_owners.find(_encodable(body.token.strip()).encode()) is not None
+        else:
+            user = _by_password(body.name, body.password, source, now)
+            user_id = user.id
+            session_id = store.create(user_id)
+            current = users.get(user_id)
+            unchanged = current is not None and current.password == user.password
+        if not unchanged:
             store.remove(session_id)
+            raise HTTPException(status_code=401, detail="帳號、密碼或權杖剛才改掉了，請重新登入")
+        for previous in _session_ids(request.scope):
+            store.remove(previous)
         secure = _https(request)
         response = Response(status_code=204)
         response.set_cookie(
             _SECURE_SESSION_COOKIE if secure else _SESSION_COOKIE,
-            store.create(),
+            session_id,
             max_age=LIFETIME_SECONDS,
             path="/",
             secure=secure,
@@ -1039,7 +1269,13 @@ def create_app(settings: Settings) -> FastAPI:
         )
         if secure:
             response.delete_cookie(_SESSION_COOKIE, path="/", httponly=True, samesite="strict")
-        log.info("以存取權杖登入（%s，%s）", _client_host(request.scope), "HTTPS" if secure else "HTTP")
+        log.info(
+            "以%s登入：使用者 %s（%s，%s）",
+            "存取權杖" if by_token else "密碼",
+            user_id,
+            _client_host(request.scope),
+            "HTTPS" if secure else "HTTP",
+        )
         return response
 
     @app.delete("/api/session", status_code=204)
@@ -1055,15 +1291,115 @@ def create_app(settings: Settings) -> FastAPI:
         return response
 
     @app.get("/api/sessions")
-    def count_sessions() -> dict:
-        return {"count": _sessions_or_404().count()}
+    def count_sessions(viewer: Viewer) -> dict:
+        return {"count": _sessions_or_404().count(viewer.id)}
 
     @app.delete("/api/sessions")
-    def logout_others(request: Request) -> dict:
+    def logout_others(request: Request, viewer: Viewer) -> dict:
         store = _sessions_or_404()
-        removed = store.keep_only(_session_ids(request.scope))
-        log.info("登出其他 %d 個瀏覽器（%s）", removed, _client_host(request.scope))
-        return {"count": store.count()}
+        removed = store.keep_only(viewer.id, _session_ids(request.scope))
+        log.info("使用者 %s 登出其他 %d 個瀏覽器（%s）", viewer.id, removed, _client_host(request.scope))
+        return {"count": store.count(viewer.id)}
+
+    def _own_account(viewer: Principal) -> User:
+        _sessions_or_404()
+        if viewer.id == ADMIN_ID:
+            raise HTTPException(status_code=409, detail=_ADMIN_CREDENTIALS)
+        user = users.get(viewer.id)
+        if user is None:
+            raise HTTPException(status_code=401, detail=_ACCOUNT_REMOVED)
+        return user
+
+    @app.get("/api/account")
+    def account(viewer: Viewer) -> dict:
+        _sessions_or_404()
+        user = users.get(viewer.id)
+        return {
+            "id": viewer.id,
+            "name": viewer.name,
+            "admin": viewer.admin,
+            "has_password": user is not None and user.password is not None,
+            "has_agent_token": (
+                user.agent_token_hash is not None if user is not None else settings.agent_token is not None
+            ),
+        }
+
+    @app.put("/api/account/password", status_code=204)
+    def change_password(body: NewPassword, request: Request, viewer: Viewer) -> Response:
+        user = _confirmed(viewer, body.current, request)
+        with _account_errors():
+            users.set_password(user, body.password)
+        sessions.keep_only(viewer.id, _session_ids(request.scope))
+        return Response(status_code=204)
+
+    @app.post("/api/account/token")
+    def renew_token(body: CurrentCredential, request: Request, viewer: Viewer) -> dict:
+        user = _confirmed(viewer, body.current, request)
+        sessions.keep_only(viewer.id, _session_ids(request.scope))
+        with _account_errors():
+            token = users.renew_token(user)
+        sessions.keep_only(viewer.id, _session_ids(request.scope))
+        return {"token": token}
+
+    @app.post("/api/account/agent-token")
+    def renew_agent_token(body: CurrentCredential, request: Request, viewer: Viewer) -> dict:
+        user = _confirmed(viewer, body.current, request)
+        with _account_errors():
+            return {"token": users.renew_agent_token(user)}
+
+    @app.delete("/api/account/agent-token", status_code=204)
+    def revoke_agent_token(viewer: Viewer) -> Response:
+        _own_account(viewer)
+        with _account_errors():
+            users.revoke_agent_token(viewer.id)
+        return Response(status_code=204)
+
+    def _listed(user: User, viewer: Principal) -> dict:
+        listed = {"id": user.id, "name": user.name}
+        if viewer.admin:
+            listed |= {
+                "created_at": user.created_at,
+                "has_password": user.password is not None,
+                "has_agent_token": user.agent_token_hash is not None,
+            }
+        return listed
+
+    @app.get("/api/users")
+    def list_users(viewer: Viewer) -> dict:
+        _sessions_or_404()
+        return {"users": [_listed(user, viewer) for user in users.all()]}
+
+    @app.post("/api/users", status_code=201, dependencies=[AdminOnly])
+    def add_user(body: NewUser, viewer: Viewer) -> dict:
+        _sessions_or_404()
+        try:
+            user, token = users.add(body.name)
+        except UserError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        return {"user": _listed(user, viewer), "token": token}
+
+    @app.post("/api/users/{user_id}/reset", dependencies=[AdminOnly])
+    def reset_user(user_id: str, viewer: Viewer) -> dict:
+        store = _sessions_or_404()
+        try:
+            user, token = users.reset(user_id)
+        except UserNotFound as exc:
+            raise HTTPException(status_code=404, detail=_NO_SUCH_USER) from exc
+        store.keep_only(user_id, [])
+        return {"user": _listed(user, viewer), "token": token}
+
+    @app.delete("/api/users/{user_id}", dependencies=[AdminOnly])
+    def remove_user(user_id: str, viewer: Viewer) -> dict:
+        _sessions_or_404()
+        if users.get(user_id) is None:
+            raise HTTPException(status_code=404, detail=_NO_SUCH_USER)
+        _erase(user_id)
+        try:
+            users.delete(user_id)
+        except UserNotFound as exc:
+            raise HTTPException(status_code=404, detail=_NO_SUCH_USER) from exc
+        _erase(user_id)
+        return {"users": [_listed(user, viewer) for user in users.all()]}
 
     @app.post("/api/client-errors", status_code=204)
     def report_client_error(body: ClientErrorReport, request: Request) -> Response:
@@ -1082,7 +1418,7 @@ def create_app(settings: Settings) -> FastAPI:
         return Response(status_code=204)
 
     @app.get("/api/config")
-    def config() -> dict:
+    def config(viewer: Viewer) -> dict:
         return {
             "default_model": catalog.default_model,
             "models": inference.snapshot(),
@@ -1097,9 +1433,11 @@ def create_app(settings: Settings) -> FastAPI:
                 else None
             ),
             "punctuation": punctuation_service.status() if punctuation_service is not None else None,
-            "watch": watcher.status() if watcher is not None else None,
+            "watch": watcher.status() if watcher is not None and viewer.id == ADMIN_ID else None,
             "formats": list(FORMATS),
             "login": settings.access_token is not None,
+            "user": {"id": viewer.id, "name": viewer.name, "admin": viewer.admin},
+            "sharing": any(user.id != viewer.id for user in users.all()),
             "max_upload_mb": settings.max_upload_mb,
             "max_audio_seconds": settings.max_audio_seconds,
             "max_text_length": _MAX_TEXT_LENGTH,
@@ -1107,7 +1445,7 @@ def create_app(settings: Settings) -> FastAPI:
             "version": {"current": version, "released": released},
         }
 
-    @app.get("/api/update")
+    @app.get("/api/update", dependencies=[AdminOnly])
     def check_update(request: Request) -> dict:
         try:
             found = update_checks.get(lambda: update.check(update.ROOT))
@@ -1116,7 +1454,7 @@ def create_app(settings: Settings) -> FastAPI:
             raise HTTPException(status_code=502, detail=str(exc)) from exc
         return {**found, "how": update.how_to_update(update.ROOT, request.app.state.exit_for_update is not None)}
 
-    @app.post("/api/update", status_code=202)
+    @app.post("/api/update", status_code=202, dependencies=[AdminOnly])
     def start_update(request: Request, background: BackgroundTasks) -> dict:
         exit_for_update = request.app.state.exit_for_update
         how = update.how_to_update(update.ROOT, exit_for_update is not None)
@@ -1129,14 +1467,14 @@ def create_app(settings: Settings) -> FastAPI:
         background.add_task(exit_for_update)
         return {"restarting": True}
 
-    @app.get("/api/performance")
+    @app.get("/api/performance", dependencies=[Depends(_admin_account)])
     def performance_status() -> dict:
         return {
             "memory": {"inference_bytes": inference.memory_bytes(), **memory_now()},
             "runs": performance.recent(),
         }
 
-    @app.post("/api/hardware/retune", status_code=202)
+    @app.post("/api/hardware/retune", status_code=202, dependencies=[AdminOnly])
     def retune() -> dict:
         if queue.busy():
             raise HTTPException(status_code=409, detail="還有工作在排隊或處理中，請等全部完成後再重新調校")
@@ -1145,7 +1483,7 @@ def create_app(settings: Settings) -> FastAPI:
         inference.retune()
         return inference.hardware()
 
-    @app.post("/api/hardware/settings", status_code=202)
+    @app.post("/api/hardware/settings", status_code=202, dependencies=[AdminOnly])
     def choose_hardware(body: HardwareChoice) -> dict:
         if queue.busy():
             raise HTTPException(status_code=409, detail="還有工作在排隊或處理中，請等全部完成後再切換")
@@ -1176,22 +1514,24 @@ def create_app(settings: Settings) -> FastAPI:
         return {"tokens": result.tokens, "limit": result.limit}
 
     @app.get("/api/glossary")
-    def get_glossary() -> dict:
+    def get_glossary(viewer: Viewer) -> dict:
         try:
-            return glossary.get().to_dict()
+            return glossaries.of(viewer.id).get().to_dict()
         except GlossaryError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
 
     @app.put("/api/glossary")
-    def save_glossary(body: Annotated[dict, Body()]) -> dict:
+    def save_glossary(body: Annotated[dict, Body()], viewer: Viewer) -> dict:
         try:
-            return glossary.save(parse(body)).to_dict()
+            saved = glossaries.of(viewer.id).save(parse(body))
         except GlossaryError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
+        _still_registered(viewer)
+        return saved.to_dict()
 
     @app.get("/api/jobs")
-    def list_jobs() -> dict:
-        return {"jobs": queue.summaries()}
+    def list_jobs(viewer: Viewer) -> dict:
+        return {"jobs": [{**job, "owner": _named(job["owner"])} for job in queue.summaries(viewer)]}
 
     @app.post("/api/jobs", status_code=202)
     def create_job(
@@ -1199,6 +1539,7 @@ def create_app(settings: Settings) -> FastAPI:
         speakers: Annotated[str, Form()],
         punctuation: Annotated[str, Form()],
         file: Annotated[UploadFile, File()],
+        viewer: Viewer,
         hotwords: Annotated[str, Form()] = "",
     ) -> dict:
         mode, punctuate, text = _job_options(model, speakers, _switch(punctuation, "punctuation"), hotwords)
@@ -1207,44 +1548,59 @@ def create_app(settings: Settings) -> FastAPI:
         try:
             queue.require_room()
             _save_upload(file, upload, settings.max_upload_bytes, settings.max_upload_mb)
-            job, peaks = _submit_file(upload, filename, (model, mode, punctuate, text), with_peaks=True)
+            job, peaks = _submit_file(upload, filename, (model, mode, punctuate, text), viewer.id, with_peaks=True)
         except AudioDecodeError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
         except QueueFull as exc:
             raise HTTPException(status_code=503, detail=str(exc)) from exc
         finally:
             _discard(upload)
-        return {**queue.describe(job), "waveform": peaks}
+        _still_registered(viewer)
+        return {**_described(job, viewer), "waveform": peaks}
 
     @app.get("/api/jobs/{job_id}")
-    def get_job(job_id: str) -> dict:
-        return queue.describe(_job_or_404(job_id))
+    def get_job(job_id: str, viewer: Viewer) -> dict:
+        return _described(_job_or_404(job_id, viewer), viewer)
 
     @app.delete("/api/jobs/{job_id}")
-    def cancel_job(job_id: str) -> dict:
-        job = _job_or_404(job_id)
+    def cancel_job(job_id: str, viewer: Viewer) -> dict:
+        job = _job_or_404(job_id, viewer) if viewer.admin else _own_job(job_id, viewer)
         if not queue.cancel(job_id):
             raise HTTPException(status_code=409, detail="這個工作已經結束，無法取消")
-        return queue.describe(job)
+        return _described(job, viewer)
+
+    @app.put("/api/jobs/{job_id}/sharing")
+    def share_job(job_id: str, body: JobSharing, viewer: Viewer) -> dict:
+        _own_job(job_id, viewer)
+        chosen = frozenset(body.users) - {viewer.id}
+        if any(users.get(user_id) is None for user_id in chosen):
+            raise HTTPException(status_code=422, detail="要分享的對象裡有不存在的使用者，請重新選擇")
+        job = queue.share(job_id, body.public, chosen)
+        if job is None:
+            raise HTTPException(status_code=404, detail="找不到這個工作，可能已過期")
+        return _described(job, viewer)
 
     @app.patch("/api/jobs/{job_id}/speakers/{speaker_id}")
-    def rename_speaker(job_id: str, speaker_id: str, body: SpeakerName) -> dict:
+    def rename_speaker(job_id: str, speaker_id: str, body: SpeakerName, viewer: Viewer) -> dict:
+        _own_job(job_id, viewer)
         try:
             job = queue.rename_speaker(job_id, speaker_id, _clean_line(body.name, "名字", _MAX_NAME_LENGTH))
         except SpeakerNotFound as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
-        return queue.describe(job)
+        return _described(job, viewer)
 
     @app.patch("/api/jobs/{job_id}/segments/{index}")
-    def edit_segment(job_id: str, index: int, body: SegmentText) -> dict:
+    def edit_segment(job_id: str, index: int, body: SegmentText, viewer: Viewer) -> dict:
+        _own_job(job_id, viewer)
         try:
             job = queue.edit_segment(job_id, index, _clean_line(body.text, "字幕文字", _MAX_TEXT_LENGTH))
         except (SpeakerNotFound, SegmentNotFound) as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
-        return queue.describe(job)
+        return _described(job, viewer)
 
     @app.put("/api/jobs/{job_id}/transcript")
-    def replace_transcript(job_id: str, body: TranscriptUpdate) -> dict:
+    def replace_transcript(job_id: str, body: TranscriptUpdate, viewer: Viewer) -> dict:
+        _own_job(job_id, viewer)
         if len(body.segments) > _MAX_SEGMENTS:
             raise HTTPException(status_code=422, detail=f"字幕最多 {_MAX_SEGMENTS} 段")
         segments = [
@@ -1285,15 +1641,16 @@ def create_app(settings: Settings) -> FastAPI:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
         except TranscriptInvalid as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
-        return queue.describe(job)
+        return _described(job, viewer)
 
     @app.get("/api/voices")
-    def list_voices() -> dict:
-        return {"voices": _speakers_or_404().voices.entries()}
+    def list_voices(viewer: Viewer) -> dict:
+        return _voices(viewer)
 
     @app.post("/api/voices", status_code=201)
-    def remember_voice(body: RememberVoice) -> dict:
+    def remember_voice(body: RememberVoice, viewer: Viewer) -> dict:
         service = _speakers_or_404()
+        _own_job(body.job_id, viewer)
         try:
             name, voiceprint = queue.speaker_voice(body.job_id, body.speaker_id)
             if name == default_speaker_name(body.speaker_id):
@@ -1312,8 +1669,22 @@ def create_app(settings: Settings) -> FastAPI:
                         f"和「{name}」原有的聲音只有 {own:.3f}，還沒有記住"
                     ),
                 )
+            unlike = (
+                None
+                if body.confirm
+                else service.voices.unlike_voice(name, voiceprint, viewer.id, service.config.match_threshold)
+            )
+            if unlike is not None:
+                recorder, similarity = unlike
+                raise HTTPException(
+                    status_code=409,
+                    detail=(
+                        f"語者庫的「{name}」是「{users.name_of(recorder)}」記住的，這段聲音和它不像（相似度 {similarity:.3f}），"
+                        "還沒有記住；如果是不同的人，請換一個名字"
+                    ),
+                )
             before = service.voices.snapshot()
-            voice = service.voices.remember(name, voiceprint)
+            voice = service.voices.remember(name, voiceprint, viewer.id)
             try:
                 job = queue.link_voice(body.job_id, body.speaker_id, voice["id"])
             except BaseException:
@@ -1321,20 +1692,23 @@ def create_app(settings: Settings) -> FastAPI:
                 raise
         except SpeakerNotFound as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
-        return {"voice": voice, "job": queue.describe(job)}
+        return {"voice": voice, "job": _described(job, viewer)}
 
     @app.delete("/api/voices/{voice_id}")
-    def forget_voice(voice_id: str) -> dict:
+    def forget_voice(voice_id: str, viewer: Viewer) -> dict:
         service = _speakers_or_404()
-        if all(voice["id"] != voice_id for voice in service.voices.entries()):
+        voice = next((voice for voice in _voices(viewer)["voices"] if voice["id"] == voice_id), None)
+        if voice is None:
             raise HTTPException(status_code=404, detail="語者庫裡沒有這個人")
+        if not voice["removable"]:
+            raise HTTPException(status_code=403, detail="只有第一個記住這個聲音的人或管理員能刪除它")
         queue.forget_voice(voice_id)
         service.voices.delete(voice_id)
-        return {"voices": service.voices.entries()}
+        return _voices(viewer)
 
     @app.get("/api/jobs/{job_id}/export/{fmt}")
-    def export(job_id: str, fmt: str) -> Response:
-        job = _job_or_404(job_id)
+    def export(job_id: str, fmt: str, viewer: Viewer) -> Response:
+        job = _job_or_404(job_id, viewer)
         if fmt not in FORMATS:
             raise HTTPException(status_code=404, detail=f"不支援的格式：{fmt}")
         _finished_or_409(job)
@@ -1347,8 +1721,8 @@ def create_app(settings: Settings) -> FastAPI:
         )
 
     @app.post("/api/jobs/{job_id}/renders", status_code=202)
-    def create_render(job_id: str, file: Annotated[UploadFile, File()]) -> dict:
-        job = _job_or_404(job_id)
+    def create_render(job_id: str, file: Annotated[UploadFile, File()], viewer: Viewer) -> dict:
+        job = _job_or_404(job_id, viewer)
         _finished_or_409(job)
         render_id, directory = renders.new_directory()
         source = directory / SOURCE_NAME
@@ -1390,28 +1764,31 @@ def create_app(settings: Settings) -> FastAPI:
             context = ExportContext(title=job.filename, font=settings.subtitle_font, video_size=info.video_size)
             subtitles = render(job.transcript, "ass", context)
             stem = Path(job.filename).stem or "video"
-            created = renders.submit(render_id, directory, job.id, subtitles, f"{stem}-字幕.mp4", info.seconds)
+            created = renders.submit(
+                render_id, directory, job.id, subtitles, f"{stem}-字幕.mp4", info.seconds, viewer.id
+            )
         except RenderQueueFull as exc:
             raise HTTPException(status_code=503, detail=str(exc)) from exc
         except BaseException:
             remove_tree(directory, log)
             raise
+        _still_registered(viewer)
         return renders.describe(created)
 
     @app.get("/api/renders/{render_id}")
-    def get_render(render_id: str) -> dict:
-        return renders.describe(_render_or_404(render_id))
+    def get_render(render_id: str, viewer: Viewer) -> dict:
+        return renders.describe(_render_or_404(render_id, viewer))
 
     @app.delete("/api/renders/{render_id}")
-    def cancel_render(render_id: str) -> dict:
-        render_item = _render_or_404(render_id)
+    def cancel_render(render_id: str, viewer: Viewer) -> dict:
+        render_item = _render_or_404(render_id, viewer)
         if not renders.cancel(render_id):
             raise HTTPException(status_code=409, detail="這個燒錄工作已經結束，無法取消")
         return renders.describe(render_item)
 
     @app.get("/api/renders/{render_id}/file")
-    def render_file(render_id: str) -> FileResponse:
-        render_item = _render_or_404(render_id)
+    def render_file(render_id: str, viewer: Viewer) -> FileResponse:
+        render_item = _render_or_404(render_id, viewer)
         if render_item.status != "succeeded" or not render_item.output.exists():
             raise HTTPException(status_code=409, detail="燒錄還沒有完成")
         return FileResponse(render_item.output, media_type="video/mp4", filename=render_item.download_name)

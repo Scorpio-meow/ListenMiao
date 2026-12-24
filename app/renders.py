@@ -39,6 +39,7 @@ class Render:
     download_name: str
     directory: Path
     seconds: float
+    owner: str
     created_at: float = field(default_factory=time.time)
     status: str = "queued"
     progress: float = 0.0
@@ -88,6 +89,7 @@ class RenderQueue:
         self._stopping = False
         self._cond = threading.Condition()
         self._finished: Counter[str] = Counter()
+        self._undeleted: list[Path] = []
 
     def start(self) -> None:
         leftover = sum(1 for _ in self._work_dir.iterdir()) if self._work_dir.is_dir() else 0
@@ -127,7 +129,14 @@ class RenderQueue:
         return render_id, directory
 
     def submit(
-        self, render_id: str, directory: Path, job_id: str, subtitles: str, download_name: str, seconds: float
+        self,
+        render_id: str,
+        directory: Path,
+        job_id: str,
+        subtitles: str,
+        download_name: str,
+        seconds: float,
+        owner: str,
     ) -> Render:
         (directory / _SUBTITLES_NAME).write_text(subtitles, encoding="utf-8")
         with self._cond:
@@ -135,11 +144,11 @@ class RenderQueue:
             if len(self._pending) >= self._max_queue:
                 remove_tree(directory, log)
                 raise RenderQueueFull(f"排隊中的燒錄工作已達上限 {self._max_queue} 筆，請稍後再試")
-            render = Render(render_id, job_id, download_name, directory, seconds)
+            render = Render(render_id, job_id, download_name, directory, seconds, owner)
             self._renders[render_id] = render
             self._pending.append(render_id)
             self._cond.notify()
-        log.info("燒錄字幕 %s 排入佇列（工作 %s，%.1f 秒）", render_id, job_id, seconds)
+        log.info("燒錄字幕 %s 由使用者 %s 排入佇列（工作 %s，%.1f 秒）", render_id, owner, job_id, seconds)
         return render
 
     def busy(self) -> bool:
@@ -185,7 +194,7 @@ class RenderQueue:
             if render.status == "queued":
                 self._pending.remove(render_id)
                 self._finish(render, "cancelled", None)
-                remove_tree(render.directory, log)
+                self._discard(render.directory)
                 log.info("燒錄字幕 %s 已取消（還在排隊）", render_id)
                 return True
             render.status = "cancelling"
@@ -195,24 +204,50 @@ class RenderQueue:
             process.kill()
         return True
 
+    def remove_owner(self, owner: str) -> None:
+        with self._cond:
+            owned = [render for render in self._renders.values() if render.owner == owner]
+        for render in owned:
+            self.cancel(render.id)
+        with self._cond:
+            for render in owned:
+                self._renders.pop(render.id, None)
+                if render.done:
+                    self._discard(render.directory)
+        if owned:
+            log.info("刪除使用者 %s 的 %d 筆燒錄字幕", owner, len(owned))
+
     def _finish(self, render: Render, status: str, error: str | None) -> None:
         render.status = status
         render.error = error
         render.finished_at = time.time()
         render.process = None
         self._finished[status] += 1
-        kept = sorted((r for r in self._renders.values() if r.status == "succeeded"), key=lambda r: r.finished_at or 0)
-        for oldest in kept[: max(len(kept) - self._max_queue, 0)]:
+        kept = [r for r in self._renders.values() if r.status == "succeeded"]
+        while len(kept) > self._max_queue:
+            busiest, _ = Counter(r.owner for r in kept).most_common(1)[0]
+            oldest = min((r for r in kept if r.owner == busiest), key=lambda r: r.finished_at or 0)
+            kept.remove(oldest)
             del self._renders[oldest.id]
-            remove_tree(oldest.directory, log)
-            log.info("燒好的影片超過 %d 支，刪除最舊的燒錄字幕 %s", self._max_queue, oldest.id)
+            self._discard(oldest.directory)
+            log.info(
+                "燒好的影片超過 %d 支，刪除影片最多的使用者 %s 最舊的燒錄字幕 %s", self._max_queue, busiest, oldest.id
+            )
+
+    def _discard(self, directory: Path) -> None:
+        remove_tree(directory, log)
+        if directory.exists():
+            self._undeleted.append(directory)
 
     def _purge_expired(self) -> None:
+        undeleted, self._undeleted = self._undeleted, []
+        for directory in undeleted:
+            self._discard(directory)
         cutoff = time.time() - self._ttl_seconds
         expired = [r for r in self._renders.values() if r.done and (r.finished_at or 0) < cutoff]
         for render in expired:
             del self._renders[render.id]
-            remove_tree(render.directory, log)
+            self._discard(render.directory)
         if expired:
             log.info("已清除 %d 筆過期的燒錄字幕", len(expired))
 
@@ -340,3 +375,6 @@ class RenderQueue:
                 log.exception("燒錄字幕 %s 無法執行", render.id)
                 with self._cond:
                     self._finish(render, "failed", "燒錄字幕無法執行，原因記在服務日誌")
+            with self._cond:
+                if render.id not in self._renders:
+                    self._discard(render.directory)

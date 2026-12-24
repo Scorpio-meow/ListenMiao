@@ -1,8 +1,8 @@
 import pytest
 
-from app import sessions
+from app import identity
 
 
 @pytest.fixture(autouse=True)
 def cheap_session_key(monkeypatch):
-    monkeypatch.setattr(sessions, "_SCRYPT_COST", 2)
+    monkeypatch.setattr(identity, "_SCRYPT_COST", 2)

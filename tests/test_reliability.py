@@ -14,7 +14,7 @@ from app import watch as watch_module
 from app.__main__ import _bind
 from app.backend_remote import RemoteError, _request
 from app.config import WatchSettings
-from app.glossary import GlossaryStore
+from app.glossary import Glossaries
 from app.inference import InferenceClient, _Pending
 from app.jobs import JobQueue, JobStatus
 from app.main import _one_line, _RateLimit
@@ -45,7 +45,7 @@ def _queue(tmp_path: Path, inference) -> JobQueue:
         inference,
         None,
         None,
-        GlossaryStore(tmp_path / "glossary.json"),
+        Glossaries(tmp_path / "glossary.json", tmp_path / "glossaries"),
         tmp_path / "jobs",
         tmp_path / "results",
         5,
@@ -58,7 +58,7 @@ def _queue(tmp_path: Path, inference) -> JobQueue:
 def _submit(queue: JobQueue, tmp_path: Path):
     decoded = tmp_path / "decoded.f32"
     decoded.write_bytes(bytes(64))
-    return queue.submit("org/model", "a.wav", decoded, 1.0, None, "off", False, "")
+    return queue.submit("org/model", "a.wav", decoded, 1.0, None, "off", False, "", "admin")
 
 
 def test_localhost_binds_every_address_it_resolves_to():

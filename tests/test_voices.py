@@ -34,8 +34,8 @@ def test_voiceprint_round_trips_through_json():
 def test_remember_adds_samples_and_persists(tmp_path):
     path = tmp_path / "voices.json"
     library = VoiceLibrary(path)
-    first = library.remember("Alice", _print(ALICE))
-    second = library.remember("Alice", _print(ALICE))
+    first = library.remember("Alice", _print(ALICE), "admin")
+    second = library.remember("Alice", _print(ALICE), "admin")
     assert first["id"] == second["id"]
     assert second["samples"] == 2
     reloaded = VoiceLibrary(path)
@@ -47,8 +47,8 @@ def test_remember_adds_samples_and_persists(tmp_path):
 
 def test_match_assigns_each_voice_to_at_most_one_speaker(tmp_path):
     library = VoiceLibrary(tmp_path / "voices.json")
-    library.remember("Alice", _print(ALICE))
-    library.remember("Bob", _print(BOB))
+    library.remember("Alice", _print(ALICE), "admin")
+    library.remember("Bob", _print(BOB), "admin")
     speakers = {
         "S1": _print(_unit(0.9, 0.1, 0)),
         "S2": _print(_unit(0.95, 0.05, 0)),
@@ -62,7 +62,7 @@ def test_match_assigns_each_voice_to_at_most_one_speaker(tmp_path):
 
 def test_match_respects_threshold(tmp_path):
     library = VoiceLibrary(tmp_path / "voices.json")
-    library.remember("Alice", _print(ALICE))
+    library.remember("Alice", _print(ALICE), "admin")
     assert library.match(library.ranking({"S1": _print(_unit(1, 1, 0))}), threshold=0.8) == {}
 
 
@@ -75,13 +75,14 @@ def test_outdated_voices_are_listed_but_not_matched(tmp_path):
     assert entry["outdated"] is True
     assert entry["samples"] == 0
     assert library.match(library.ranking({"S1": _print(ALICE)}), threshold=0.1) == {}
-    assert library.remember("Carol", _print(ALICE))["samples"] == 1
+    assert library.unlike_voice("Carol", _print(BOB), "bob", 0.7) is None
+    assert library.remember("Carol", _print(ALICE), "admin")["samples"] == 1
     assert library.entries()[0]["outdated"] is False
 
 
 def test_delete_removes_only_known_voices(tmp_path):
     library = VoiceLibrary(tmp_path / "voices.json")
-    voice = library.remember("Alice", _print(ALICE))
+    voice = library.remember("Alice", _print(ALICE), "admin")
     assert library.delete("missing") is False
     assert library.delete(voice["id"]) is True
     assert library.entries() == []
@@ -89,8 +90,8 @@ def test_delete_removes_only_known_voices(tmp_path):
 
 def test_ranking_lists_every_voice_from_most_to_least_similar(tmp_path):
     library = VoiceLibrary(tmp_path / "voices.json")
-    alice = library.remember("Alice", _print(ALICE))
-    bob = library.remember("Bob", _print(BOB))
+    alice = library.remember("Alice", _print(ALICE), "admin")
+    bob = library.remember("Bob", _print(BOB), "admin")
     [first, second] = library.ranking({"S1": _print(_unit(1, 0.2, 0))})["S1"]
     assert (first.voice_id, second.voice_id) == (alice["id"], bob["id"])
     assert first.similarity > second.similarity
@@ -98,8 +99,8 @@ def test_ranking_lists_every_voice_from_most_to_least_similar(tmp_path):
 
 def test_closer_voice_reports_another_person_who_sounds_more_alike(tmp_path):
     library = VoiceLibrary(tmp_path / "voices.json")
-    library.remember("Alice", _print(ALICE))
-    bob = library.remember("Bob", _print(BOB))
+    library.remember("Alice", _print(ALICE), "admin")
+    bob = library.remember("Bob", _print(BOB), "admin")
     mostly_bob = _print(_unit(0.2, 1, 0))
     other, own = library.closer_voice("Alice", mostly_bob, [mostly_bob])
     assert other.voice_id == bob["id"]
@@ -110,9 +111,9 @@ def test_closer_voice_reports_another_person_who_sounds_more_alike(tmp_path):
 
 def test_closer_voice_ignores_voices_remembered_from_the_same_recording(tmp_path):
     library = VoiceLibrary(tmp_path / "voices.json")
-    library.remember("Alice", _print(ALICE))
+    library.remember("Alice", _print(ALICE), "admin")
     colleague = _print(_unit(0.2, 1, 0))
-    library.remember("Bob", colleague)
+    library.remember("Bob", colleague, "admin")
     speaker = _print(_unit(0.3, 1, 0))
     assert library.closer_voice("Alice", speaker, []) is not None
     assert library.closer_voice("Alice", speaker, [speaker, colleague]) is None
@@ -129,31 +130,31 @@ def test_a_voice_that_cannot_be_saved_is_not_remembered(tmp_path, monkeypatch):
     from app import voices as voices_module
 
     library = VoiceLibrary(tmp_path / "voices.json")
-    library.remember("Alice", _print(ALICE))
+    library.remember("Alice", _print(ALICE), "admin")
 
     def disk_full(target, text):
         raise OSError("No space left on device")
 
     monkeypatch.setattr(voices_module, "write_atomic", disk_full)
     with pytest.raises(OSError):
-        library.remember("Alice", _print(BOB))
+        library.remember("Alice", _print(BOB), "admin")
     with pytest.raises(OSError):
-        library.remember("Bob", _print(BOB))
+        library.remember("Bob", _print(BOB), "admin")
     assert [(v["name"], v["samples"]) for v in library.entries()] == [("Alice", 1)]
 
 
 def test_names_saved_by_older_versions_are_cleaned_when_loaded(tmp_path):
     path = tmp_path / "voices.json"
-    VoiceLibrary(path).remember("Alice\u3164\u2028", _print(ALICE))
+    VoiceLibrary(path).remember("Alice\u3164\u2028", _print(ALICE), "admin")
     assert [v["name"] for v in VoiceLibrary(path).entries()] == ["Alice"]
 
 
 def test_a_voice_can_be_put_back_to_what_it_was(tmp_path):
     library = VoiceLibrary(tmp_path / "voices.json")
-    alice = library.remember("Alice", _print(ALICE))
+    alice = library.remember("Alice", _print(ALICE), "admin")
     before = library.snapshot()
-    library.remember("Alice", _print(BOB))
-    bob = library.remember("Bob", _print(BOB))
+    library.remember("Alice", _print(BOB), "admin")
+    bob = library.remember("Bob", _print(BOB), "admin")
     library.restore(alice["id"], before)
     library.restore(bob["id"], before)
     assert [(v["name"], v["samples"]) for v in library.entries()] == [("Alice", 1)]

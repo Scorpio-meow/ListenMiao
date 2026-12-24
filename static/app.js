@@ -26,7 +26,20 @@ const STORAGE_KEYS = {
   punctuation: "breeze-asr:punctuation",
   hotwords: "breeze-asr:hotwords",
   job: "breeze-asr:job",
+  login: "breeze-asr:login",
 };
+const USER_HEADER = "X-ListenMiao-User";
+const LOGIN_MODES = {
+  token: {
+    secret: "權杖",
+    note: "管理員請輸入服務 .env 裡 ASR_ACCESS_TOKEN 的值，其他人請輸入管理員給的權杖。這個瀏覽器會記住登入 30 天。",
+  },
+  password: {
+    secret: "密碼",
+    note: "還沒設定密碼的人請先用權杖登入，再到工具列的帳號設定。這個瀏覽器會記住登入 30 天。",
+  },
+};
+const OWNER_ONLY_CONTROLS = ["undo-btn", "redo-btn", "replace-field", "replace-one", "replace-all", "apply-glossary"];
 const NEW_SPEAKER = "__new__";
 const REMEMBER_LABEL = "記住聲音";
 const REMEMBER_ANYWAY_LABEL = "仍要記住";
@@ -77,6 +90,8 @@ const state = {
   find: { matches: [], current: -1 },
   blobs: new Map(),
   jobs: [],
+  people: [],
+  accountBusy: false,
   glossary: { hotwords: "", replacements: [] },
   burnFile: null,
   renders: new Map(),
@@ -199,10 +214,13 @@ function el(tag, className, text) {
 function escapeRegExp(text) {
   return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
+function userHeader() {
+  return state.config ? { [USER_HEADER]: state.config.user.id } : {};
+}
 async function api(url, options = {}) {
-  const init = { method: options.method ?? "GET", cache: "no-store" };
+  const init = { method: options.method ?? "GET", headers: userHeader(), cache: "no-store" };
   if (options.body !== undefined) {
-    init.headers = { "Content-Type": "application/json" };
+    init.headers["Content-Type"] = "application/json";
     init.body = JSON.stringify(options.body);
   }
   const res = await fetch(url, init);
@@ -274,9 +292,9 @@ function requireLogin() {
     return;
   }
   document.body.classList.add("locked");
-  setStatus("需要存取權杖", "", "error");
+  setStatus("需要登入", "", "error");
   dialog.showModal();
-  $("login-token").focus();
+  focusLogin();
 }
 async function recheckLogin() {
   if (loginOpen()) return;
@@ -284,7 +302,7 @@ async function recheckLogin() {
     location.reload();
     return;
   }
-  const res = await fetch("/api/config", { cache: "no-store" }).catch(() => null);
+  const res = await fetch("/api/config", { headers: userHeader(), cache: "no-store" }).catch(() => null);
   if (res?.ok) document.body.classList.remove("locked");
   else requireLogin();
 }
@@ -297,60 +315,107 @@ function bindLeaving() {
     if (event.persisted && state.config?.login) recheckLogin();
   });
 }
+function loginMode() {
+  return $("login-by-password").checked ? "password" : "token";
+}
+function showLoginMode(mode) {
+  const byPassword = mode === "password";
+  $(byPassword ? "login-by-password" : "login-by-token").checked = true;
+  $("login-note").textContent = LOGIN_MODES[mode].note;
+  $("login-secret-label").textContent = LOGIN_MODES[mode].secret;
+  $("login-name-label").hidden = !byPassword;
+  $("login-name").hidden = !byPassword;
+  $("login-status").textContent = "";
+}
+function focusLogin() {
+  const name = $("login-name");
+  (name.hidden || name.value ? $("login-secret") : name).focus();
+}
+function loginRequest() {
+  const secret = $("login-secret");
+  const name = $("login-name").value.trim();
+  if (loginMode() === "token") {
+    const token = secret.value.trim();
+    return token ? { body: { token } } : { missing: "請輸入權杖", input: secret };
+  }
+  if (!name) return { missing: "請輸入帳號", input: $("login-name") };
+  return secret.value ? { body: { name, password: secret.value } } : { missing: "請輸入密碼", input: secret };
+}
+async function responseError(res) {
+  if (!res) return "無法連線到服務";
+  const data = await res.json().catch(() => ({}));
+  return typeof data.detail === "string" ? data.detail : `HTTP ${res.status}`;
+}
+async function unlockAfterLogin() {
+  if (state.config) {
+    const res = await fetch("/api/config", { headers: userHeader(), cache: "no-store" }).catch(() => null);
+    if (res?.status === 401) {
+      if (unsavedWork()) {
+        return `這一頁是「${state.config.user.name}」的，還有沒儲存或沒送出的內容，請用這個帳號登入；要放棄這些內容，請重新整理這一頁`;
+      }
+      state.loggingOut = true;
+      location.reload();
+      return null;
+    }
+    if (!res?.ok) return responseError(res);
+  }
+  $("login-secret").value = "";
+  document.body.classList.remove("locked");
+  $("login-dialog").close();
+  setStatus("就緒", "");
+  announce("已登入");
+  refreshConfig();
+  return null;
+}
 function bindLogin() {
   const dialog = $("login-dialog");
-  const form = $("login-form");
-  const input = $("login-token");
   const status = $("login-status");
   const submit = $("login-submit");
+  showLoginMode(storageGet(STORAGE_KEYS.login) === "password" ? "password" : "token");
+  for (const input of document.querySelectorAll('input[name="login-mode"]')) {
+    input.addEventListener("change", () => {
+      $("login-secret").value = "";
+      showLoginMode(input.value);
+    });
+  }
   dialog.addEventListener("cancel", (event) => event.preventDefault());
   dialog.addEventListener("close", () => {
     if (document.body.classList.contains("locked")) {
       dialog.showModal();
-      input.focus();
+      focusLogin();
     }
   });
-  form.addEventListener("submit", async (event) => {
+  $("login-form").addEventListener("submit", async (event) => {
     event.preventDefault();
-    const token = input.value.trim();
-    if (!token) {
-      status.textContent = "請輸入存取權杖";
-      input.focus();
+    const request = loginRequest();
+    if (request.missing) {
+      status.textContent = request.missing;
+      request.input.focus();
       return;
     }
     submit.disabled = true;
+    submit.textContent = "登入中…";
     status.textContent = "";
-    let res;
-    try {
-      res = await fetch("/api/session", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ token }),
-        cache: "no-store",
-      });
-    } catch {
-      res = null;
-    }
+    const res = await fetch("/api/session", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(request.body),
+      cache: "no-store",
+    }).catch(() => null);
+    if (res?.ok) storageSet(STORAGE_KEYS.login, loginMode());
+    const problem = res?.ok ? await unlockAfterLogin() : await responseError(res);
     submit.disabled = false;
-    if (!res?.ok) {
-      const data = res ? await res.json().catch(() => ({})) : {};
-      status.textContent = !res ? "無法連線到服務" : typeof data.detail === "string" ? data.detail : `HTTP ${res.status}`;
-      input.select();
-      return;
-    }
-    input.value = "";
-    document.body.classList.remove("locked");
-    dialog.close();
-    setStatus("就緒", "");
-    announce("已登入");
-    refreshConfig();
+    submit.textContent = "登入";
+    if (!problem) return;
+    status.textContent = problem;
+    $("login-secret").select();
   });
 }
 async function refreshConfig() {
   if (state.loggingOut || loginOpen()) return;
   let config;
   try {
-    const res = await fetch("/api/config", { cache: "no-store" });
+    const res = await fetch("/api/config", { headers: userHeader(), cache: "no-store" });
     if (res.status === 401) {
       requireLogin();
       return;
@@ -373,6 +438,7 @@ async function refreshConfig() {
   } else {
     updateModelStates(config);
   }
+  renderAccount(config);
   renderHardware(config.hardware);
   refreshPerformance();
   renderNotice(config);
@@ -425,11 +491,22 @@ function renderStaticInfo(config) {
   $("open-btn").title =
     `mp3、wav、m4a、flac、ogg、webm、mp4，可一次選多個檔案\n上限 ${uploadLimit(config.max_upload_mb)}、${duration(config.max_audio_seconds)}`;
   renderVersion(config.version);
-  $("logout-row").hidden = !config.login;
+}
+function renderAccount(config) {
+  const { name, admin } = config.user;
+  $("account-btn").hidden = !config.login;
+  $("account-label").textContent = name;
+  $("account-name").textContent = name;
+  $("account-username").value = name;
+  $("users-section").hidden = !admin;
+  $("update-section").hidden = !admin;
+  $("voices-shared").hidden = admin && !config.sharing;
+  if (config.sharing && (state.job?.mine || !state.people.length)) loadPeople();
+  else renderSharing();
 }
 function renderSessions(count) {
   $("logout-note").textContent =
-    count > 1 ? `這個瀏覽器已用存取權杖登入，另外還有 ${count - 1} 個瀏覽器也登入中。` : "這個瀏覽器已用存取權杖登入。";
+    count > 1 ? `這個瀏覽器已登入，另外還有 ${count - 1} 個瀏覽器也登入中。` : "這個瀏覽器已登入。";
   $("logout-others").hidden = count < 2;
 }
 async function loadSessions() {
@@ -483,6 +560,260 @@ async function logout() {
   }
   logoutChannel.postMessage("logout");
   location.reload();
+}
+function accountStatus(message, tone) {
+  const node = $("account-status");
+  node.textContent = message;
+  if (tone) node.dataset.tone = tone;
+  else delete node.dataset.tone;
+}
+function hideNewToken(owner) {
+  if (owner && $("new-token").dataset.owner !== owner) return;
+  $("new-token").hidden = true;
+  $("new-token-value").value = "";
+}
+function showNewToken(note, token, owner) {
+  $("new-token").dataset.owner = owner;
+  $("new-token-note").textContent = `${note}，只顯示這一次：`;
+  $("new-token-value").value = token;
+  $("new-token").hidden = false;
+  $("new-token-value").focus();
+  $("new-token-value").select();
+}
+async function accountAction(work) {
+  if (state.accountBusy) return;
+  state.accountBusy = true;
+  accountStatus("處理中…");
+  let message;
+  let tone;
+  try {
+    message = await work();
+  } catch (err) {
+    message = err.message;
+    tone = "error";
+  }
+  state.accountBusy = false;
+  accountStatus(message ?? "", tone);
+  if ($("account-dialog").open) return;
+  const outcome = message ?? "新的權杖在「帳號」裡，只顯示這一次";
+  setStatus(outcome, "", tone);
+  announce(outcome);
+}
+async function loadAccount() {
+  const admin = state.config.user.admin;
+  $("account-form").hidden = admin;
+  if (admin) return;
+  try {
+    const account = await api("/api/account");
+    $("account-password-save").textContent = account.has_password ? "更改密碼" : "設定密碼";
+    $("account-agent-revoke").hidden = !account.has_agent_token;
+  } catch (err) {
+    accountStatus(`無法讀取帳號：${err.message}`, "error");
+  }
+}
+async function openAccount() {
+  if (!state.accountBusy) accountStatus("");
+  $("account-dialog").showModal();
+  loadSessions();
+  loadAccount();
+  if (!state.config.user.admin) return;
+  await loadPeople();
+  renderUsers();
+}
+function currentCredential() {
+  const input = $("account-current");
+  if (input.value) return input.value;
+  input.focus();
+  throw new Error("請先輸入目前的密碼或權杖");
+}
+async function savePassword() {
+  const current = currentCredential();
+  const input = $("account-password");
+  if (!input.value) {
+    input.focus();
+    throw new Error("請輸入新密碼");
+  }
+  await api("/api/account/password", { method: "PUT", body: { current, password: input.value } });
+  $("account-current").value = "";
+  input.value = "";
+  loadAccount();
+  loadSessions();
+  return "密碼已儲存，其他瀏覽器要重新登入";
+}
+async function renewToken() {
+  const { token } = await api("/api/account/token", { method: "POST", body: { current: currentCredential() } });
+  $("account-current").value = "";
+  showNewToken("新的權杖", token, "personal");
+  loadSessions();
+}
+async function renewAgentToken() {
+  const { token } = await api("/api/account/agent-token", { method: "POST", body: { current: currentCredential() } });
+  $("account-current").value = "";
+  showNewToken("新的代理專用權杖", token, "agent");
+  loadAccount();
+}
+async function revokeAgentToken() {
+  await api("/api/account/agent-token", { method: "DELETE" });
+  hideNewToken("agent");
+  loadAccount();
+  return "已停用代理專用權杖";
+}
+function userItem(user) {
+  const item = el("li", "voice-item");
+  const facts = [
+    `${shortDateTime(user.created_at)} 新增`,
+    user.has_password ? "已設密碼" : "只用權杖",
+    ...(user.has_agent_token ? ["有代理專用權杖"] : []),
+  ];
+  const reset = el("button", "link-btn", "重設");
+  reset.type = "button";
+  reset.title = "產生新的權杖；原本的權杖、密碼與代理專用權杖都會失效，所有瀏覽器都要重新登入";
+  reset.setAttribute("aria-label", `重設 ${user.name} 的權杖與密碼`);
+  twoStepButton(reset, "確定重設", () => accountAction(() => resetUser(user)));
+  const remove = el("button", "link-btn danger", "刪除");
+  remove.type = "button";
+  remove.title = "工作、逐字稿、燒錄的影片與詞彙表會一起刪除，無法復原";
+  remove.setAttribute("aria-label", `刪除 ${user.name}`);
+  twoStepButton(remove, "確定連同工作刪除", () => accountAction(() => removeUser(user)));
+  const actions = el("span", "user-actions");
+  actions.append(reset, remove);
+  item.append(el("span", "voice-name", user.name), el("span", "voice-meta", facts.join("　")), actions);
+  return item;
+}
+function renderUsers() {
+  $("user-list").replaceChildren(...state.people.map(userItem));
+}
+async function addUser() {
+  const input = $("user-name");
+  const name = input.value.trim();
+  if (!name) {
+    input.focus();
+    throw new Error("請輸入帳號");
+  }
+  const { user, token } = await api("/api/users", { method: "POST", body: { name } });
+  input.value = "";
+  state.people = [...state.people, user];
+  renderUsers();
+  refreshConfig();
+  showNewToken(`已新增「${user.name}」，請把這個權杖交給對方`, token, user.id);
+}
+async function resetUser(target) {
+  const { user, token } = await api(`/api/users/${encodeURIComponent(target.id)}/reset`, { method: "POST" });
+  state.people = state.people.map((known) => (known.id === user.id ? user : known));
+  renderUsers();
+  showNewToken(`已重設「${user.name}」，請把這個權杖交給對方`, token, user.id);
+}
+async function removeUser(target) {
+  state.people = (await api(`/api/users/${encodeURIComponent(target.id)}`, { method: "DELETE" })).users;
+  hideNewToken(target.id);
+  renderUsers();
+  refreshConfig();
+  return `已刪除「${target.name}」`;
+}
+function bindAccount() {
+  $("account-btn").addEventListener("click", openAccount);
+  $("logout-btn").addEventListener("click", logout);
+  twoStepButton($("logout-others"), "確定登出其他", logoutOthers);
+  $("account-form").addEventListener("submit", (event) => {
+    event.preventDefault();
+    accountAction(savePassword);
+  });
+  twoStepButton($("account-token-renew"), "確定換新權杖", () => accountAction(renewToken));
+  $("account-agent-renew").addEventListener("click", () => accountAction(renewAgentToken));
+  twoStepButton($("account-agent-revoke"), "確定停用", () => accountAction(revokeAgentToken));
+  $("user-form").addEventListener("submit", (event) => {
+    event.preventDefault();
+    accountAction(addUser);
+  });
+  $("new-token-copy").addEventListener("click", async () => {
+    try {
+      await copyText($("new-token-value").value);
+      accountStatus("已複製權杖");
+    } catch {
+      $("new-token-value").select();
+      accountStatus("無法複製，請手動選取權杖後複製", "error");
+    }
+  });
+  $("account-dialog").addEventListener("close", () => {
+    hideNewToken();
+    for (const id of ["account-current", "account-password", "user-name"]) $(id).value = "";
+  });
+}
+async function loadPeople() {
+  try {
+    state.people = (await api("/api/users")).users;
+  } catch (err) {
+    if ($("account-dialog").open) accountStatus(`無法讀取使用者：${err.message}`, "error");
+    return;
+  }
+  const sharing = state.job?.sharing;
+  if (sharing) sharing.users = sharing.users.filter((user) => state.people.some((known) => known.id === user.id));
+  renderSharing();
+}
+function sharingSummary({ public: open, users }) {
+  if (open) return "所有使用者看得到";
+  if (users.length) return `另外 ${users.length} 人看得到`;
+  return state.config.user.admin ? "只有你看得到" : "只有你和管理員看得到";
+}
+function shareRow(user) {
+  const row = el("li", "");
+  const label = el("label", "share-row");
+  const check = el("input", "");
+  check.type = "checkbox";
+  check.value = user.id;
+  check.addEventListener("change", saveSharing);
+  label.append(check, el("span", "", user.name));
+  row.append(label);
+  return row;
+}
+function renderSharing() {
+  const sharing = state.config?.sharing && state.job?.mine ? state.job.sharing : null;
+  $("sharing-panel").hidden = !sharing;
+  if (!sharing || state.job.sharingSaves) return;
+  const list = $("sharing-people");
+  const others = state.people.filter((user) => user.id !== state.config.user.id);
+  const key = JSON.stringify(others.map((user) => [user.id, user.name]));
+  if (list.dataset.key !== key) {
+    list.dataset.key = key;
+    list.replaceChildren(...others.map(shareRow));
+  }
+  const chosen = new Set(sharing.users.map((user) => user.id));
+  $("sharing-public").checked = sharing.public;
+  for (const check of list.querySelectorAll("input")) {
+    check.checked = chosen.has(check.value);
+    check.disabled = sharing.public;
+  }
+  $("sharing-summary").textContent = sharingSummary(sharing);
+}
+let sharingQueue = Promise.resolve();
+function saveSharing({ target }) {
+  const { job } = state;
+  const { checked, value } = target;
+  const forEveryone = target === $("sharing-public");
+  const path = `/api/jobs/${encodeURIComponent(job.id)}`;
+  job.sharingSaves += 1;
+  sharingQueue = sharingQueue.then(async () => {
+    try {
+      const saved = (await api(path)).sharing;
+      const users = saved.users.map((user) => user.id).filter((id) => forEveryone || id !== value);
+      if (!forEveryone && checked) users.push(value);
+      const body = { public: forEveryone ? checked : saved.public, users };
+      const { sharing } = await api(`${path}/sharing`, { method: "PUT", body });
+      if (state.job?.id === job.id) state.job.sharing = sharing;
+      setStatus("分享設定已儲存", sharingSummary(sharing));
+      announce("分享設定已儲存");
+    } catch (err) {
+      setStatus(`分享設定沒有儲存：${err.message}`, "", "error");
+      announce(`分享設定沒有儲存：${err.message}`);
+      loadPeople();
+    } finally {
+      job.sharingSaves -= 1;
+      renderSharing();
+    }
+  });
+}
+function bindSharing() {
+  $("sharing-public").addEventListener("change", saveSharing);
 }
 function renderVersion(version) {
   const days = version.released ? Math.floor((Date.now() - Date.parse(version.released)) / DAY_MS) : null;
@@ -668,7 +999,7 @@ function hardwareLabel(hardware) {
 }
 function renderHardware(hardware) {
   $("runtime").textContent = hardwareLabel(hardware);
-  $("hardware-btn").hidden = !(hardware.state === "ready" || hardware.state === "failed");
+  $("hardware-btn").hidden = !state.config.user.admin || !(hardware.state === "ready" || hardware.state === "failed");
   $("retune-btn").disabled = hardware.state === "tuning";
   $("hardware-live").hidden = hardware.state !== "ready";
   if (hardware.state !== "ready") {
@@ -839,21 +1170,17 @@ function bindDialogs() {
     $("hardware-dialog").showModal();
     refreshPerformance();
   });
-  $("version-btn").addEventListener("click", () => {
-    loadSessions();
-    $("about-dialog").showModal();
-  });
+  $("version-btn").addEventListener("click", () => $("about-dialog").showModal());
   $("update-check").addEventListener("click", checkUpdate);
   $("update-apply").addEventListener("click", applyUpdate);
-  $("logout-btn").addEventListener("click", logout);
-  twoStepButton($("logout-others"), "確定登出其他", logoutOthers);
   for (const dialog of document.querySelectorAll("dialog:not(#login-dialog)")) {
     let pressed = null;
     dialog.addEventListener("pointerdown", (event) => {
       pressed = event.target;
     });
     dialog.addEventListener("click", (event) => {
-      if (event.target === dialog && pressed === dialog) dialog.close();
+      const holdsToken = dialog.id === "account-dialog" && !$("new-token").hidden;
+      if (event.target === dialog && pressed === dialog && !holdsToken) dialog.close();
     });
   }
 }
@@ -880,7 +1207,8 @@ function jobItem(job) {
   const status = el("span", "job-status", jobStatusText(job));
   if (job.status === "failed") status.dataset.tone = "error";
   else if (job.status === "queued" || job.status === "running") status.dataset.tone = "busy";
-  button.append(el("span", "job-name", job.filename), el("span", "job-meta", `${clock(job.audio_seconds)}　${when}`), status);
+  const meta = [clock(job.audio_seconds), when, ...(job.mine ? [] : [job.owner.name])].join("　");
+  button.append(el("span", "job-name", job.filename), el("span", "job-meta", meta), status);
   button.title = job.filename;
   button.addEventListener("click", () => openJob(job.id));
   item.append(button);
@@ -898,7 +1226,7 @@ function unsentRecording() {
   return !!state.audio?.recorded && ![...state.blobs.values()].some((known) => known.blob === state.audio.blob);
 }
 async function openJob(id, quiet = false) {
-  if (state.job?.id === id) return;
+  if (state.job?.id === id && state.job.mine) return;
   if (state.uploading) return setStatus("上傳中，請等上傳完成再切換工作", "", "error");
   if (state.recording) return setStatus("請先停止錄音", "", "error");
   if (unsentRecording()) return setStatus("錄音還沒送出", "請先按「辨識」送出，或按「關閉」放棄這段錄音", "error");
@@ -1525,6 +1853,7 @@ function upload(url, fields, file, name, onProgress) {
     body.append("file", file, name);
     const xhr = new XMLHttpRequest();
     xhr.open("POST", url);
+    for (const [name, value] of Object.entries(userHeader())) xhr.setRequestHeader(name, value);
     xhr.responseType = "json";
     xhr.upload.addEventListener("progress", (event) => {
       if (event.lengthComputable) onProgress(event.loaded / event.total);
@@ -1640,9 +1969,14 @@ function startJob(job, blob, opened) {
     audioSeconds: job.audio_seconds,
     status: job.status,
     done: false,
+    mine: job.mine,
+    sharing: job.sharing,
+    sharingSaves: 0,
   };
   storageSet(STORAGE_KEYS.job, job.id);
   clearResult();
+  renderAccess();
+  if (state.config.sharing && job.mine) loadPeople();
   setGridEmpty(job.status === "queued" || job.status === "running" ? "辨識中…" : "");
   renderJob(job, opened);
   renderJobs();
@@ -1659,7 +1993,7 @@ async function pollJob() {
   let res = null;
   let job = null;
   try {
-    res = await fetch(`/api/jobs/${encodeURIComponent(current.id)}`, { cache: "no-store" });
+    res = await fetch(`/api/jobs/${encodeURIComponent(current.id)}`, { headers: userHeader(), cache: "no-store" });
     if (res.ok) job = await res.json();
   } catch {
     job = null;
@@ -1704,15 +2038,19 @@ function renderMeta(job) {
   }
   const punctuationError = job.result?.punctuation_error;
   meta.push(["標點", job.punctuation ? (punctuationError ? "失敗" : "開") : "關", punctuationError ?? ""]);
-  meta.push(["熱詞", job.hotwords ? `${job.hotwords.length} 字` : "無", job.hotwords]);
+  if (job.hotwords !== null) meta.push(["熱詞", job.hotwords ? `${job.hotwords.length} 字` : "無", job.hotwords]);
+  if (!job.mine) meta.push(["送出者", job.owner.name]);
   renderProps($("result-meta"), meta);
   $("meta-empty").hidden = true;
 }
 function renderJob(job, opened) {
   state.job.audioSeconds = job.audio_seconds;
   state.job.status = job.status;
+  if (!state.job.sharingSaves) state.job.sharing = job.sharing;
+  renderSharing();
   renderMeta(job);
-  $("cancel-btn").hidden = job.status !== "queued" && job.status !== "running";
+  const active = job.status === "queued" || job.status === "running";
+  $("cancel-btn").hidden = !active || !(job.mine || state.config.user.admin);
   setEta(null);
   switch (job.status) {
     case "queued":
@@ -1834,8 +2172,17 @@ function fullText(result) {
   }
   return blocks.map((lines) => lines.join("\n")).join("\n\n");
 }
-function editable() {
+function finished() {
   return !!state.result && !!state.job?.done && state.job.status === "succeeded";
+}
+function editable() {
+  return finished() && state.job.mine;
+}
+function renderAccess() {
+  const { mine } = state.job;
+  for (const id of OWNER_ONLY_CONTROLS) $(id).hidden = !mine;
+  $("find-btn").textContent = mine ? "尋找取代" : "尋找";
+  $("cue-empty").textContent = mine ? "點選一段字幕" : "只有送出這個工作的人能修改字幕";
 }
 function segmentRow(index) {
   const row = el("tr", "");
@@ -1849,7 +2196,7 @@ function segmentRow(index) {
   row.append(el("td", "c-num", String(index + 1)), startCell, el("td", "c-time cue-end"), el("td", "c-spk"), textCell);
   row.addEventListener("click", (event) => {
     selectSegment(index);
-    if (!event.target.closest(".cue-edit") && previewHoldsJobAudio()) playSegment(index);
+    if (!event.target.closest("[contenteditable]") && previewHoldsJobAudio()) playSegment(index);
   });
   row.addEventListener("focusin", () => selectSegment(index));
   return row;
@@ -1937,6 +2284,7 @@ function selectSegment(index, scroll) {
 }
 function cueEditor(index) {
   const node = el("span", "cue-edit");
+  if (!state.job.mine) return node;
   node.contentEditable = "plaintext-only";
   node.spellcheck = false;
   node.setAttribute("role", "textbox");
@@ -2297,7 +2645,7 @@ function bindCueEditor() {
   document.addEventListener("keydown", (event) => {
     if (!(event.ctrlKey || event.metaKey) || event.altKey) return;
     const key = event.key.toLowerCase();
-    if (key === "f" && editable() && state.segments.length && !document.querySelector("dialog[open]")) {
+    if (key === "f" && finished() && state.segments.length && !document.querySelector("dialog[open]")) {
       event.preventDefault();
       openFind();
       return;
@@ -2342,7 +2690,8 @@ function speakerItem(speaker) {
   input.autocomplete = "off";
   input.spellcheck = false;
   input.enterKeyHint = "done";
-  input.title = "點一下改名";
+  input.readOnly = !state.job.mine;
+  if (state.job.mine) input.title = "點一下改名";
   input.setAttribute("aria-label", `第 ${speaker.id.slice(1)} 位說話者的名字`);
   const status = el("span", "speaker-status");
   input.addEventListener("keydown", (event) => {
@@ -2361,7 +2710,7 @@ function speakerItem(speaker) {
   remember.title = "存進語者庫，之後自動認出";
   remember.addEventListener("click", () => rememberVoice(speaker.id, input, status, remember));
   const merge = el("select", "speaker-merge");
-  merge.hidden = state.speakers.length < 2;
+  merge.hidden = !state.job.mine || state.speakers.length < 2;
   merge.addEventListener("change", () => {
     const into = merge.value;
     merge.value = "";
@@ -2386,7 +2735,8 @@ function updateSpeakerItem(item, speaker) {
     badge.textContent = speaker.voice_id ? "已記住" : "";
     badge.removeAttribute("title");
   }
-  item.querySelector(".speaker-remember").hidden = !state.result.voiceprint_speakers.includes(speaker.id);
+  item.querySelector(".speaker-remember").hidden =
+    !state.job.mine || !state.result.voiceprint_speakers.includes(speaker.id);
   const merge = item.querySelector(".speaker-merge");
   merge.setAttribute("aria-label", `把 ${speaker.name} 併入其他說話者`);
   merge.replaceChildren(
@@ -2499,8 +2849,10 @@ function renderVoices(voices) {
 function voiceItem(voice) {
   const item = el("li", "voice-item");
   const updated = new Date(voice.updated_at * 1000).toLocaleString("zh-TW");
-  const meta = voice.outdated ? "舊版聲紋，不會用來認人；請重新按一次「記住聲音」" : `${voice.samples} 次　${updated}`;
+  const by = voice.owner.id === state.config.user.id ? "" : `　${voice.owner.name}`;
+  const meta = voice.outdated ? "舊版聲紋，不會用來認人；請重新按一次「記住聲音」" : `${voice.samples} 次　${updated}${by}`;
   item.append(el("span", "voice-name", voice.name), el("span", voice.outdated ? "voice-meta is-outdated" : "voice-meta", meta));
+  if (!voice.removable) return item;
   const remove = el("button", "link-btn danger", "刪除");
   remove.type = "button";
   remove.setAttribute("aria-label", `刪除 ${voice.name} 的聲紋`);
@@ -2770,7 +3122,7 @@ function renderBurn() {
   const running = !!render && !["succeeded", "failed", "cancelled"].includes(render.status);
   $("burn-progress").hidden = !render;
   $("burn-cancel").hidden = !running || !render.id;
-  $("burn-start").disabled = running || !state.burnFile || !editable();
+  $("burn-start").disabled = running || !state.burnFile || !finished();
   const download = $("burn-download");
   download.hidden = render?.status !== "succeeded";
   if (render?.status === "succeeded") {
@@ -2813,7 +3165,7 @@ function chooseBurnFile(file, name) {
 }
 async function startBurn() {
   const source = state.burnFile;
-  if (!source || !editable()) return;
+  if (!source || !finished()) return;
   await settle();
   const jobId = state.job.id;
   const placeholder = { id: "", job_id: jobId, status: "queued", progress: 0, error: null };
@@ -2889,7 +3241,7 @@ async function copyText(text) {
   area.style.position = "fixed";
   area.style.opacity = "0";
   area.style.pointerEvents = "none";
-  document.body.append(area);
+  (document.querySelector("dialog[open]") ?? document.body).append(area);
   area.select();
   const ok = document.execCommand("copy");
   area.remove();
@@ -2929,6 +3281,8 @@ bindResultTools();
 bindPlayback();
 bindRetune();
 bindDialogs();
+bindAccount();
+bindSharing();
 bindCueEditor();
 bindFind();
 bindGlossary();

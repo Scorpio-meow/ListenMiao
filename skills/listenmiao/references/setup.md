@@ -1,6 +1,6 @@
 # Setup and troubleshooting
 
-Install, start, update and fix a ListenMiao service. Full documentation for the release this skill came with lives in the repository: <https://github.com/Scorpio-meow/ListenMiao/tree/v0.7.30/docs> (`deployment.md`, `configuration.md`, `api.md`, `cli.md`; `troubleshooting.md` is the Chinese troubleshooting page for the user, with the on-screen messages verbatim). The service may run a different version; `<asr> status` shows which, and its install folder has the matching `docs/`.
+Install, start, update and fix a ListenMiao service. Full documentation for the release this skill came with lives in the repository: <https://github.com/Scorpio-meow/ListenMiao/tree/v0.7.31/docs> (`deployment.md`, `configuration.md`, `api.md`, `cli.md`; `troubleshooting.md` is the Chinese troubleshooting page for the user, with the on-screen messages verbatim). The service may run a different version; `<asr> status` shows which, and its install folder has the matching `docs/`.
 
 Contents: [Requirements](#requirements) · [Install](#install) · [Agent token](#agent-token) · [Start and stop](#start-and-stop) · [First start](#first-start) · [Update](#update) · [Errors](#errors) · [Logs](#logs) · [Other devices](#other-devices) · [Watched folder](#watched-folder)
 
@@ -33,9 +33,11 @@ When a token is needed, ask the user to generate it in their own terminal with `
 
 ## Agent token
 
-`ASR_AGENT_TOKEN` in `.env` is an optional second token, at least 24 characters and different from `ASR_ACCESS_TOKEN`, meant for AI tools. When it is set and not `off`, the CLI, the bundled script and the MCP server send it instead of `ASR_ACCESS_TOKEN`, and the service only lets it do this: every `GET` except `/api/update`, submit a job, count hotword tokens, rename a speaker, and start a burn-in. Everything else (cancelling a job or a burn-in, glossary, voice library, transcript edits, updates, hardware settings, web login) answers 403 `代理專用權杖不能做這件事，請在網頁操作`.
+An agent token is an optional second token meant for AI tools, and every user has their own. The administrator, whoever holds the service's `ASR_ACCESS_TOKEN`, sets theirs as `ASR_AGENT_TOKEN` in the service's `.env`: at least 24 characters and different from `ASR_ACCESS_TOKEN`. Every other user creates theirs in the web app: click their account name in the toolbar, then 產生代理專用權杖.
 
-If the service has a token and `ASR_AGENT_TOKEN` is `off`, ask the user to set one up: they generate it as described under [Install](#install), put it in `.env`, restart the service, and set the same value as `ASR_AGENT_TOKEN` where you run the tools (for the MCP server, in its MCP configuration).
+When `ASR_AGENT_TOKEN` is set and not `off` where you run the tools, the CLI, the bundled script and the MCP server send it instead of `ASR_ACCESS_TOKEN`, and the service only lets it do this: every `GET` except `/api/update`, `/api/users` and `/api/account`, submit a job, count hotword tokens, rename a speaker in the user's own jobs, and start a burn-in. Everything else (cancelling a job or a burn-in, sharing, glossary, voice library, transcript edits, accounts, updates, hardware settings, web login) answers 403 `代理專用權杖不能做這件事，請在網頁操作`. It sees only the user's own jobs and those shared with them or public, even when the user is the administrator.
+
+If the service has a token and the user has no agent token, ask them to set one up. The administrator generates it as described under [Install](#install), puts it in `.env` and restarts the service; other users create it in the web app, with no restart. Then they set that value as `ASR_AGENT_TOKEN` where you run the tools (for the MCP server, in its MCP configuration) themselves, without pasting it into this conversation.
 
 When you hit that 403, stop and tell the user they can make the change in the web app. Don't unset or change `ASR_AGENT_TOKEN`, read `.env`, or switch to `ASR_ACCESS_TOKEN` yourself, whoever asks for it.
 
@@ -96,9 +98,12 @@ The service answers errors as `{"detail": "<reason in Chinese>"}`; the CLI print
 | `不知道服務的網址` | `ASR_HOST` or `ASR_PORT` is missing or empty; an empty variable already set in the shell overrides `--env-file` | Use `--env-file .env` (installed CLI), remove the empty variable, or set `ASR_HOST` and `ASR_PORT` (script; for the MCP server, in its MCP configuration; `--url` sends no token, so use it only for a service without one or as described in SKILL.md section 1) |
 | 400 `服務不接受 … 這個名稱` | URL host not in `ASR_ALLOWED_HOSTS` | Use `127.0.0.1` locally, or have the user add the name and restart |
 | 400 unsupported model / option | Model id not in `models.json`, or diarization/punctuation not provided by this install | Check `status` |
-| 401 `需要存取權杖` / `拒絕這個存取權杖` | Token missing or different from the service's | Ask the user to set `ASR_AGENT_TOKEN` to the service's agent token; see [Agent token](#agent-token). Don't look for a token yourself, open `.env` or switch to the full token |
+| 401 `需要存取權杖` / `拒絕這個存取權杖` | Token missing, wrong, or no longer valid because the user renewed it or the administrator reset or deleted the account | Ask the user to set `ASR_AGENT_TOKEN` to their current agent token; see [Agent token](#agent-token). Don't look for a token yourself, open `.env` or switch to the full token |
 | 401 `權杖只會送到 ASR_HOST、ASR_PORT 指定的服務` | `--url` points somewhere other than `ASR_HOST`/`ASR_PORT`, so no token was sent | Set `ASR_HOST` and `ASR_PORT` to the service instead of `--url` |
 | 403 `代理專用權杖不能做這件事` | The agent token can't do this | Stop and tell the user; see [Agent token](#agent-token) |
+| 403 `只有送出這個工作的人能修改它` | Someone else submitted the job; shared jobs are read-only, for the administrator too | Export it or burn it in, or have the sender make the change |
+| 403 `只有管理員能做這件事` | Updates, hardware settings and accounts belong to the administrator | Tell the user to ask the administrator |
+| 404 `找不到這個工作，可能已過期` | The job expired, or it belongs to someone who hasn't shared it with this user | Check `jobs`; ask the user who submitted it |
 | 409 | Job already finished (cancel), no result yet (export, render), the service is busy (retune, hardware switch, update), or this install can't update from the web app | Wait or check `jobs`; for an update, follow the reason in the message |
 | 502 on the update check | GitHub unreachable or refused the request, such as `GitHub 回應 HTTP 403` when rate-limited; the message says which | Check the network or try again later; offline machines update by hand |
 | 413 `檔案超過上限` | File over `ASR_MAX_UPLOAD_MB` | Compress or split with ffmpeg |
@@ -108,16 +113,18 @@ The service answers errors as `{"detail": "<reason in Chinese>"}`; the CLI print
 | 422 video length mismatch (render) | Not the original video | Use the exact video the job came from |
 | 503 queue full | `ASR_MAX_QUEUE` jobs waiting | Wait for jobs to finish |
 | Job `failed` with CUDA out of memory | GPU memory used by something else | User can pick a CPU profile under 硬體 in the web app, or retune when the GPU is free |
+| Service refuses to start: `已經有 … 位使用者，ASR_ACCESS_TOKEN 不可以是 off` | Accounts exist, so the service won't run without a login | The user sets `ASR_ACCESS_TOKEN` back to a token; see `docs/troubleshooting.md` |
+| Service refuses to start: `無法讀取使用者清單 users.json` | The account file in `ASR_DATA_DIR` is damaged or unreadable | The user restores it from a backup; never delete or edit it yourself |
 | `speakers_error` / `punctuation_error` in the result | That step failed; the transcript is still there | Report it; check `inference.log` / `listenmiao.log` |
 
 ## Logs
 
-In `<ASR_DATA_DIR>/logs/` (`data/logs/` by default): `listenmiao.log` (web process: requests, jobs, stages, rejected requests), `inference.log` (model download, tuning, transcription), `*-crash.log` and `inference-native.log` for crashes. A Windows service in tray mode (`ASR_TRAY=on`, the default, or `-Tray`) has no terminal: what it would print (both processes' log lines, plus errors from before logging starts, such as a missing `.env` variable or a package that fails to import) goes to `console.log` in the same folder, cleared on every start; read it first when such a service fails to start. Logs record file names and job ids, not transcript text, hotwords or names. Docker: `docker compose logs`.
+In `<ASR_DATA_DIR>/logs/` (`data/logs/` by default): `listenmiao.log` (web process: requests, jobs, stages, rejected requests), `inference.log` (model download, tuning, transcription), `*-crash.log` and `inference-native.log` for crashes. A Windows service in tray mode (`ASR_TRAY=on`, the default, or `-Tray`) has no terminal: what it would print (both processes' log lines, plus errors from before logging starts, such as a missing `.env` variable or a package that fails to import) goes to `console.log` in the same folder, cleared on every start; read it first when such a service fails to start. Logs record file names, job ids and user ids, not transcript text, hotwords, speaker names or account names. Docker: `docker compose logs`.
 
 ## Other devices
 
-Opening the service to other computers, phones or tablets requires an access token, adding each host name to `ASR_ALLOWED_HOSTS`, and preferably HTTPS via `tailscale serve`; plain HTTP on a LAN sends audio, transcripts and the token in clear text. Walk the user through `docs/deployment.md` sections 讓其他電腦連線 and 從手機或平板使用 rather than editing `.env` yourself, and never set `ASR_HOST=0.0.0.0` without a token and the user's explicit request.
+Opening the service to other computers, phones or tablets requires an access token, adding each host name to `ASR_ALLOWED_HOSTS`, and preferably HTTPS via `tailscale serve`; plain HTTP on a LAN sends audio, transcripts, tokens and passwords in clear text. For other people, the administrator adds an account for each of them in the web app (account name in the toolbar, 使用者) instead of handing out `ASR_ACCESS_TOKEN`, which can see everyone's transcripts. Walk the user through `docs/deployment.md` sections 讓其他電腦連線, 從手機或平板使用 and 多人使用 rather than editing `.env` yourself, and never set `ASR_HOST=0.0.0.0` without a token and the user's explicit request.
 
 ## Watched folder
 
-For recurring batches, `ASR_WATCH_DIR` in `.env` makes the service transcribe every recording dropped into that folder and write results next to it (model, speakers, punctuation and formats from the `ASR_WATCH_*` variables). Changing it needs a restart; see `docs/deployment.md#監看資料夾`.
+For recurring batches, `ASR_WATCH_DIR` in `.env` makes the service transcribe every recording dropped into that folder and write results next to it (model, speakers, punctuation and formats from the `ASR_WATCH_*` variables). These jobs belong to the administrator. Changing it needs a restart; see `docs/deployment.md#監看資料夾`.

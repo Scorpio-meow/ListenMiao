@@ -12,6 +12,7 @@ from pathlib import Path
 import numpy as np
 
 from .files import write_atomic
+from .identity import ADMIN_ID
 from .transcript import plain_line
 
 log = logging.getLogger(__name__)
@@ -105,6 +106,7 @@ class VoiceLibrary:
                     "outdated": _outdated(v),
                     "created_at": v["created_at"],
                     "updated_at": v["updated_at"],
+                    "owner": v.get("owner", ADMIN_ID),
                 }
                 for v in self._voices
             ]
@@ -157,6 +159,19 @@ class VoiceLibrary:
         )
         return closest, own_similarity
 
+    def unlike_voice(
+        self, name: str, voiceprint: Voiceprint, recorder: str, threshold: float
+    ) -> tuple[str, float] | None:
+        with self._lock:
+            stored = next((v for v in self._voices if v["name"] == name and not _outdated(v)), None)
+        if stored is None or stored.get("owner", ADMIN_ID) == recorder:
+            return None
+        similarity = voiceprint.similarity(Voiceprint.from_json(stored["voiceprint"]))
+        if similarity >= threshold:
+            return None
+        log.info("要記進語者庫 %s 的聲紋和它不像（相似度 %.3f）", stored["id"], similarity)
+        return stored.get("owner", ADMIN_ID), similarity
+
     @staticmethod
     def match(ranking: dict[str, list[Match]], threshold: float) -> dict[str, Match]:
         candidates = [
@@ -174,14 +189,14 @@ class VoiceLibrary:
             taken.add(voice_id)
         return matches
 
-    def remember(self, name: str, voiceprint: Voiceprint) -> dict:
+    def remember(self, name: str, voiceprint: Voiceprint, owner: str) -> dict:
         now = time.time()
         with self._lock:
             existing = next((v for v in self._voices if v["name"] == name), None)
             voice = (
                 dict(existing)
                 if existing is not None
-                else {"id": secrets.token_hex(16), "name": name, "samples": 0, "created_at": now}
+                else {"id": secrets.token_hex(16), "name": name, "samples": 0, "created_at": now, "owner": owner}
             )
             if _outdated(voice):
                 voice["samples"] = 0

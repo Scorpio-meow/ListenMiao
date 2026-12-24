@@ -398,6 +398,27 @@ def test_jobs_lists_each_job_on_one_line(capsys):
     ]
 
 
+class _ServiceWithUsers(_Service):
+    def jobs(self) -> list[dict]:
+        mine, shared = super().jobs()
+        return [
+            mine | {"owner": {"id": "a1", "name": "小明"}, "mine": True},
+            shared | {"owner": {"id": "admin", "name": "管理員"}, "mine": False},
+        ]
+
+
+def test_jobs_names_the_sender_only_for_jobs_sent_by_others(capsys):
+    assert _printed(_ServiceWithUsers(), ["jobs"], capsys) == [
+        "abc\tsucceeded\t週會.m4a\t34 秒\t8 段",
+        "def\trunning\t訪談.mp4\t600 秒\t\t管理員 送出",
+    ]
+
+
+def test_jobs_from_a_service_without_users_names_no_sender(capsys):
+    assert all("mine" not in job and "owner" not in job for job in _Service().jobs())
+    assert not any("送出" in line for line in _printed(_Service(), ["jobs"], capsys))
+
+
 def test_voices_marks_outdated_voiceprints(capsys):
     assert _printed(_Service(), ["voices", "list"], capsys) == [
         "v1\t王小明\t3 次",
@@ -699,7 +720,7 @@ def test_a_rejected_agent_token_names_its_variable(tokens):
     tokens.setenv("ASR_AGENT_TOKEN", AGENT)
     client = cli.connect(None)
     client._opener = _Opener(_refused(401, "需要存取權杖"))
-    with pytest.raises(cli.ServiceError, match="拒絕這個存取權杖：請使用者確認 ASR_AGENT_TOKEN 和服務設定的值相同"):
+    with pytest.raises(cli.ServiceError, match="拒絕這個存取權杖.*請使用者把 ASR_AGENT_TOKEN 換成自己目前的權杖"):
         client.jobs()
 
 

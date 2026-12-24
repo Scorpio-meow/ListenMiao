@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from app.glossary import GlossaryStore
+from app.glossary import Glossaries
 from app.inference import InferenceError
 from app.jobs import JobQueue, JobStatus, QueueFull, SegmentNotFound
 from app.speakers import DiarizationError
@@ -37,7 +37,7 @@ def _queue(tmp_path: Path, inference: FakeInference, ttl_seconds: int = 3600) ->
         inference,
         None,
         None,
-        GlossaryStore(tmp_path / "glossary.json"),
+        Glossaries(tmp_path / "glossary.json", tmp_path / "glossaries"),
         tmp_path / "jobs",
         tmp_path / "results",
         5,
@@ -50,7 +50,7 @@ def _queue(tmp_path: Path, inference: FakeInference, ttl_seconds: int = 3600) ->
 def _submit(queue: JobQueue, tmp_path: Path):
     decoded = tmp_path / "decoded.f32"
     decoded.write_bytes(bytes(64))
-    return queue.submit("org/model", "a.wav", decoded, 1.0, None, "off", False, "")
+    return queue.submit("org/model", "a.wav", decoded, 1.0, None, "off", False, "", "admin")
 
 
 def _wait(condition) -> None:
@@ -75,7 +75,7 @@ def test_video_size_survives_restart_and_older_results_have_none(tmp_path):
     inference = FakeInference(finish=True)
     decoded = tmp_path / "decoded.f32"
     decoded.write_bytes(bytes(64))
-    job = _queue(tmp_path, inference).submit("org/model", "a.mp4", decoded, 1.0, (720, 1280), "off", False, "")
+    job = _queue(tmp_path, inference).submit("org/model", "a.mp4", decoded, 1.0, (720, 1280), "off", False, "", "admin")
     saved = tmp_path / "results" / f"{job.id}.json"
     _wait(saved.exists)
     assert _queue(tmp_path, inference).get(job.id).video_size == (720, 1280)
@@ -147,7 +147,7 @@ def test_cancel_while_the_speaker_model_is_not_ready_skips_transcription(tmp_pat
         inference,
         speakers,
         None,
-        GlossaryStore(tmp_path / "glossary.json"),
+        Glossaries(tmp_path / "glossary.json", tmp_path / "glossaries"),
         tmp_path / "jobs",
         tmp_path / "results",
         5,
@@ -156,7 +156,7 @@ def test_cancel_while_the_speaker_model_is_not_ready_skips_transcription(tmp_pat
     queue.start()
     decoded = tmp_path / "decoded.f32"
     decoded.write_bytes(bytes(64))
-    job = queue.submit("org/model", "a.wav", decoded, 1.0, None, "auto", False, "")
+    job = queue.submit("org/model", "a.wav", decoded, 1.0, None, "auto", False, "", "admin")
     assert speakers.waiting.wait(5)
 
     assert queue.cancel(job.id)
@@ -234,7 +234,7 @@ def test_a_full_queue_discards_the_audio_it_was_handed(tmp_path):
         FakeInference(finish=False),
         None,
         None,
-        GlossaryStore(tmp_path / "glossary.json"),
+        Glossaries(tmp_path / "glossary.json", tmp_path / "glossaries"),
         work_dir,
         tmp_path / "results",
         1,
@@ -283,7 +283,7 @@ def test_stopping_ends_the_helper_processes_and_saves_nothing(tmp_path):
         inference,
         speakers,
         punctuation,
-        GlossaryStore(tmp_path / "glossary.json"),
+        Glossaries(tmp_path / "glossary.json", tmp_path / "glossaries"),
         tmp_path / "jobs",
         tmp_path / "results",
         5,
@@ -292,7 +292,7 @@ def test_stopping_ends_the_helper_processes_and_saves_nothing(tmp_path):
     queue.start()
     decoded = tmp_path / "decoded.f32"
     decoded.write_bytes(bytes(64))
-    job = queue.submit("org/model", "a.wav", decoded, 1.0, None, "auto", False, "")
+    job = queue.submit("org/model", "a.wav", decoded, 1.0, None, "auto", False, "", "admin")
     _wait(lambda: job.stage == "diarizing")
 
     queue.stop()
@@ -303,7 +303,7 @@ def test_stopping_ends_the_helper_processes_and_saves_nothing(tmp_path):
     assert list((tmp_path / "results").iterdir()) == []
 
     decoded.write_bytes(bytes(64))
-    later = queue.submit("org/model", "b.wav", decoded, 1.0, None, "off", False, "")
+    later = queue.submit("org/model", "b.wav", decoded, 1.0, None, "off", False, "", "admin")
     time.sleep(0.2)
     assert later.status is JobStatus.QUEUED
     assert inference.started == [job.id]
@@ -327,7 +327,7 @@ def test_a_job_cut_off_by_shutdown_while_transcribing_ends_without_a_result(tmp_
         inference,
         None,
         punctuation,
-        GlossaryStore(tmp_path / "glossary.json"),
+        Glossaries(tmp_path / "glossary.json", tmp_path / "glossaries"),
         tmp_path / "jobs",
         tmp_path / "results",
         5,
@@ -336,7 +336,7 @@ def test_a_job_cut_off_by_shutdown_while_transcribing_ends_without_a_result(tmp_
     queue.start()
     decoded = tmp_path / "decoded.f32"
     decoded.write_bytes(bytes(64))
-    job = queue.submit("org/model", "a.wav", decoded, 1.0, None, "off", True, "")
+    job = queue.submit("org/model", "a.wav", decoded, 1.0, None, "off", True, "", "admin")
     _wait(lambda: job.stage == "transcribing")
 
     queue.stop()

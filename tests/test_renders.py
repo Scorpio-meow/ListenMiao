@@ -11,8 +11,10 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app import main as main_module
+from app import renders as renders_module
 from app.audio import MediaInfo
 from app.exports import ExportContext, render
+from app.identity import ADMIN_ID
 from app.jobs import JobStatus
 from app.renders import _SUBTITLES_NAME, SOURCE_NAME, RenderQueue
 from app.transcript import Segment, Transcript
@@ -56,6 +58,8 @@ def _service_with_job(tmp_path: Path, monkeypatch, video_size: tuple[int, int] |
         transcript=transcript,
         audio_seconds=1.0,
         video_size=video_size,
+        owner=ADMIN_ID,
+        readable_by=lambda _viewer: True,
     )
 
     class FakeQueue:
@@ -133,7 +137,7 @@ def test_cancel_right_after_the_worker_takes_the_render(tmp_path, monkeypatch):
     monkeypatch.setattr(queue, "_render", render)
     queue.start()
     render_id, directory = queue.new_directory()
-    queue.submit(render_id, directory, "job", "subtitles", "video.mp4", 1.0)
+    queue.submit(render_id, directory, "job", "subtitles", "video.mp4", 1.0, "admin")
     assert taken.wait(5)
     try:
         assert queue.cancel(render_id)
@@ -151,7 +155,7 @@ def test_burned_subtitles_stay_inside_the_frame(tmp_path, size):
     _clip(directory / SOURCE_NAME, width, height)
     transcript = Transcript(LONG_LINE * 2, [Segment(0.0, 1.0, LONG_LINE * 2, None)], 1.0, 0.1, None, None)
     subtitles = render(transcript, "ass", ExportContext("影片.mp4", "Microsoft JhengHei", size))
-    item = queue.submit(render_id, directory, "job", subtitles, "video.mp4", 1.0)
+    item = queue.submit(render_id, directory, "job", subtitles, "video.mp4", 1.0, "admin")
     deadline = time.monotonic() + 60
     while not item.done:
         assert time.monotonic() < deadline
@@ -206,7 +210,7 @@ def test_stopping_ends_ffmpeg_and_takes_no_more_renders(tmp_path, monkeypatch):
     monkeypatch.setattr(queue, "_command", lambda: [sys.executable, "-c", "import time; time.sleep(60)"])
     queue.start()
     render_id, directory = queue.new_directory()
-    burning = queue.submit(render_id, directory, "job", "subtitles", "video.mp4", 1.0)
+    burning = queue.submit(render_id, directory, "job", "subtitles", "video.mp4", 1.0, "admin")
     _wait(lambda: burning.process is not None)
     process = burning.process
 
@@ -215,7 +219,7 @@ def test_stopping_ends_ffmpeg_and_takes_no_more_renders(tmp_path, monkeypatch):
     _wait(lambda: burning.status == "cancelled")
 
     later_id, later_directory = queue.new_directory()
-    later = queue.submit(later_id, later_directory, "job", "subtitles", "video.mp4", 1.0)
+    later = queue.submit(later_id, later_directory, "job", "subtitles", "video.mp4", 1.0, "admin")
     time.sleep(0.2)
     assert later.status == "queued"
 
@@ -248,7 +252,7 @@ def test_a_render_running_past_its_limit_is_stopped(tmp_path, monkeypatch):
     monkeypatch.setattr(queue, "_command", lambda: [sys.executable, "-c", "import time; time.sleep(60)"])
     queue.start()
     render_id, directory = queue.new_directory()
-    render = queue.submit(render_id, directory, "job", "subtitles", "video.mp4", 1.0)
+    render = queue.submit(render_id, directory, "job", "subtitles", "video.mp4", 1.0, "admin")
     _wait(lambda: render.done)
     assert render.status == "failed"
     assert "已中止" in render.error
@@ -259,15 +263,47 @@ def test_only_the_newest_finished_videos_are_kept(tmp_path, monkeypatch):
     monkeypatch.setattr(queue, "_command", lambda: [sys.executable, "-c", "open('output.mp4', 'wb').close()"])
     queue.start()
     first_id, first_directory = queue.new_directory()
-    first = queue.submit(first_id, first_directory, "job", "subtitles", "video.mp4", 1.0)
+    first = queue.submit(first_id, first_directory, "job", "subtitles", "video.mp4", 1.0, "admin")
     _wait(lambda: first.done)
     second_id, second_directory = queue.new_directory()
-    second = queue.submit(second_id, second_directory, "job", "subtitles", "video.mp4", 1.0)
+    second = queue.submit(second_id, second_directory, "job", "subtitles", "video.mp4", 1.0, "admin")
     _wait(lambda: second.done)
     assert second.status == "succeeded"
     assert queue.get(first_id) is None
     assert not first_directory.exists()
     assert second.output.exists()
+
+
+def test_a_video_that_cannot_be_deleted_yet_is_deleted_later(tmp_path, monkeypatch):
+    queue = RenderQueue(tmp_path / "renders", tmp_path, 1, 60, 10.0, FRAME_PIXELS)
+    monkeypatch.setattr(queue, "_command", lambda: [sys.executable, "-c", "open('output.mp4', 'wb').close()"])
+    queue.start()
+    render_id, directory = queue.new_directory()
+    burned = queue.submit(render_id, directory, "job", "subtitles", "video.mp4", 1.0, "alice")
+    _wait(lambda: burned.done)
+    with monkeypatch.context() as downloading:
+        downloading.setattr(renders_module, "remove_tree", lambda *_: None)
+        queue.remove_owner("alice")
+        queue.reserve()
+        queue.release()
+    assert queue.get(render_id) is None
+    assert burned.output.exists()
+    queue.reserve()
+    queue.release()
+    assert not directory.exists()
+
+
+def test_too_many_finished_videos_remove_those_of_whoever_has_the_most(tmp_path, monkeypatch):
+    queue = RenderQueue(tmp_path / "renders", tmp_path, 3, 60, 10.0, FRAME_PIXELS)
+    monkeypatch.setattr(queue, "_command", lambda: [sys.executable, "-c", "open('output.mp4', 'wb').close()"])
+    queue.start()
+    burned = []
+    for owner in ("alice", "bob", "bob", "bob", "bob"):
+        render_id, directory = queue.new_directory()
+        burned.append(queue.submit(render_id, directory, "job", "subtitles", "video.mp4", 1.0, owner))
+        _wait(lambda: burned[-1].done)
+    assert [queue.get(render.id) is not None for render in burned] == [True, False, False, True, True]
+    assert [render.output.exists() for render in burned] == [True, False, False, True, True]
 
 
 @pytest.mark.parametrize(
@@ -296,7 +332,7 @@ def test_characters_missing_from_the_font_are_not_logged(tmp_path, monkeypatch, 
     queue.start()
     render_id, directory = queue.new_directory()
     with caplog.at_level("INFO", logger="app.renders"):
-        burned = queue.submit(render_id, directory, "job", "subtitles", "video.mp4", 1.0)
+        burned = queue.submit(render_id, directory, "job", "subtitles", "video.mp4", 1.0, "admin")
         _wait(lambda: "not found" in caplog.text)
     assert burned.status == "succeeded"
     assert "5408" not in caplog.text
@@ -307,7 +343,7 @@ def test_frames_larger_than_the_limit_are_not_burned(tmp_path):
     queue.start()
     render_id, directory = queue.new_directory()
     _clip(directory / SOURCE_NAME, 128, 72)
-    burning = queue.submit(render_id, directory, "job", "subtitles", "video.mp4", 1.0)
+    burning = queue.submit(render_id, directory, "job", "subtitles", "video.mp4", 1.0, "admin")
     _wait(lambda: burning.done)
     assert burning.status == "failed"
 
@@ -327,7 +363,7 @@ def test_a_failed_render_reports_no_tool_output(tmp_path, monkeypatch):
     monkeypatch.setattr(queue, "_command", lambda: [sys.executable, "-c", script])
     queue.start()
     render_id, directory = queue.new_directory()
-    render = queue.submit(render_id, directory, "job", "subtitles", "video.mp4", 1.0)
+    render = queue.submit(render_id, directory, "job", "subtitles", "video.mp4", 1.0, "admin")
     _wait(lambda: render.done)
     assert render.status == "failed"
     assert "secret" not in render.error

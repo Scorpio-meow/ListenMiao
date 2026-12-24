@@ -4,6 +4,35 @@
 
 ## [Unreleased]
 
+## [0.7.31] - 2026-12-24
+
+### Added
+
+- 多人使用：設了 `ASR_ACCESS_TOKEN` 時，管理員（持有這組權杖的人）可以在網頁的「帳號」新增、重設與刪除使用者。服務替每個人產生自己的權杖，只顯示一次；使用者用它登入，也可以自己設定密碼，改用帳號與密碼登入。每個人只看得到自己的工作，管理員看得到全部。做法見部署文件的「多人使用」。
+- 分享：送出工作的人可以在右側的「分享」把工作給指定的使用者看，或公開給所有使用者。對方可以查看、匯出與燒錄字幕，不能修改。
+- 每位使用者可以在「帳號」換新自己的權杖，並產生或停用自己的代理專用權杖，能做的事和 `ASR_AGENT_TOKEN` 相同。
+- 新增 `GET /api/account`、`PUT /api/account/password`、`POST /api/account/token`、`POST` 與 `DELETE /api/account/agent-token`、`GET` 與 `POST /api/users`、`POST /api/users/{id}/reset`、`DELETE /api/users/{id}`、`PUT /api/jobs/{id}/sharing`；`POST /api/session` 也接受帳號與密碼（`name`、`password`）。
+- 工作的回應多了 `owner` 與 `mine`，單一工作另有 `sharing`；MCP 的 `list_jobs` 多了 `submitted_by`，標出別人送出的工作；`GET /api/config` 多了 `user` 與 `sharing`；`GET /api/voices` 每個人多了 `owner` 與 `removable`。命令列工具的 `jobs` 在別人的工作後面標出送出者。
+
+### Changed
+
+- **升級注意**：不用改 `.env`，也不用重新登入。升級前的工作、詞彙表、語者庫與登入中的瀏覽器都屬於管理員。
+- **升級注意**：已經有 `ASR_ACCESS_TOKEN` 的人都是管理員，看得到所有人的逐字稿。以前把這組權杖給過別人的，請先替他們新增使用者，再換掉 `ASR_ACCESS_TOKEN` 並重新啟動服務；換掉後所有瀏覽器都要重新登入。
+- **升級注意**：新增過使用者後，`ASR_ACCESS_TOKEN` 不能改回 `off`，資料目錄的 `users.json` 讀不了時也一樣，服務會拒絕啟動，不會在沒有帳號檢查的情況下開放所有人的資料。
+- **升級注意**：新增使用者後如果退回 0.7.30 或更早的版本，就沒有帳號檢查：所有瀏覽器都要重新登入，只有 `.env` 的權杖能用，持有的人看得到所有人的工作，`ASR_AGENT_TOKEN` 也一樣。在舊版改過的工作，再升級後會變成管理員的。
+- 詞彙表改成每人一份：管理員的仍是 `glossary.json`，其他人的在 `glossaries` 資料夾。語者庫仍由所有人共用，只有第一個記住聲音的人或管理員能刪除它；用別人記住的名字記一個不像的聲音時，先回 409 提醒可能是同名的另一個人。
+- 燒好的影片超過 `ASR_MAX_QUEUE` 支時，從影片最多的使用者刪除最舊的，不會由一個人擠掉別人的。刪除語者庫裡的人不再改變結果的 `revision`，開著逐字稿的人可以繼續編輯。
+- 檢查與執行更新、「硬體」與 `GET /api/performance` 只有管理員能用；監看資料夾的工作屬於管理員，狀態也只有管理員看得到。
+- 「登出」與「登出其他瀏覽器」從版本的對話框移到工具列的帳號裡，`GET` 與 `DELETE /api/sessions` 只算自己的帳號。
+- 登入中的瀏覽器超過 1000 個時，從登入最多的帳號移除最早到期的，不會由一個帳號擠掉所有人。
+
+### Security
+
+- 每個請求都由服務端檢查是誰送的：沒有分享給你的工作回 404，和不存在的一樣；分享給你的工作只能看，修改回 403。代理專用權杖沒有管理員看所有工作的權力，錄音裡的話就算騙過 AI，也拿不到別人沒有分享的逐字稿。
+- `users.json` 只存權杖的 SHA-256 與密碼的 scrypt（N=2¹⁷）雜湊。改密碼、換權杖、產生代理專用權杖要再輸入目前的密碼或權杖；改密碼與換權杖後，其他瀏覽器都要重新登入。管理員重設時還在處理的改密碼、換權杖請求不會生效。
+- 除了同一個來源位址一分鐘 10 次，同一個帳號一小時內密碼錯 50 次後只能用權杖登入，換很多個來源位址來猜也算在一起；同時最多檢查 2 個密碼、再讓 4 個排隊，大量的登入請求不會用光記憶體，也不會卡住其他人的請求。
+- 網頁的請求帶著 `X-ListenMiao-User`：同一個瀏覽器改用別的帳號登入後，舊分頁的請求回 401，不會用錯身分修改或刪除。
+
 ## [0.7.30] - 2026-12-22
 
 ### Changed
@@ -775,7 +804,10 @@
 - 在不能錄音的網址按「錄音」，狀態列說明原因與瀏覽器的設定方式。
 - 所有回應加上 `Cache-Control: no-cache`，更新版本後瀏覽器不會繼續使用舊的前端程式。
 
-[Unreleased]: https://github.com/Scorpio-meow/ListenMiao/compare/v0.7.28...HEAD
+[Unreleased]: https://github.com/Scorpio-meow/ListenMiao/compare/v0.7.31...HEAD
+[0.7.31]: https://github.com/Scorpio-meow/ListenMiao/compare/v0.7.30...v0.7.31
+[0.7.30]: https://github.com/Scorpio-meow/ListenMiao/compare/v0.7.29...v0.7.30
+[0.7.29]: https://github.com/Scorpio-meow/ListenMiao/compare/v0.7.28...v0.7.29
 [0.7.28]: https://github.com/Scorpio-meow/ListenMiao/compare/v0.7.27...v0.7.28
 [0.7.27]: https://github.com/Scorpio-meow/ListenMiao/compare/v0.7.26...v0.7.27
 [0.7.26]: https://github.com/Scorpio-meow/ListenMiao/compare/v0.7.25...v0.7.26
