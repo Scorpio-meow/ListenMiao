@@ -373,10 +373,9 @@ def test_missing_file_is_reported_without_submitting(service, tmp_path):
         "週會.m4a",
     ],
 )
-def test_network_and_device_paths_are_refused_before_touching_the_file_system(service, monkeypatch, path):
-    touched = []
-    monkeypatch.setattr(Path, "is_file", lambda self: touched.append(self) or True)
-    monkeypatch.setattr(Path, "stat", lambda self, **options: touched.append(self))
+def test_network_and_device_paths_are_refused_before_touching_the_file_system(service, watch_paths, path):
+    watch_paths("is_file", result=True)
+    touched = watch_paths("stat")
     arguments = {"path": path, "speakers": "off", "punctuation": False, "wait": False}
     message = _error(_call("transcribe", arguments))
     assert "不接受網路路徑與裝置路徑" in message
@@ -386,9 +385,8 @@ def test_network_and_device_paths_are_refused_before_touching_the_file_system(se
 
 @pytest.mark.skipif(sys.platform != "win32", reason="只有 Windows 把 /??/ 開頭的路徑當成裝置路徑")
 @pytest.mark.parametrize("path", ["/??/UNC/host/share/x.m4a", "/./??/UNC/host/share/x.m4a", r"\x.m4a", "C:x.m4a"])
-def test_windows_paths_need_a_drive_letter_and_a_root(service, monkeypatch, path):
-    touched = []
-    monkeypatch.setattr(Path, "is_file", lambda self: touched.append(self) or True)
+def test_windows_paths_need_a_drive_letter_and_a_root(service, watch_paths, path):
+    touched = watch_paths("is_file", result=True)
     arguments = {"path": path, "speakers": "off", "punctuation": False, "wait": False}
     assert "不接受網路路徑與裝置路徑" in _error(_call("transcribe", arguments))
     assert (touched, service.submitted) == ([], [])

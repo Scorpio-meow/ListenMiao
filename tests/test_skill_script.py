@@ -770,11 +770,11 @@ PATH_COMMANDS = [
 
 @pytest.mark.parametrize("path", NETWORK_PATHS)
 @pytest.mark.parametrize("command", PATH_COMMANDS)
-def test_network_and_device_paths_are_refused_before_touching_the_file_system(monkeypatch, capsys, command, path):
-    touched = []
+def test_network_and_device_paths_are_refused_before_touching_the_file_system(
+    monkeypatch, capsys, watch_paths, command, path
+):
     monkeypatch.setattr(cli, "WINDOWS", True)
-    for name in ("is_file", "stat", "mkdir", "exists"):
-        monkeypatch.setattr(Path, name, lambda self, *args, **options: touched.append(self))
+    touched = watch_paths("is_file", "stat", "mkdir", "exists")
     with pytest.raises(SystemExit) as stopped:
         cli.parser().parse_args(command(path))
     message = capsys.readouterr().err
