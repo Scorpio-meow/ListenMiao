@@ -109,6 +109,21 @@ def test_only_the_cpu_image_is_published_as_latest_and_every_image_has_an_sbom()
     assert _step("release.yml", "docker", "docker/build-push-action")["sbom"] is True
 
 
+def test_nothing_is_published_until_ci_passed_on_main_and_the_release_archive_loads():
+    jobs = _workflow("release.yml")["jobs"]
+    assert jobs["publish"]["needs"] == jobs["docker"]["needs"] == "smoke"
+    runs = [step["run"] for step in jobs["smoke"]["steps"] if "run" in step]
+    assert '--workflow ci.yml --branch main --event push --commit "$(git rev-parse HEAD)"' in runs[0]
+    assert 'if [ "$result" != success ]; then' in runs[0] and "exit 1" in runs[0]
+    assert any("import app.main" in run for run in runs)
+
+
+def test_script_syntax_is_checked_on_every_system_that_runs_the_tests():
+    steps = {step["if"]: step["run"] for step in _workflow("ci.yml")["jobs"]["test"]["steps"] if "if" in step}
+    assert "scripts/*.sh" in steps["runner.os != 'Windows'"]
+    assert "*.ps1" in steps["runner.os == 'Windows'"]
+
+
 def test_the_newest_release_is_picked_by_number_and_other_tags_are_ignored():
     is_newest = _release_tool().is_newest
     tags = ["v0.7.9", "v0.7.30", "v0.7.29", "v0.10.0-rc1", "nightly"]

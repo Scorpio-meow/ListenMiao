@@ -22,7 +22,9 @@ uv run --frozen ruff check app tests skills tools
 uv run --frozen pytest
 ```
 
-GitHub Actions 會在 Ubuntu 跑 `ruff check` 與 `ruff format --check`、在 Ubuntu 與 Windows 跑 pytest，並檢查腳本語法、建置 CPU 版 Docker 映像檔，全部通過才會合併。
+GitHub Actions 會在 Ubuntu 跑 `ruff check` 與 `ruff format --check`、在 Ubuntu、Windows 與 macOS 跑 pytest，並檢查腳本語法、建置 CPU 版 Docker 映像檔，全部通過才會合併。
+
+推版本標籤時，發布流程不會重跑這些檢查，而是確認 `main` 上同一個 commit 的 CI 已全部通過，再確認發布檔解壓後載入得了服務，任何一項沒過就不發布。標籤推得太早時，等 CI 通過後重跑那次發布失敗的工作即可，不用移動標籤。
 
 ## 撰寫原則
 

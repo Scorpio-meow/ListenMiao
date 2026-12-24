@@ -9,20 +9,25 @@ permissions:
   contents: write
 
 jobs:
-  ci:
-    if: github.event_name == 'push'
-    uses: ./.github/workflows/ci.yml
-
   smoke:
-    needs: ci
     if: github.event_name == 'push'
     permissions:
+      actions: read
       contents: read
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
+      - name: 確認 main 上這個 commit 的 CI 已通過
+        run: |
+          result="$(gh run list --workflow ci.yml --branch main --event push --commit "$(git rev-parse HEAD)" --limit 1 --json conclusion --jq '.[0].conclusion')"
+          if [ "$result" != success ]; then
+            echo "::error::main 上這個 commit 的 CI 沒有通過（結果：${result:-還沒跑完或沒有紀錄}）。等它通過後，再重跑這次發布失敗的工作"
+            exit 1
+          fi
+        env:
+          GH_TOKEN: ${{ github.token }}
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951
         with:
           enable-cache: true
@@ -39,7 +44,7 @@ jobs:
           test "$(uv run --no-sync python -m app.update --root . group)" = cpu
 
   publish:
-    needs: [ci, smoke]
+    needs: smoke
     if: github.event_name == 'push'
     permissions:
       contents: write
@@ -72,7 +77,7 @@ jobs:
           NEWEST: ${{ steps.newest.outputs.newest }}
 
   docker:
-    needs: ci
+    needs: smoke
     if: github.event_name == 'push'
     permissions:
       contents: read
