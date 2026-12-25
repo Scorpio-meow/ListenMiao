@@ -58,8 +58,22 @@ const SPLIT_MARGIN_SECONDS = 0.05;
 const WAVEFORM_MAX_SECONDS = 1800;
 const STALE_RELEASE_DAYS = 90;
 const DAY_MS = 86_400_000;
+const CAT_QUERY = "喵";
+const CAT_LINES = [
+  [["囡仔人有耳無喙", "nan-Hant"], "。貓也是，只聽，不插嘴。"],
+  [["聽候", "nan-Hant"], " ", ["thìng-hāu", "nan-Latn"], "，台語的等候。字裡本來就有聽。"],
+  ["天快亮的時候，台語叫", ["貓霧仔光", "nan-Hant"], " ", ["bâ-bū-á-kng", "nan-Latn"], "。"],
+  ["貓聽得到 85 kHz，我只收到 8 kHz，聽人說話夠用。"],
+];
 const RESTART_POLL_MS = 2000;
 const LOGOUT_RETRY_MS = 5000;
+const LOGIN_RECHECK_MS = 300;
+const UPLOAD_ASK_MS = 300;
+const SERVICE_FRESH_MS = 1000;
+const SERVICE_PROOF_TIMEOUT_MS = 8000;
+const UNREACHABLE = "無法連線到服務";
+const UNVERIFIED = "無法確認這是原本的服務";
+const RELOAD_HELP = "請確認 ListenMiao 已啟動，再重新整理這一頁";
 const RESTART_TIMEOUT_MS = 15 * 60_000;
 const WAVEFORM_MAX_BYTES = 512 * 1024 * 1024;
 const WAVEFORM_SAMPLE_RATE = 8000;
@@ -81,6 +95,7 @@ const state = {
   pollTimer: null,
   segments: [],
   speakers: [],
+  speakerLooks: new Map(),
   activeIndex: -1,
   selected: -1,
   caret: null,
@@ -91,20 +106,30 @@ const state = {
   blobs: new Map(),
   jobs: [],
   people: [],
+  account: null,
   accountBusy: false,
+  afterAccount: new Set(),
+  afterToken: null,
   glossary: { hotwords: "", replacements: [] },
   burnFile: null,
   renders: new Map(),
   recording: null,
   uploading: false,
+  uploadsElsewhere: false,
+  updating: false,
+  unreachable: null,
   loggingOut: false,
+  leaving: false,
+  rechecking: false,
   openTicket: 0,
   peaks: null,
   waveToken: 0,
   frame: 0,
 };
+const trust = { service: null, at: 0, lost: false, exposed: false, refused: false, checking: null };
 const nameSaves = new WeakMap();
 const logoutChannel = new BroadcastChannel("listenmiao:logout");
+const uploadChannel = new BroadcastChannel("listenmiao:uploads");
 function storageGet(key) {
   try {
     return localStorage.getItem(key);
@@ -130,11 +155,11 @@ function storageRemove(key) {
 const CLIENT_ERROR_LIMIT = 20;
 const reportedErrors = new Set();
 function reportClientError(kind, message, source) {
-  if (state.loggingOut) return;
+  if (state.loggingOut || (!state.config && trust.lost)) return;
   const key = `${kind}|${message}|${source}`;
   if (reportedErrors.has(key) || reportedErrors.size >= CLIENT_ERROR_LIMIT) return;
   reportedErrors.add(key);
-  fetch("/api/client-errors", {
+  send("/api/client-errors", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ kind, message: String(message), source: String(source) }),
@@ -217,18 +242,108 @@ function escapeRegExp(text) {
 function userHeader() {
   return state.config ? { [USER_HEADER]: state.config.user.id } : {};
 }
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+async function askForProof({ key, nonce, proof }) {
+  let answer;
+  try {
+    const res = await fetch("/api/service-proof", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ key, nonce }),
+      cache: "no-store",
+      credentials: "omit",
+      redirect: "error",
+      signal: AbortSignal.timeout(SERVICE_PROOF_TIMEOUT_MS),
+    });
+    if (res.status === 429 || res.status >= 500) return "unreachable";
+    answer = await res.text();
+  } catch (err) {
+    return err.name === "TimeoutError" ? "slow" : "unreachable";
+  }
+  try {
+    const reply = JSON.parse(answer);
+    if (reply.proof !== proof) return "refused";
+    trust.service = { key, ...reply.next };
+    return "proven";
+  } catch {
+    return "refused";
+  }
+}
+function checkService() {
+  if (trust.refused) return Promise.resolve("refused");
+  trust.checking ??= askForProof(trust.service).then((outcome) => {
+    trust.checking = null;
+    trust.at = outcome === "proven" ? Date.now() : 0;
+    trust.exposed = outcome !== "proven";
+    if (outcome === "refused") refuseService();
+    return outcome;
+  });
+  return trust.checking;
+}
+function serviceFresh() {
+  const age = Date.now() - trust.at;
+  return !trust.refused && age >= 0 && age < SERVICE_FRESH_MS;
+}
+async function ensureService() {
+  if (!trust.refused && (!trust.service || serviceFresh())) return;
+  const outcome = await checkService();
+  if (outcome === "refused") throw new Error(`${UNVERIFIED}，${RELOAD_HELP}`);
+  if (outcome !== "proven") throw new Error(UNREACHABLE);
+}
+function refuseService() {
+  trust.refused = true;
+  if (state.loggingOut) return;
+  $("service-alert").hidden = false;
+  $("service-alert-text").textContent =
+    `${UNVERIFIED}，所以停止連線，也沒有送出登入資訊。${RELOAD_HELP}。${unsavedWork() ? "重新整理後，還沒儲存的內容會消失，需要的話請先複製下來。" : ""}`;
+  setEta(null);
+  setStatus(UNVERIFIED, "已停止連線", "error");
+}
+async function send(url, init) {
+  await ensureService();
+  try {
+    return await fetch(url, { cache: "no-store", ...init });
+  } catch (cause) {
+    trust.at = 0;
+    trust.lost = true;
+    throw new Error(UNREACHABLE, { cause });
+  }
+}
+function bindService() {
+  for (const id of ["service-reload", "hold-reload"]) $(id).addEventListener("click", () => location.reload());
+  const guardDownload = async (event) => {
+    const link = event.target.closest?.('a[href^="/api/"]');
+    if (!link || event.button > 1 || !trust.service || serviceFresh()) return;
+    event.preventDefault();
+    try {
+      await ensureService();
+    } catch (err) {
+      setStatus(err.message, "", "error");
+      if (link.id === "burn-download") $("burn-status").textContent = err.message;
+      else announce(err.message);
+      return;
+    }
+    if (link.id === "burn-download") renderBurn();
+    link.click();
+  };
+  document.addEventListener("click", guardDownload);
+  document.addEventListener("auxclick", guardDownload);
+}
 async function api(url, options = {}) {
-  const init = { method: options.method ?? "GET", headers: userHeader(), cache: "no-store" };
+  const init = { method: options.method ?? "GET", headers: userHeader() };
   if (options.body !== undefined) {
     init.headers["Content-Type"] = "application/json";
     init.body = JSON.stringify(options.body);
   }
-  const res = await fetch(url, init);
+  let res = await send(url, init);
+  if (res.status === 401 && (await stillLoggedIn())) res = await send(url, init);
   const data = await res.json().catch(() => ({}));
-  if (res.status === 401) requireLogin();
   if (!res.ok) {
     const error = new Error(typeof data.detail === "string" ? data.detail : `HTTP ${res.status}`);
     error.status = res.status;
+    error.confirmable = data.confirmable === true;
     throw error;
   }
   return data;
@@ -265,7 +380,10 @@ function setEta(ratio) {
   if (ratio !== null) $("eta").style.transform = `scaleX(${Math.min(1, Math.max(0, ratio))})`;
 }
 function loginOpen() {
-  return $("login-dialog").open;
+  return $("login-dialog").open || document.body.classList.contains("token-held");
+}
+function newTokenShown() {
+  return !$("new-token").hidden;
 }
 function unsavedName() {
   return [...document.querySelectorAll(".speaker-name")].some((input) => input.value !== input.dataset.saved);
@@ -273,46 +391,168 @@ function unsavedName() {
 function uploadingVideo() {
   return [...state.renders.values()].some((render) => render.status === "queued" && !render.id);
 }
+function uploading() {
+  return state.uploading || uploadingVideo();
+}
 function unsavedWork() {
   return (
     !!state.recording ||
-    state.uploading ||
+    uploading() ||
     unsentRecording() ||
     unsavedEdits() ||
     unsavedName() ||
-    uploadingVideo() ||
+    state.accountBusy ||
+    newTokenShown() ||
     $("glossary-dialog").open
   );
+}
+function screenLocked() {
+  return document.body.classList.contains("locked");
+}
+function lockScreen() {
+  const editor = changedEditor();
+  if (editor) editor.dataset.unsaved = "";
+  document.body.classList.add("locked");
+  audioEl().pause();
+  if (document.pictureInPictureElement) document.exitPictureInPicture().catch(() => { });
+}
+function unlockScreen() {
+  document.body.classList.remove("locked");
+}
+function holdScreen(title, message, canReload, canShow = false) {
+  const dialog = $("hold-dialog");
+  lockScreen();
+  $("hold-title").textContent = title;
+  $("hold-reload-row").hidden = !canReload;
+  $("hold-show").hidden = !canShow;
+  if (!dialog.open) dialog.showModal();
+  if ($("hold-note").textContent !== message) $("hold-note").textContent = message;
+}
+function releaseHold() {
+  $("hold-note").textContent = "";
+  $("hold-dialog").close();
+}
+function holdForToken(reason, next) {
+  if (!newTokenShown()) return false;
+  releaseHold();
+  state.afterToken = next;
+  document.body.classList.add("token-held");
+  $("new-token-hold").textContent = `${reason}請先複製這組新的權杖，再關閉這個視窗。`;
+  $("new-token-hold").hidden = false;
+  if (!$("account-dialog").open) $("account-dialog").showModal();
+  if (!$("new-token").contains(document.activeElement)) $("new-token-value").focus();
+  return true;
 }
 function requireLogin() {
   const dialog = $("login-dialog");
   if (dialog.open || state.loggingOut) return;
+  if (state.rechecking) hideNewToken();
+  if (state.accountBusy) {
+    state.afterAccount.add(screenLocked() ? recheckLogin : stillLoggedIn);
+    return;
+  }
+  if (holdForToken("登入已經失效，要重新登入。", requireLogin)) {
+    lockScreen();
+    return;
+  }
   if (state.config && !unsavedWork()) {
     location.reload();
     return;
   }
-  document.body.classList.add("locked");
+  state.leaving = false;
+  releaseHold();
+  lockScreen();
   setStatus("需要登入", "", "error");
   dialog.showModal();
   focusLogin();
 }
+function checkLogin() {
+  state.loginCheck ??= sleep(LOGIN_RECHECK_MS)
+    .then(() => send("/api/config", { headers: userHeader(), signal: AbortSignal.timeout(SERVICE_PROOF_TIMEOUT_MS) }))
+    .then((res) => res.status, () => 0)
+    .finally(() => {
+      state.loginCheck = null;
+    });
+  return state.loginCheck;
+}
+async function stillLoggedIn() {
+  const status = await checkLogin();
+  if (status === 401) requireLogin();
+  return status === 200;
+}
 async function recheckLogin() {
-  if (loginOpen()) return;
-  if (!unsavedWork()) {
-    location.reload();
+  if (state.rechecking || state.leaving || state.loggingOut || loginOpen()) return;
+  state.rechecking = true;
+  let res = null;
+  let again = true;
+  while (!res) {
+    try {
+      await ensureService();
+      if (!unsavedWork()) {
+        location.reload();
+        return;
+      }
+      const answer = await send("/api/config", { headers: userHeader() });
+      if (answer.ok || (answer.status === 401 && !again)) {
+        res = answer;
+      } else {
+        if (answer.status !== 401) throw new Error(`HTTP ${answer.status}`);
+        again = false;
+        await sleep(LOGIN_RECHECK_MS);
+      }
+    } catch {
+      if (state.leaving || state.loggingOut || loginOpen()) break;
+      if (!trust.refused) {
+        holdScreen("等待服務", `${UNREACHABLE}，會自動再試。畫面上的內容先藏起來，連上後會恢復。`, false);
+        await sleep(CONFIG_REFRESH_MS);
+      }
+    }
+    if (state.leaving || state.loggingOut || loginOpen()) break;
+    if (trust.refused) {
+      const lost = unsavedWork() ? "重新整理後，還沒儲存的內容會消失。" : "";
+      holdScreen(UNVERIFIED, `已停止連線，也沒有送出登入資訊。${RELOAD_HELP}。${lost}`, true);
+      break;
+    }
+  }
+  state.rechecking = false;
+  if (!res || state.leaving || state.loggingOut || loginOpen()) return;
+  releaseHold();
+  if (res.ok) {
+    unlockScreen();
     return;
   }
-  const res = await fetch("/api/config", { headers: userHeader(), cache: "no-store" }).catch(() => null);
-  if (res?.ok) document.body.classList.remove("locked");
-  else requireLogin();
+  hideNewToken();
+  requireLogin();
 }
 function bindLeaving() {
-  logoutChannel.addEventListener("message", requireLogin);
+  logoutChannel.addEventListener("message", ({ data }) => {
+    if (data?.pending) joinLogout(data.pending);
+    else if (state.loggingOut) location.reload();
+    else requireLogin();
+  });
+  uploadChannel.addEventListener("message", ({ data }) => {
+    if (data === "uploading") state.uploadsElsewhere = true;
+    else if (uploading()) uploadChannel.postMessage("uploading");
+  });
   window.addEventListener("pagehide", (event) => {
-    if (event.persisted && state.config?.login) document.body.classList.add("locked");
+    if (!event.persisted || !state.config?.login || state.loggingOut) return;
+    if (document.body.classList.contains("token-held")) hideNewToken();
+    lockScreen();
   });
   window.addEventListener("pageshow", (event) => {
-    if (event.persisted && state.config?.login) recheckLogin();
+    if (!event.persisted || !state.config?.login) return;
+    if (document.body.classList.contains("token-held")) $("account-dialog").close();
+    else recheckLogin();
+  });
+  $("hold-show").addEventListener("click", () => {
+    state.leaving = false;
+    releaseHold();
+    unlockScreen();
+  });
+  const hold = $("hold-dialog");
+  hold.addEventListener("cancel", (event) => event.preventDefault());
+  hold.addEventListener("close", () => {
+    if (!hold.open && $("hold-note").textContent) hold.showModal();
   });
 }
 function loginMode() {
@@ -342,14 +582,13 @@ function loginRequest() {
   return secret.value ? { body: { name, password: secret.value } } : { missing: "請輸入密碼", input: secret };
 }
 async function responseError(res) {
-  if (!res) return "無法連線到服務";
   const data = await res.json().catch(() => ({}));
   return typeof data.detail === "string" ? data.detail : `HTTP ${res.status}`;
 }
 async function unlockAfterLogin() {
   if (state.config) {
-    const res = await fetch("/api/config", { headers: userHeader(), cache: "no-store" }).catch(() => null);
-    if (res?.status === 401) {
+    const res = await send("/api/config", { headers: userHeader() });
+    if (res.status === 401) {
       if (unsavedWork()) {
         return `這一頁是「${state.config.user.name}」的，還有沒儲存或沒送出的內容，請用這個帳號登入；要放棄這些內容，請重新整理這一頁`;
       }
@@ -357,10 +596,10 @@ async function unlockAfterLogin() {
       location.reload();
       return null;
     }
-    if (!res?.ok) return responseError(res);
+    if (!res.ok) return responseError(res);
   }
   $("login-secret").value = "";
-  document.body.classList.remove("locked");
+  unlockScreen();
   $("login-dialog").close();
   setStatus("就緒", "");
   announce("已登入");
@@ -380,7 +619,7 @@ function bindLogin() {
   }
   dialog.addEventListener("cancel", (event) => event.preventDefault());
   dialog.addEventListener("close", () => {
-    if (document.body.classList.contains("locked")) {
+    if (screenLocked()) {
       dialog.showModal();
       focusLogin();
     }
@@ -393,17 +632,28 @@ function bindLogin() {
       request.input.focus();
       return;
     }
+    if (!trust.service) {
+      status.textContent = `${UNVERIFIED}，所以沒有送出。${RELOAD_HELP}`;
+      return;
+    }
     submit.disabled = true;
     submit.textContent = "登入中…";
     status.textContent = "";
-    const res = await fetch("/api/session", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(request.body),
-      cache: "no-store",
-    }).catch(() => null);
-    if (res?.ok) storageSet(STORAGE_KEYS.login, loginMode());
-    const problem = res?.ok ? await unlockAfterLogin() : await responseError(res);
+    let problem;
+    try {
+      const res = await send("/api/session", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(request.body),
+      });
+      if (res.ok) {
+        trust.lost = false;
+        storageSet(STORAGE_KEYS.login, loginMode());
+      }
+      problem = res.ok ? await unlockAfterLogin() : await responseError(res);
+    } catch (err) {
+      problem = err.message;
+    }
     submit.disabled = false;
     submit.textContent = "登入";
     if (!problem) return;
@@ -411,23 +661,53 @@ function bindLogin() {
     $("login-secret").select();
   });
 }
+function showUnreachable() {
+  const busy = state.updating || state.uploading || state.recording || (state.job && !state.job.done);
+  if (state.unreachable || busy) return;
+  const node = $("status-line");
+  state.unreachable = [node.textContent, $("status-detail").textContent, node.dataset.tone];
+  setStatus(UNREACHABLE, !state.config && trust.lost ? "連上後要重新整理這一頁" : "會自動再試", "error");
+}
+function clearUnreachable() {
+  const before = state.unreachable;
+  state.unreachable = null;
+  if ($("status-line").textContent !== UNREACHABLE) return;
+  if (!before || before[0] === UNREACHABLE) setStatus("就緒", "");
+  else setStatus(...before);
+}
 async function refreshConfig() {
-  if (state.loggingOut || loginOpen()) return;
+  if (state.loggingOut || state.leaving || trust.refused || loginOpen()) return;
+  const unproven = !state.config && !trust.service && trust.lost;
   let config;
   try {
-    const res = await fetch("/api/config", { headers: userHeader(), cache: "no-store" });
+    const res = await send("/api/config", { headers: userHeader(), credentials: unproven ? "omit" : "same-origin" });
+    if (state.loggingOut || state.leaving) return;
+    if (unproven && (res.ok || res.status === 401)) {
+      refuseService();
+      return;
+    }
     if (res.status === 401) {
-      requireLogin();
+      if (state.config) await stillLoggedIn();
+      else {
+        trust.service ??= (await res.json()).service;
+        requireLogin();
+      }
       return;
     }
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     config = await res.json();
-  } catch {
-    if (!state.config) setStatus("無法連線到服務", "", "error");
+  } catch (err) {
+    if (trust.refused || state.loggingOut) return;
+    if (!state.config || err.message === UNREACHABLE) showUnreachable();
     return;
   }
+  if (state.loggingOut || state.leaving) return;
+  clearUnreachable();
   const first = !state.config;
   state.config = config;
+  trust.service = config.service;
+  trust.at = Date.now();
+  trust.exposed = false;
   if (first) {
     renderModels(config);
     renderStaticInfo(config);
@@ -508,6 +788,23 @@ function renderSessions(count) {
   $("logout-note").textContent =
     count > 1 ? `這個瀏覽器已登入，另外還有 ${count - 1} 個瀏覽器也登入中。` : "這個瀏覽器已登入。";
   $("logout-others").hidden = count < 2;
+  renderAccountLocks();
+}
+function uploadFirst() {
+  return `上傳完成後才能${state.config.user.admin ? "" : "更改密碼、換新權杖或"}登出其他瀏覽器`;
+}
+function renderAccountLocks() {
+  const busy = uploading();
+  for (const id of ["account-password-save", "account-token-renew", "logout-others"]) $(id).disabled = busy;
+  const affected = !$("account-form").hidden || !$("logout-others").hidden;
+  $("account-upload-note").textContent = busy && affected ? `還有檔案在上傳，${uploadFirst()}。` : "";
+}
+async function ensureNoUploads() {
+  if (uploading()) throw new Error(`還有檔案在上傳，${uploadFirst()}`);
+  state.uploadsElsewhere = false;
+  uploadChannel.postMessage("ask");
+  await sleep(UPLOAD_ASK_MS);
+  if (state.uploadsElsewhere) throw new Error(`另一個分頁還有檔案在上傳，${uploadFirst()}`);
 }
 async function loadSessions() {
   if (!state.config?.login) return;
@@ -517,49 +814,120 @@ async function loadSessions() {
     $("logout-note").textContent = `無法查詢登入中的瀏覽器：${err.message}`;
   }
 }
+function finishAccount() {
+  const waiting = [...state.afterAccount];
+  state.accountBusy = false;
+  state.afterAccount.clear();
+  for (const next of waiting) next();
+}
+function accountLocked() {
+  return state.accountBusy || $("logout-btn").disabled;
+}
 async function logoutOthers() {
+  if (accountLocked()) return;
+  state.accountBusy = true;
   const button = $("logout-others");
   button.disabled = true;
   try {
+    await ensureNoUploads();
     renderSessions((await api("/api/sessions", { method: "DELETE" })).count);
     announce("已登出其他瀏覽器");
   } catch (err) {
     $("logout-note").textContent = `其他瀏覽器還沒登出：${err.message}`;
   } finally {
-    button.disabled = false;
+    renderAccountLocks();
+    finishAccount();
   }
 }
 async function endSession() {
-  const response = await fetch("/api/session", { method: "DELETE", cache: "no-store" }).catch(() => null);
-  if (response?.ok) return null;
-  return response ? `服務沒有完成登出（HTTP ${response.status}）` : "無法連線到服務";
+  try {
+    const response = await send("/api/session", { method: "DELETE" });
+    return response.ok ? null : `服務沒有完成登出（HTTP ${response.status}）`;
+  } catch {
+    return trust.refused ? UNVERIFIED : UNREACHABLE;
+  }
+}
+function pendingMessage(failure, kept) {
+  const place = kept ? "藏起來" : "清掉";
+  if (trust.refused) {
+    const lost = kept ? "重新整理後，還沒儲存的內容會消失，需要的話請先按「顯示內容」複製下來。" : "";
+    return `${UNVERIFIED}，所以沒有送出登出，這個瀏覽器還在登入狀態。畫面上的內容已經${place}。${RELOAD_HELP}，然後再登出一次。${lost}`;
+  }
+  const after = kept ? "還沒儲存的內容會留著，登出後重新登入就能繼續" : "登出後會回到登入畫面";
+  return `${failure}，這個瀏覽器還在登入狀態。畫面上的內容已經${place}，請讓這個頁面開著，會自動再試，${after}。`;
+}
+function clearScreen() {
+  state.loggingOut = true;
+  state.job = null;
+  state.renders.clear();
+  clearAudio();
+  const note = el("p", "");
+  note.setAttribute("role", "alert");
+  const reload = el("button", "tb-btn", "重新整理");
+  reload.type = "button";
+  reload.addEventListener("click", () => location.reload());
+  const box = el("div", "logout-pending");
+  box.append(note, reload);
+  document.body.replaceChildren(box);
+  unlockScreen();
+  return (message) => {
+    reload.hidden = !trust.refused;
+    if (note.textContent !== message) note.textContent = message;
+  };
+}
+async function keepLoggingOut(failure) {
+  const kept = unsavedWork();
+  state.leaving = true;
+  const show = kept ? (message) => holdScreen("還沒登出", message, trust.refused, trust.refused) : clearScreen();
+  while (failure) {
+    show(pendingMessage(failure, kept));
+    if (trust.refused) return;
+    await sleep(LOGOUT_RETRY_MS);
+    if (!state.leaving) return;
+    failure = await endSession();
+    if (!state.leaving) return;
+  }
+  logoutChannel.postMessage("logout");
+  if (kept) requireLogin();
+  else location.reload();
+}
+function joinLogout(failure) {
+  if (state.leaving || state.loggingOut || !state.config?.login || loginOpen()) return;
+  if (state.accountBusy) {
+    state.afterAccount.add(() => joinLogout(failure));
+    return;
+  }
+  if (trust.refused && unsavedWork()) return;
+  if (holdForToken("另一個分頁正在登出。", () => keepLoggingOut(failure))) {
+    lockScreen();
+    return;
+  }
+  keepLoggingOut(failure);
 }
 async function logout() {
+  if (state.accountBusy) {
+    state.afterAccount.add(logout);
+    return;
+  }
   const button = $("logout-btn");
   button.disabled = true;
-  let failure = await endSession();
-  if (failure && unsavedWork()) {
-    button.disabled = false;
-    $("logout-note").textContent = `${failure}，還在登入狀態，請再試一次`;
+  const failure = await endSession();
+  button.disabled = false;
+  if (state.leaving || state.loggingOut) return;
+  if (failure && trust.refused && unsavedWork()) {
+    $("logout-note").textContent =
+      `${UNVERIFIED}，所以沒有送出登出，這個瀏覽器還在登入狀態。請先複製還沒儲存的內容；${RELOAD_HELP}，然後再登出一次。`;
     return;
   }
   if (failure) {
-    state.loggingOut = true;
-    state.job = null;
-    state.renders.clear();
-    clearAudio();
-    const note = el("p", "logout-pending");
-    note.setAttribute("role", "alert");
-    document.body.replaceChildren(note);
-    while (failure) {
-      const message = `${failure}，這個瀏覽器還在登入狀態。畫面上的內容已經清掉，請讓這個頁面開著，會自動再試，登出後會回到登入畫面。`;
-      if (note.textContent !== message) note.textContent = message;
-      await new Promise((resolve) => setTimeout(resolve, LOGOUT_RETRY_MS));
-      failure = await endSession();
-    }
+    logoutChannel.postMessage({ pending: failure });
+    if (holdForToken("還沒登出。", () => keepLoggingOut(failure))) lockScreen();
+    else keepLoggingOut(failure);
+    return;
   }
   logoutChannel.postMessage("logout");
-  location.reload();
+  if (holdForToken("已經登出。", () => location.reload())) lockScreen();
+  else location.reload();
 }
 function accountStatus(message, tone) {
   const node = $("account-status");
@@ -571,17 +939,31 @@ function hideNewToken(owner) {
   if (owner && $("new-token").dataset.owner !== owner) return;
   $("new-token").hidden = true;
   $("new-token-value").value = "";
+  $("new-token-after").replaceChildren();
+  $("new-token-hold").hidden = true;
 }
-function showNewToken(note, token, owner) {
+function sharedReminder(count, name) {
+  if (!count) return "";
+  return `${name ? `「${name}」` : "你"}還有 ${count} 個工作公開或分享中，「工作」清單會標示「分享中」；懷疑外洩時請檢查分享給誰。`;
+}
+function agentNote() {
+  if (state.account?.has_agent_token === false) return "";
+  return "代理專用權杖也失效了，AI 代理還要用的話，請重新產生並換掉它的設定。";
+}
+function revokedNotes() {
+  return ["原本的權杖不能再用，其他瀏覽器要重新登入。", agentNote()];
+}
+function showNewToken(note, token, owner, after = []) {
   $("new-token").dataset.owner = owner;
   $("new-token-note").textContent = `${note}，只顯示這一次：`;
   $("new-token-value").value = token;
+  $("new-token-after").replaceChildren(...after.filter(Boolean).map((text) => el("li", "", text)));
   $("new-token").hidden = false;
   $("new-token-value").focus();
   $("new-token-value").select();
 }
 async function accountAction(work) {
-  if (state.accountBusy) return;
+  if (accountLocked()) return;
   state.accountBusy = true;
   accountStatus("處理中…");
   let message;
@@ -592,8 +974,8 @@ async function accountAction(work) {
     message = err.message;
     tone = "error";
   }
-  state.accountBusy = false;
   accountStatus(message ?? "", tone);
+  finishAccount();
   if ($("account-dialog").open) return;
   const outcome = message ?? "新的權杖在「帳號」裡，只顯示這一次";
   setStatus(outcome, "", tone);
@@ -602,9 +984,11 @@ async function accountAction(work) {
 async function loadAccount() {
   const admin = state.config.user.admin;
   $("account-form").hidden = admin;
+  renderAccountLocks();
   if (admin) return;
   try {
     const account = await api("/api/account");
+    state.account = account;
     $("account-password-save").textContent = account.has_password ? "更改密碼" : "設定密碼";
     $("account-agent-revoke").hidden = !account.has_agent_token;
   } catch (err) {
@@ -633,17 +1017,32 @@ async function savePassword() {
     input.focus();
     throw new Error("請輸入新密碼");
   }
-  await api("/api/account/password", { method: "PUT", body: { current, password: input.value } });
+  await ensureNoUploads();
+  const saved = await api("/api/account/password", { method: "PUT", body: { current, password: input.value } });
+  const reminder = sharedReminder(saved.shared_jobs);
+  const revoked = revokedNotes();
+  const agent = state.account?.has_password === false ? "" : agentNote();
   $("account-current").value = "";
   input.value = "";
   loadAccount();
   loadSessions();
-  return "密碼已儲存，其他瀏覽器要重新登入";
+  if (agent) hideNewToken("agent");
+  if (!saved.token) return `密碼已儲存，其他瀏覽器要重新登入。${agent}${reminder}`;
+  showNewToken("密碼已更改，權杖也一起換新。新的權杖", saved.token, "personal", [...revoked, reminder]);
 }
 async function renewToken() {
-  const { token } = await api("/api/account/token", { method: "POST", body: { current: currentCredential() } });
+  const current = currentCredential();
+  await ensureNoUploads();
+  const renewed = await api("/api/account/token", { method: "POST", body: { current } });
+  const password = renewed.password_removed
+    ? "密碼也清掉了，要用密碼登入請重新設定。"
+    : state.account?.has_password
+      ? "密碼沒有變。"
+      : "";
+  const after = [...revokedNotes(), password, sharedReminder(renewed.shared_jobs)];
   $("account-current").value = "";
-  showNewToken("新的權杖", token, "personal");
+  showNewToken("新的權杖", renewed.token, "personal", after);
+  loadAccount();
   loadSessions();
 }
 async function renewAgentToken() {
@@ -698,10 +1097,12 @@ async function addUser() {
   showNewToken(`已新增「${user.name}」，請把這個權杖交給對方`, token, user.id);
 }
 async function resetUser(target) {
-  const { user, token } = await api(`/api/users/${encodeURIComponent(target.id)}/reset`, { method: "POST" });
+  const reset = await api(`/api/users/${encodeURIComponent(target.id)}/reset`, { method: "POST" });
+  const { user, token } = reset;
   state.people = state.people.map((known) => (known.id === user.id ? user : known));
   renderUsers();
-  showNewToken(`已重設「${user.name}」，請把這個權杖交給對方`, token, user.id);
+  const after = [sharedReminder(reset.shared_jobs, user.name)];
+  showNewToken(`已重設「${user.name}」，請把這個權杖交給對方`, token, user.id, after);
 }
 async function removeUser(target) {
   state.people = (await api(`/api/users/${encodeURIComponent(target.id)}`, { method: "DELETE" })).users;
@@ -727,7 +1128,7 @@ function bindAccount() {
   });
   $("new-token-copy").addEventListener("click", async () => {
     try {
-      await copyText($("new-token-value").value);
+      await copyText($("new-token-value").value, $("account-dialog"));
       accountStatus("已複製權杖");
     } catch {
       $("new-token-value").select();
@@ -737,6 +1138,10 @@ function bindAccount() {
   $("account-dialog").addEventListener("close", () => {
     hideNewToken();
     for (const id of ["account-current", "account-password", "user-name"]) $(id).value = "";
+    const next = state.afterToken;
+    state.afterToken = null;
+    document.body.classList.remove("token-held");
+    next?.();
   });
 }
 async function loadPeople() {
@@ -800,6 +1205,7 @@ function saveSharing({ target }) {
       const body = { public: forEveryone ? checked : saved.public, users };
       const { sharing } = await api(`${path}/sharing`, { method: "PUT", body });
       if (state.job?.id === job.id) state.job.sharing = sharing;
+      refreshJobs();
       setStatus("分享設定已儲存", sharingSummary(sharing));
       announce("分享設定已儲存");
     } catch (err) {
@@ -854,41 +1260,68 @@ async function checkUpdate() {
     button.disabled = false;
   }
 }
-async function waitForRestart() {
+async function waitForRestart(before) {
   const deadline = Date.now() + RESTART_TIMEOUT_MS;
   let down = false;
   while (Date.now() < deadline) {
-    await new Promise((resolve) => setTimeout(resolve, RESTART_POLL_MS));
+    await sleep(RESTART_POLL_MS);
+    if (trust.service) {
+      const outcome = await checkService();
+      if (outcome === "refused") return null;
+      if (outcome === "unreachable") down = true;
+      if (outcome !== "proven") continue;
+    }
     let config;
     try {
-      const res = await fetch("/api/config", { cache: "no-store" });
+      const res = await send("/api/config");
       if (!res.ok) continue;
       config = await res.json();
     } catch {
       down = true;
       continue;
     }
-    if (down) return config.version.current;
+    if (down || config.version.current !== before) return config.version.current;
   }
   return null;
+}
+async function reloadAfterUpdate() {
+  if (state.accountBusy) {
+    state.afterAccount.add(reloadAfterUpdate);
+    return;
+  }
+  if (holdForToken("更新完成，這個頁面要重新載入。", reloadAfterUpdate)) return;
+  try {
+    await ensureService();
+  } catch (err) {
+    setStatus("更新完成，還沒重新載入", err.message, "error");
+    return;
+  }
+  location.reload();
 }
 async function applyUpdate() {
   const button = $("update-apply");
   const result = $("update-result");
   const before = state.config.version.current;
   button.disabled = true;
+  state.updating = true;
   try {
     await api("/api/update", { method: "POST" });
   } catch (err) {
+    state.updating = false;
     result.textContent = `無法更新：${err.message}`;
     button.disabled = false;
     return;
   }
   result.textContent = "服務已關閉，正在下載並套用新版，完成後這個頁面會自動重新載入…";
   setStatus("更新中", "服務重新啟動前無法使用", "busy");
-  const restarted = await waitForRestart();
+  const restarted = await waitForRestart(before);
+  state.updating = false;
   if (restarted !== null && restarted !== before) {
-    location.reload();
+    reloadAfterUpdate();
+    return;
+  }
+  if (trust.refused) {
+    result.textContent = `${UNVERIFIED}，沒有自動重新載入。${RELOAD_HELP}。`;
     return;
   }
   result.textContent =
@@ -1173,7 +1606,7 @@ function bindDialogs() {
   $("version-btn").addEventListener("click", () => $("about-dialog").showModal());
   $("update-check").addEventListener("click", checkUpdate);
   $("update-apply").addEventListener("click", applyUpdate);
-  for (const dialog of document.querySelectorAll("dialog:not(#login-dialog)")) {
+  for (const dialog of document.querySelectorAll("dialog:not(#login-dialog, #hold-dialog)")) {
     let pressed = null;
     dialog.addEventListener("pointerdown", (event) => {
       pressed = event.target;
@@ -1207,8 +1640,9 @@ function jobItem(job) {
   const status = el("span", "job-status", jobStatusText(job));
   if (job.status === "failed") status.dataset.tone = "error";
   else if (job.status === "queued" || job.status === "running") status.dataset.tone = "busy";
-  const meta = [clock(job.audio_seconds), when, ...(job.mine ? [] : [job.owner.name])].join("　");
-  button.append(el("span", "job-name", job.filename), el("span", "job-meta", meta), status);
+  const meta = el("span", "job-meta", [clock(job.audio_seconds), when, ...(job.mine ? [] : [job.owner.name])].join("　"));
+  if (job.shared) meta.append("　", el("span", "job-shared", "分享中"));
+  button.append(el("span", "job-name", job.filename), meta, status);
   button.title = job.filename;
   button.addEventListener("click", () => openJob(job.id));
   item.append(button);
@@ -1317,6 +1751,7 @@ function setFiles(files) {
   updateSubmit();
 }
 function updateSubmit() {
+  renderAccountLocks();
   const busy = !!state.job && !state.job.done && !!state.audio && state.job.blob === state.audio.blob;
   $("submit-btn").disabled = !!state.recording || state.uploading || busy;
   $("submit-btn").textContent = state.batch ? `辨識 ${state.batch.length} 個` : "辨識";
@@ -1534,41 +1969,47 @@ function renderRuler() {
     ruler.append(tick);
   }
 }
+function setSpeakers(speakers) {
+  state.speakers = speakers;
+  state.speakerLooks = new Map(
+    speakers.map(({ id, name }, index) => [id, { name, color: String((index % SPEAKER_COLORS) + 1) }]),
+  );
+}
 function speakerName(id) {
-  return state.speakers.find((s) => s.id === id)?.name ?? null;
+  return state.speakerLooks.get(id)?.name ?? null;
 }
 function speakerColor(id) {
-  const index = state.speakers.findIndex((s) => s.id === id);
-  return index >= 0 ? String((index % SPEAKER_COLORS) + 1) : null;
+  return state.speakerLooks.get(id)?.color ?? null;
 }
 function renderLanes() {
   const lanes = $("timeline-lanes");
   lanes.replaceChildren();
   const total = timelineDuration();
   if (!state.result || !previewHoldsJobAudio() || !state.segments.length || !(total > 0)) return;
-  const groups = state.speakers.length
-    ? state.speakers.map((speaker) => ({ id: speaker.id, name: speaker.name }))
-    : [{ id: null, name: "字幕" }];
-  for (const group of groups) {
+  const labelled = state.speakers.length > 0;
+  const bodies = new Map();
+  for (const group of labelled ? state.speakers : [{ id: null, name: "字幕" }]) {
     const lane = el("div", "track lane");
-    if (group.id) {
+    if (labelled) {
       lane.dataset.speakerColor = speakerColor(group.id);
       lane.dataset.laneSpeaker = group.id;
     }
     const body = el("div", "track-body");
-    state.segments.forEach((segment, index) => {
-      if (group.id && segment.speaker !== group.id) return;
-      const block = el("span", "lane-block");
-      block.dataset.index = String(index);
-      block.style.left = `${(segment.start / total) * 100}%`;
-      block.style.width = `${(Math.max(segment.end - segment.start, 0) / total) * 100}%`;
-      if (index === state.activeIndex) block.classList.add("is-active");
-      if (index === state.selected) block.classList.add("is-selected");
-      body.append(block);
-    });
+    bodies.set(group.id, body);
     lane.append(el("span", "track-head lane-name", group.name), body);
     lanes.append(lane);
   }
+  state.segments.forEach((segment, index) => {
+    const body = bodies.get(labelled ? segment.speaker : null);
+    if (!body) return;
+    const block = el("span", "lane-block");
+    block.dataset.index = String(index);
+    block.style.left = `${(segment.start / total) * 100}%`;
+    block.style.width = `${(Math.max(segment.end - segment.start, 0) / total) * 100}%`;
+    if (index === state.activeIndex) block.classList.add("is-active");
+    if (index === state.selected) block.classList.add("is-selected");
+    body.append(block);
+  });
 }
 function refreshTimeline() {
   renderRuler();
@@ -1641,15 +2082,28 @@ function seek(seconds) {
   audio.currentTime = Math.max(0, Math.min(seconds, timelineDuration()));
   syncPlayback(false);
 }
+function playMedia() {
+  if (!state.audio || screenLocked()) return;
+  audioEl().play().catch(() => { });
+}
 function togglePlay() {
   const audio = audioEl();
-  if (!state.audio) return;
-  if (audio.paused) audio.play().catch(() => { });
+  if (audio.paused) playMedia();
   else audio.pause();
+}
+function bindMediaKeys() {
+  if (!("mediaSession" in navigator)) return;
+  navigator.mediaSession.setActionHandler("play", playMedia);
+  navigator.mediaSession.setActionHandler("pause", () => audioEl().pause());
 }
 function bindPlayback() {
   const audio = audioEl();
+  bindMediaKeys();
   audio.addEventListener("play", () => {
+    if (screenLocked()) {
+      audio.pause();
+      return;
+    }
     cancelAnimationFrame(state.frame);
     state.frame = requestAnimationFrame(playbackLoop);
   });
@@ -1729,7 +2183,7 @@ function bindPlayback() {
   document.addEventListener("keydown", (event) => {
     if (event.code !== "Space" || event.repeat || event.ctrlKey || event.metaKey || event.altKey) return;
     if (event.target.closest("input, select, textarea, button, a, [contenteditable], dialog")) return;
-    if (!state.audio) return;
+    if (!state.audio || screenLocked()) return;
     event.preventDefault();
     togglePlay();
   });
@@ -1760,7 +2214,7 @@ function bindRecorder() {
     else startRecording();
   });
   window.addEventListener("beforeunload", (event) => {
-    if (!state.loggingOut && (state.recording || unsentRecording() || unsavedEdits())) event.preventDefault();
+    if (!state.loggingOut && (state.recording || unsentRecording() || unsavedEdits() || newTokenShown())) event.preventDefault();
   });
 }
 function recordingName(type) {
@@ -1846,7 +2300,16 @@ function stopRecording() {
   $("open-btn").classList.remove("is-disabled");
   $("file-input").disabled = false;
 }
-function upload(url, fields, file, name, onProgress) {
+async function upload(...request) {
+  try {
+    return await sendFile(...request);
+  } catch (err) {
+    if (err.status !== 401 || !(await stillLoggedIn())) throw err;
+    return sendFile(...request);
+  }
+}
+async function sendFile(url, fields, file, name, onProgress) {
+  await ensureService();
   return new Promise((resolve, reject) => {
     const body = new FormData();
     for (const [key, value] of Object.entries(fields)) body.append(key, value);
@@ -1860,13 +2323,13 @@ function upload(url, fields, file, name, onProgress) {
     });
     xhr.addEventListener("load", () => {
       const data = xhr.response || {};
-      if (xhr.status === 401) requireLogin();
       if (xhr.status >= 200 && xhr.status < 300) return resolve(data);
       const error = new Error(typeof data.detail === "string" ? data.detail : `上傳失敗（HTTP ${xhr.status}）`);
       error.status = xhr.status;
       reject(error);
     });
     xhr.addEventListener("error", () => {
+      trust.at = 0;
       reportClientError("upload", "網路連線中斷", url);
       reject(new Error("網路連線中斷"));
     });
@@ -1985,21 +2448,21 @@ function startJob(job, blob, opened) {
 }
 async function pollJob() {
   const current = state.job;
-  if (!current) return;
-  if (loginOpen()) {
+  if (!current || trust.refused) return;
+  if (loginOpen() || state.leaving) {
     state.pollTimer = setTimeout(pollJob, JOB_POLL_MS);
     return;
   }
   let res = null;
   let job = null;
   try {
-    res = await fetch(`/api/jobs/${encodeURIComponent(current.id)}`, { headers: userHeader(), cache: "no-store" });
+    res = await send(`/api/jobs/${encodeURIComponent(current.id)}`, { headers: userHeader() });
     if (res.ok) job = await res.json();
   } catch {
     job = null;
   }
-  if (state.job !== current) return;
-  if (state.uploading) {
+  if (state.job !== current || trust.refused) return;
+  if (state.uploading || state.leaving) {
     state.pollTimer = setTimeout(pollJob, JOB_POLL_MS);
     return;
   }
@@ -2008,8 +2471,8 @@ async function pollJob() {
     return;
   }
   if (res?.status === 401) {
-    requireLogin();
-    state.pollTimer = setTimeout(pollJob, JOB_POLL_MS);
+    await stillLoggedIn();
+    if (state.job === current) state.pollTimer = setTimeout(pollJob, JOB_POLL_MS);
     return;
   }
   if (!job) {
@@ -2133,7 +2596,7 @@ function clearResult() {
   state.result = null;
   state.revision = 0;
   state.segments = [];
-  state.speakers = [];
+  setSpeakers([]);
   state.activeIndex = -1;
   state.selected = -1;
   state.caret = null;
@@ -2241,7 +2704,7 @@ function renderTranscript(job) {
   state.result = result;
   state.revision = result.revision;
   state.segments = result.segments;
-  state.speakers = result.speakers ?? [];
+  setSpeakers(result.speakers ?? []);
   if (state.selected >= state.segments.length) state.selected = state.segments.length - 1;
   if (state.activeIndex >= state.segments.length) state.activeIndex = -1;
   renderSpeakers(result);
@@ -2270,7 +2733,7 @@ function renderTranscript(job) {
 }
 function playSegment(index) {
   seek(state.segments[index].start);
-  audioEl().play().catch(() => { });
+  playMedia();
 }
 function selectSegment(index, scroll) {
   if (index === state.selected && !scroll) return;
@@ -2324,13 +2787,14 @@ function rememberCaret() {
 function settle() {
   return state.pendingSave ?? Promise.resolve();
 }
-function unsavedEdits() {
+function changedEditor() {
   const focused = document.activeElement;
-  if (focused?.classList.contains("cue-edit")) {
-    const index = Number(focused.closest("tr[data-index]").dataset.index);
-    if (focused.textContent !== state.segments[index]?.text) return true;
-  }
-  return state.saving || !!$("segments").querySelector(".cue-edit[data-unsaved]");
+  if (!focused?.classList.contains("cue-edit")) return null;
+  const index = Number(focused.closest("tr[data-index]").dataset.index);
+  return focused.textContent !== state.segments[index]?.text ? focused : null;
+}
+function unsavedEdits() {
+  return !!changedEditor() || state.saving || !!$("segments").querySelector(".cue-edit[data-unsaved]");
 }
 async function editsSaved() {
   await settle();
@@ -2643,7 +3107,7 @@ function bindCueEditor() {
   $("undo-btn").addEventListener("click", undo);
   $("redo-btn").addEventListener("click", redo);
   document.addEventListener("keydown", (event) => {
-    if (!(event.ctrlKey || event.metaKey) || event.altKey) return;
+    if (!(event.ctrlKey || event.metaKey) || event.altKey || screenLocked()) return;
     const key = event.key.toLowerCase();
     if (key === "f" && finished() && state.segments.length && !document.querySelector("dialog[open]")) {
       event.preventDefault();
@@ -2668,15 +3132,37 @@ function renderSpeakers(result) {
   $("speakers-empty").hidden = !!state.speakers.length || !!message;
   const list = $("speaker-list");
   const key = JSON.stringify(state.speakers.map((s) => s.id));
-  if (list.dataset.key === key) {
-    for (const speaker of state.speakers) {
-      const item = list.querySelector(`[data-speaker-id="${CSS.escape(speaker.id)}"]`);
-      if (item) updateSpeakerItem(item, speaker);
-    }
-    return;
+  if (list.dataset.key !== key) {
+    list.dataset.key = key;
+    list.replaceChildren(...state.speakers.map(speakerItem));
   }
-  list.dataset.key = key;
-  list.replaceChildren(...state.speakers.map(speakerItem));
+  const voiced = new Set(result.voiceprint_speakers);
+  const items = [...list.children];
+  state.speakers.forEach((speaker, index) => updateSpeakerItem(items[index], speaker, voiced.has(speaker.id)));
+}
+let filledMerge = null;
+function emptyMerge(merge) {
+  merge.replaceChildren(new Option("併入…", ""));
+}
+function fillMerge(merge, speakerId) {
+  if (merge.options.length > 1) return;
+  if (filledMerge && filledMerge !== merge) emptyMerge(filledMerge);
+  filledMerge = merge;
+  merge.append(...state.speakers.filter((s) => s.id !== speakerId).map((s) => new Option(s.name, s.id)));
+}
+function mergeSelect(speakerId) {
+  const merge = el("select", "speaker-merge");
+  merge.hidden = state.speakers.length < 2;
+  emptyMerge(merge);
+  for (const type of ["pointerdown", "focus", "keydown"]) {
+    merge.addEventListener(type, () => fillMerge(merge, speakerId));
+  }
+  merge.addEventListener("change", () => {
+    const into = merge.value;
+    merge.value = "";
+    if (into) mergeSpeaker(speakerId, into);
+  });
+  return merge;
 }
 function speakerItem(speaker) {
   const item = el("li", "speaker-item");
@@ -2709,20 +3195,14 @@ function speakerItem(speaker) {
   remember.type = "button";
   remember.title = "存進語者庫，之後自動認出";
   remember.addEventListener("click", () => rememberVoice(speaker.id, input, status, remember));
-  const merge = el("select", "speaker-merge");
-  merge.hidden = !state.job.mine || state.speakers.length < 2;
-  merge.addEventListener("change", () => {
-    const into = merge.value;
-    merge.value = "";
-    if (into) mergeSpeaker(speaker.id, into);
-  });
   const line = el("span", "speaker-line");
-  line.append(el("span", "speaker-meta"), el("span", "speaker-badge"), merge, remember);
+  line.append(el("span", "speaker-meta"), el("span", "speaker-badge"));
+  if (state.job.mine) line.append(mergeSelect(speaker.id));
+  line.append(remember);
   item.append(swatch, input, line, status);
-  updateSpeakerItem(item, speaker);
   return item;
 }
-function updateSpeakerItem(item, speaker) {
+function updateSpeakerItem(item, speaker, voiced) {
   const input = item.querySelector(".speaker-name");
   input.dataset.saved = speaker.name;
   if (document.activeElement !== input) input.value = speaker.name;
@@ -2735,14 +3215,13 @@ function updateSpeakerItem(item, speaker) {
     badge.textContent = speaker.voice_id ? "已記住" : "";
     badge.removeAttribute("title");
   }
-  item.querySelector(".speaker-remember").hidden =
-    !state.job.mine || !state.result.voiceprint_speakers.includes(speaker.id);
+  item.querySelector(".speaker-remember").hidden = !state.job.mine || !voiced;
   const merge = item.querySelector(".speaker-merge");
+  if (!merge) return;
   merge.setAttribute("aria-label", `把 ${speaker.name} 併入其他說話者`);
-  merge.replaceChildren(
-    new Option("併入…", ""),
-    ...state.speakers.filter((s) => s.id !== speaker.id).map((s) => new Option(s.name, s.id)),
-  );
+  if (merge.options.length < 2) return;
+  emptyMerge(merge);
+  fillMerge(merge, speaker.id);
 }
 function applySpeakerUpdate(job, before) {
   if (state.job?.id !== job.id || !job.result) return;
@@ -2817,7 +3296,7 @@ async function rememberVoice(speakerId, input, status, button) {
     })
     .catch((err) => {
       setSpeakerStatus(status, err.message, "error");
-      if (err.status === 409) {
+      if (err.confirmable) {
         button.dataset.confirmFor = input.dataset.saved;
         button.textContent = REMEMBER_ANYWAY_LABEL;
         return;
@@ -2867,12 +3346,11 @@ async function forgetVoice(voice) {
     renderVoices(data.voices);
     status.textContent = `已刪除「${voice.name}」`;
     announce(status.textContent);
-    const affected = state.speakers.filter((s) => s.voice_id === voice.id).map((s) => s.id);
-    if (state.job && affected.length) {
+    const affected = new Set(state.speakers.filter((s) => s.voice_id === voice.id).map((s) => s.id));
+    if (state.job && affected.size) {
       applySpeakerUpdate(await api(`/api/jobs/${encodeURIComponent(state.job.id)}`));
-      for (const id of affected) {
-        const item = $("speaker-list").querySelector(`[data-speaker-id="${CSS.escape(id)}"]`);
-        if (item) setSpeakerStatus(item.querySelector(".speaker-status"), "");
+      for (const item of $("speaker-list").children) {
+        if (affected.has(item.dataset.speakerId)) setSpeakerStatus(item.querySelector(".speaker-status"), "");
       }
     }
   } catch (err) {
@@ -2896,6 +3374,9 @@ function findPattern() {
   const query = $("find-input").value;
   return query ? new RegExp(escapeRegExp(query), "gi") : null;
 }
+function noMatchText() {
+  return $("find-input").value.trim() === CAT_QUERY ? "沒有符合，貓沒出聲" : "沒有符合";
+}
 function updateMatches() {
   const pattern = findPattern();
   const matches = pattern ? state.segments.flatMap((s, i) => (s.text.match(pattern) ? [i] : [])) : [];
@@ -2904,7 +3385,7 @@ function updateMatches() {
   const set = new Set(matches);
   for (const row of $("segments").children) row.classList.toggle("is-match", set.has(Number(row.dataset.index)));
   const count = $("find-count");
-  count.textContent = !pattern ? "" : matches.length ? `${state.find.current + 1}／${matches.length}` : "沒有符合";
+  count.textContent = !pattern ? "" : matches.length ? `${state.find.current + 1}／${matches.length}` : noMatchText();
   for (const id of ["find-prev", "find-next", "replace-one", "replace-all"]) $(id).disabled = !matches.length;
 }
 function stepMatch(delta) {
@@ -3118,6 +3599,7 @@ function bindGlossary() {
   );
 }
 function renderBurn() {
+  renderAccountLocks();
   const render = state.renders.get(state.job?.id);
   const running = !!render && !["succeeded", "failed", "cancelled"].includes(render.status);
   $("burn-progress").hidden = !render;
@@ -3143,7 +3625,12 @@ async function pollRender(jobId, renderId) {
     render = await api(`/api/renders/${encodeURIComponent(renderId)}`);
   } catch (err) {
     if (state.renders.get(jobId)?.id !== renderId) return;
+    if (trust.refused) {
+      if (state.job?.id === jobId) $("burn-status").textContent = err.message;
+      return;
+    }
     if (err.status !== 404) {
+      if (!err.status && state.job?.id === jobId) $("burn-status").textContent = `${err.message}，會自動再試`;
       setTimeout(pollRender, RENDER_POLL_MS * 3, jobId, renderId);
       return;
     }
@@ -3227,7 +3714,7 @@ function applyView(view) {
   $("sub-grid").hidden = view === "full";
   $("fulltext").hidden = view !== "full" || !state.result;
 }
-async function copyText(text) {
+async function copyText(text, holder = document.body) {
   if (navigator.clipboard && window.isSecureContext) {
     const copied = await navigator.clipboard.writeText(text).then(
       () => true,
@@ -3241,7 +3728,7 @@ async function copyText(text) {
   area.style.position = "fixed";
   area.style.opacity = "0";
   area.style.pointerEvents = "none";
-  (document.querySelector("dialog[open]") ?? document.body).append(area);
+  holder.append(area);
   area.select();
   const ok = document.execCommand("copy");
   area.remove();
@@ -3270,8 +3757,30 @@ function bindResultTools() {
     }, 2000);
   });
 }
+function bindCat() {
+  let next = 0;
+  $("about-cat").addEventListener("click", () => {
+    const parts = CAT_LINES[next].map((part) => {
+      if (typeof part === "string") return part;
+      const span = el("span", "", part[0]);
+      span.lang = part[1];
+      return span;
+    });
+    $("about-cat-line").replaceChildren(...parts);
+    next = (next + 1) % CAT_LINES.length;
+  });
+}
+function greetConsole() {
+  console.info(
+    "%c有人叫你在這裡貼上程式碼嗎？不要貼。%c\n它會用你的身分讀取、修改或分享逐字稿。\n\n%c /\\_/\\\n( o.o )\n > ^ <",
+    "font: 700 16px/1.6 system-ui, sans-serif",
+    "font: 13px/1.6 system-ui, sans-serif",
+    "font: 700 13px/1.35 ui-monospace, monospace",
+  );
+}
 bindErrorReports();
 bindLogin();
+bindService();
 bindLeaving();
 bindUpload();
 bindRecorder();
@@ -3290,5 +3799,8 @@ bindBurn();
 refreshTimeline();
 refreshConfig();
 setInterval(() => {
-  if (document.visibilityState === "visible") refreshConfig();
+  if (loginOpen() && trust.service && trust.exposed) checkService();
+  else if (document.visibilityState === "visible" || trust.exposed) refreshConfig();
 }, CONFIG_REFRESH_MS);
+bindCat();
+greetConsole();

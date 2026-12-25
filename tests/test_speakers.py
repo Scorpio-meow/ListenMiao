@@ -120,3 +120,14 @@ def test_merge_folds_short_clusters_into_nearest():
 def test_merge_with_fixed_count_keeps_that_many():
     clusters = [_cluster(_unit(*axis), (i * 10.0, i * 10.0 + 10.0)) for i, axis in enumerate(np.eye(4))]
     assert len(_merge(clusters, merge_threshold=0.99, min_speaker_seconds=1.0, num_speakers=2)) == 2
+
+
+def test_labelling_a_recording_tells_the_library_which_voiceprints_fit(tmp_path):
+    service = SpeakerService(_config(), tmp_path)
+    old_model = Voiceprint(vectors=_unit(1, 0, 0, 0)[None, :], weights=np.ones(1, np.float32))
+    service.voices.remember("小明", old_model, "admin")
+    labelled, _, ranking = service.label(_transcript(Segment(0.0, 1.0, "你好", None)), [_raw(_unit(1, 0), (0.0, 1.0))])
+    assert [speaker.name for speaker in labelled.speakers] == ["說話者 1"]
+    assert ranking == {"S1": []}
+    assert service.voices.vector_length == 2
+    assert [v["outdated"] for v in service.voices.entries()] == [True]

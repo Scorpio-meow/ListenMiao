@@ -1,4 +1,5 @@
 import json
+from pathlib import Path
 
 import pytest
 
@@ -67,20 +68,56 @@ def test_removed_session_is_gone_after_a_restart(tmp_path):
     assert not SessionStore(path, TOKEN, clock).user(session)
 
 
-def test_logout_that_cannot_be_saved_keeps_the_session(tmp_path, monkeypatch):
+def _full_disk(target, text):
+    raise OSError("No space left on device")
+
+
+def test_a_logout_that_cannot_be_saved_still_ends_the_session(tmp_path, monkeypatch):
+    clock = _Clock()
+    path = tmp_path / "sessions.json"
+    store = SessionStore(path, TOKEN, clock)
+    ended, other = store.create(ADMIN_ID), store.create(ADMIN_ID)
+    with monkeypatch.context() as patched:
+        patched.setattr(sessions_module, "write_atomic", _full_disk)
+        assert store.remove(ended)
+        assert store.user(ended) is None
+        assert store.user(other) == ADMIN_ID
+        assert SessionStore(path, TOKEN, clock).user(ended) is None
+    latest = store.create(ADMIN_ID)
+    reopened = SessionStore(path, TOKEN, clock)
+    assert [reopened.user(session) for session in (ended, other, latest)] == [None, ADMIN_ID, ADMIN_ID]
+
+
+def test_a_logout_whose_old_record_cannot_be_deleted_is_reported_and_repeated(tmp_path, monkeypatch):
     clock = _Clock()
     path = tmp_path / "sessions.json"
     store = SessionStore(path, TOKEN, clock)
     session = store.create(ADMIN_ID)
 
-    def disk_full(target, text):
-        raise OSError("No space left on device")
+    def in_use(self, missing_ok=False):
+        raise PermissionError("檔案使用中")
 
-    monkeypatch.setattr(sessions_module, "write_atomic", disk_full)
-    with pytest.raises(OSError):
-        store.remove(session)
-    assert store.user(session)
-    assert SessionStore(path, TOKEN, clock).user(session)
+    with monkeypatch.context() as patched:
+        patched.setattr(sessions_module, "write_atomic", _full_disk)
+        patched.setattr(Path, "unlink", in_use)
+        with pytest.raises(PermissionError):
+            store.remove(session)
+        assert store.user(session) is None
+        with pytest.raises(PermissionError):
+            store.remove(session)
+    assert SessionStore(path, TOKEN, clock).user(session) == ADMIN_ID
+    assert not store.remove(session)
+    assert SessionStore(path, TOKEN, clock).user(session) is None
+
+
+def test_a_login_that_cannot_be_saved_leaves_the_saved_ones(tmp_path, monkeypatch):
+    clock = _Clock()
+    path = tmp_path / "sessions.json"
+    store = SessionStore(path, TOKEN, clock)
+    saved = store.create(ADMIN_ID)
+    monkeypatch.setattr(sessions_module, "write_atomic", _full_disk)
+    assert store.user(store.create(ADMIN_ID)) == ADMIN_ID
+    assert SessionStore(path, TOKEN, clock).user(saved) == ADMIN_ID
 
 
 @pytest.mark.parametrize(

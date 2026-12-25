@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import copy
 import faulthandler
 import logging
 import os
@@ -8,6 +9,7 @@ import re
 import shutil
 import sys
 import threading
+import time
 import tomllib
 from datetime import datetime
 from importlib import metadata
@@ -21,7 +23,12 @@ from huggingface_hub.utils import logging as hub_logging
 _PROJECT_FILE = Path(__file__).resolve().parent.parent / "pyproject.toml"
 _CONTROL_CHARACTERS = re.compile(r"[\x00-\x1f\x7f-\x9f]")
 MAX_LOGGED_TEXT_LENGTH = 1000
+AUDIT_LOGGER = "app.audit"
+AUDIT_RECORDS_PER_HOUR = 100
+_AUDIT_WINDOW_SECONDS = 3600
+_MAX_AUDIT_KINDS = 16384
 _STDERR_LOG_LINES = 20
+_STD_OUTPUT_HANDLE = -11
 _STD_ERROR_HANDLE = -12
 
 log = logging.getLogger(__name__)
@@ -89,12 +96,80 @@ def set_level(level: str) -> None:
     logging.getLogger().setLevel(level)
 
 
-def log_to_file(path: Path, process_label: str | None, max_bytes: int, backup_count: int) -> logging.Handler:
+def _rotating(path: Path, process_label: str | None, max_bytes: int, backup_count: int) -> logging.Handler:
     path.parent.mkdir(parents=True, exist_ok=True)
     handler = RotatingFileHandler(path, maxBytes=max_bytes, backupCount=backup_count, encoding="utf-8")
     handler.setFormatter(_formatter(process_label))
+    return handler
+
+
+def log_to_file(path: Path, process_label: str | None, max_bytes: int, backup_count: int) -> logging.Handler:
+    handler = _rotating(path, process_label, max_bytes, backup_count)
     logging.getLogger().addHandler(handler)
     return handler
+
+
+def _wanted_in_service_log(record: logging.LogRecord) -> bool:
+    return (
+        record.name != AUDIT_LOGGER
+        or record.levelno >= logging.getLogger().level
+        or getattr(record, "over_quota", False)
+    )
+
+
+def audit_for(subject: str, message: str, *args: object, level: int = logging.INFO) -> None:
+    logging.getLogger(AUDIT_LOGGER).log(level, message, *args, extra={"subject": subject})
+
+
+class _AuditQuota(logging.Filter):
+    def __init__(self) -> None:
+        super().__init__()
+        self._kinds: dict[tuple[str, str], tuple[float, int]] = {}
+        self._lock = threading.Lock()
+
+    def filter(self, record: logging.LogRecord) -> bool | logging.LogRecord:
+        kind, now = (getattr(record, "subject", ""), str(record.msg)), time.monotonic()
+        with self._lock:
+            started, count = self._kinds.pop(kind, (now, 0))
+            if now - started >= _AUDIT_WINDOW_SECONDS:
+                started, count = now, 0
+            if len(self._kinds) >= _MAX_AUDIT_KINDS:
+                del self._kinds[next(iter(self._kinds))]
+            self._kinds[kind] = started, count + 1
+        record.over_quota = count >= AUDIT_RECORDS_PER_HOUR
+        if count != AUDIT_RECORDS_PER_HOUR:
+            return count < AUDIT_RECORDS_PER_HOUR
+        last = copy.copy(record)
+        last.msg = "%s（同樣的紀錄一小時內超過 %d 筆，接下來的只記在 listenmiao.log）"
+        last.args = (record.getMessage(), AUDIT_RECORDS_PER_HOUR)
+        return last
+
+
+def log_security_to(path: Path, max_bytes: int, backup_count: int) -> logging.Handler:
+    handler = _rotating(path, None, max_bytes, backup_count)
+    handler.addFilter(_AuditQuota())
+    audit = logging.getLogger(AUDIT_LOGGER)
+    audit.setLevel(logging.INFO)
+    audit.addHandler(handler)
+    for service_log in logging.getLogger().handlers:
+        service_log.addFilter(_wanted_in_service_log)
+    return handler
+
+
+def leave_console(path: Path) -> None:
+    import ctypes
+    import msvcrt
+
+    root = logging.getLogger()
+    for handler in list(root.handlers):
+        if type(handler) is logging.StreamHandler:
+            handler.flush()
+            root.removeHandler(handler)
+    logging.raiseExceptions = False
+    print(f"接下來的日誌只寫入 {path}", flush=True)
+    nowhere = msvcrt.get_osfhandle(os.open(os.devnull, os.O_RDWR))
+    for name in (_STD_OUTPUT_HANDLE, _STD_ERROR_HANDLE):
+        ctypes.windll.kernel32.SetStdHandle(name, ctypes.c_void_p(nowhere))
 
 
 def _open_capped(path: Path, max_bytes: int, header: str) -> TextIO:

@@ -144,6 +144,7 @@ def _publish(tmp_path: Path, tag: str, files: dict[str, str], version: str | Non
     (dist / f"{archive.name}.sha256").write_text(f"{update.digest(archive)}  {archive.name}\n", encoding="utf-8")
     (dist / update.MANIFEST).write_text(json.dumps(manifest), encoding="utf-8")
     _sign(archive, tag)
+    _sign(dist / update.MANIFEST, tag)
     return {
         "tag": tag,
         "version": tag.removeprefix("v"),
@@ -225,6 +226,7 @@ def test_a_file_only_the_user_changed_is_left_alone_without_a_new_copy(tmp_path)
         "keep": [],
         "supersede": [],
         "delete": [],
+        "changed": ["same.txt"],
     }
 
 
@@ -243,7 +245,14 @@ def test_each_file_lands_in_the_right_step(tmp_path):
     }
     new = {"files": {"same": digest["same"], "upstream": "3" * 64, "mine": "4" * 64, "added": "5" * 64}}
     steps = update.plan(root, old, new)
-    assert steps == {"add": ["added"], "replace": ["upstream"], "keep": ["mine"], "supersede": [], "delete": ["gone"]}
+    assert steps == {
+        "add": ["added"],
+        "replace": ["upstream"],
+        "keep": ["mine"],
+        "supersede": [],
+        "delete": ["gone"],
+        "changed": ["gone-mine"],
+    }
 
 
 def test_a_failure_halfway_through_restores_the_old_files(tmp_path, monkeypatch):
@@ -700,7 +709,7 @@ class _BrokenReply(io.BytesIO):
 )
 def test_a_broken_answer_from_github_is_reported_plainly(monkeypatch, broken):
     monkeypatch.setattr(update, "_open", lambda url, accept: _BrokenReply(broken))
-    for ask in (lambda: update.latest_release(REPO), lambda: update._fetch_json("https://github.com/manifest.json")):
+    for ask in (lambda: update.latest_release(REPO), lambda: update._fetch_manifest("https://github.com/x")):
         with pytest.raises(update.UpdateError, match=r"^GitHub 的回應不完整或格式不對，請稍後再試$"):
             ask()
 
@@ -725,7 +734,186 @@ def test_an_install_without_a_manifest_is_matched_to_the_closest_release(tmp_pat
     _offer(monkeypatch, later, [later, second, first, without_a_list])
     root = _install(tmp_path, "v0.1.1")
     (root / update.MANIFEST).unlink()
-    assert update.installed_manifest(root, REPO)["tag"] == "v0.1.1"
+    manifest, verified = update.installed_manifest(root, REPO)
+    assert (manifest["tag"], verified) == ("v0.1.1", True)
+
+
+def _forged(tmp_path: Path, tag: str, change) -> None:
+    path = tmp_path / "dist" / tag / update.MANIFEST
+    manifest = json.loads(path.read_text(encoding="utf-8"))
+    change(manifest["files"])
+    path.write_text(json.dumps(manifest), encoding="utf-8")
+
+
+def _install_without_a_manifest(tmp_path: Path, monkeypatch) -> Path:
+    old = _publish(tmp_path, "v0.5.0", OLD)
+    new = _publish(tmp_path, "v0.6.0", NEW)
+    _offer(monkeypatch, new, [new, old])
+    root = _install(tmp_path, "v0.5.0")
+    (root / update.MANIFEST).unlink()
+    return root
+
+
+def test_a_forged_list_of_the_old_files_neither_deletes_files_nor_hides_an_update(tmp_path, monkeypatch):
+    root = _install_without_a_manifest(tmp_path, monkeypatch)
+    (root / "notes.txt").write_bytes(b"user file")
+    (root / "app/same.py").write_bytes(b"mine")
+    before = _snapshot(root)
+
+    def forge(files: dict[str, str]) -> None:
+        files["notes.txt"] = update.digest(root / "notes.txt")
+        files["app/a.py"] = "0" * 64
+        files["app/same.py"] = update.digest(tmp_path / "src/v0.6.0/app/same.py")
+
+    _forged(tmp_path, "v0.5.0", forge)
+    result = update.apply(root, tmp_path / "home", _yes)
+
+    assert (root / "notes.txt").read_bytes() == b"user file"
+    assert (root / "app/gone.py").read_bytes() == b"gone"
+    assert (root / "app/a.py").read_bytes() == b"a2"
+    assert (root / "app/same.py").read_bytes() == b"same"
+    assert (root / "models.json").read_bytes() == b"m2"
+    assert result["kept"] == result["superseded"] == result["changed"] == []
+    originals = _snapshot(root / update.WORK / "replaced-0.5.0")
+    assert result["originals"] == root / update.WORK / "replaced-0.5.0"
+    assert result["replaced"] == len(originals)
+    assert originals["app/a.py"] == b"a1"
+    assert originals["app/same.py"] == b"mine"
+
+    update.rollback(root)
+    after = _snapshot(root)
+    after.pop(update.MANIFEST)
+    assert {k: v for k, v in after.items() if not k.startswith(update.WORK)} == before
+    assert update.installed_manifest(root, REPO)[1] is False
+
+
+UNVERIFIABLE = {
+    "from before attestations": lambda monkeypatch, sha256: SIGNED.pop(sha256),
+    "signed for another tag": lambda monkeypatch, sha256: SIGNED.update(
+        {sha256: [SIGNED[sha256][0] | {"identity": _workflow("v0.4.0")}]}
+    ),
+    "signed by another workflow": lambda monkeypatch, sha256: SIGNED.update(
+        {sha256: [SIGNED[sha256][0] | {"identity": _workflow("v0.5.0", workflow=".github/workflows/ci.yml")}]}
+    ),
+}
+
+
+@pytest.mark.parametrize("sabotage", UNVERIFIABLE.values(), ids=UNVERIFIABLE.keys())
+def test_without_a_provable_list_everything_is_updated_and_the_users_models_stay(tmp_path, monkeypatch, sabotage):
+    root = _install_without_a_manifest(tmp_path, monkeypatch)
+    (root / "models.json").write_bytes(b"mine")
+    sabotage(monkeypatch, update.digest(tmp_path / "dist/v0.5.0" / update.MANIFEST))
+
+    result = update.apply(root, tmp_path / "home", _yes)
+
+    assert result["originals"] is not None
+    assert result["kept"] == ["models.json"]
+    assert (root / "models.json").read_bytes() == b"mine"
+    assert (root / "models.json.new").read_bytes() == b"m2"
+    assert (root / "app/a.py").read_bytes() == b"a2"
+    assert (root / "app/new.py").read_bytes() == b"new"
+    assert (root / "app/gone.py").is_file()
+    assert update.current_version(root) == "0.6.0"
+
+
+def _github_is_down(monkeypatch) -> None:
+    api = update._api
+
+    def busy(path: str):
+        if "/attestations/" in path:
+            raise update.UpdateError(f"GitHub 回應 HTTP 503：{path}")
+        return api(path)
+
+    monkeypatch.setattr(update, "_api", busy)
+
+
+def _sigstore_is_down(monkeypatch) -> None:
+    def unreachable(cls, offline=False):
+        raise OSError("connection reset")
+
+    monkeypatch.setattr(Verifier, "production", classmethod(unreachable))
+
+
+@pytest.mark.parametrize("trouble", [_github_is_down, _sigstore_is_down])
+def test_a_list_that_cannot_be_checked_right_now_stops_the_update(tmp_path, monkeypatch, trouble):
+    root = _install_without_a_manifest(tmp_path, monkeypatch)
+    (root / "app/a.py").write_bytes(b"mine")
+    before = _snapshot(root)
+    with monkeypatch.context() as patch:
+        trouble(patch)
+        with pytest.raises(update.UpdateError, match="HTTP 503|Sigstore"):
+            update.installed_manifest(root, REPO)
+        with pytest.raises(update.UpdateError):
+            update.apply(root, tmp_path / "home", _yes)
+    assert {k: v for k, v in _snapshot(root).items() if not k.startswith(update.WORK)} == before
+    assert update.apply(root, tmp_path / "home", _yes)["kept"] == ["app/a.py"]
+
+
+def test_a_proven_list_is_used_as_before_when_the_install_has_none(tmp_path, monkeypatch):
+    root = _install_without_a_manifest(tmp_path, monkeypatch)
+    (root / "app/a.py").write_bytes(b"mine")
+    result = update.apply(root, tmp_path / "home", _yes)
+    assert result["originals"] is None
+    assert result["kept"] == ["app/a.py"]
+    assert not (root / "app/gone.py").exists()
+
+
+def test_a_proven_list_wins_over_a_forged_one_that_matches_better(tmp_path, monkeypatch):
+    real = _publish(tmp_path, "v0.5.0", OLD)
+    fake = _publish(tmp_path, "v0.5.1", OLD | {"notes.txt": "user file"}, version="0.5.0")
+    SIGNED.pop(update.digest(tmp_path / "dist/v0.5.1" / update.MANIFEST))
+    root = _install(tmp_path, "v0.5.1")
+    (root / update.MANIFEST).unlink()
+    _offer(monkeypatch, fake, [fake, real])
+    manifest, verified = update.installed_manifest(root, REPO)
+    assert (manifest["tag"], verified) == ("v0.5.0", True)
+
+
+def test_an_unprovable_list_never_removes_a_skill_copy_the_user_changed(tmp_path, monkeypatch):
+    root = _install_without_a_manifest(tmp_path, monkeypatch)
+    home = tmp_path / "home"
+    shutil.copytree(root / "skills/listenmiao", home / ".claude/skills/listenmiao")
+    edited = home / ".agents/skills/listenmiao/SKILL.md"
+    edited.parent.mkdir(parents=True)
+    edited.write_bytes(b"my notes")
+    _forged(tmp_path, "v0.5.0", lambda files: files.update({"skills/listenmiao/SKILL.md": update.digest(edited)}))
+    update.apply(root, home, _yes)
+    assert edited.read_bytes() == b"my notes"
+    assert (home / ".claude/skills/listenmiao/SKILL.md").read_bytes() == b"skill 2"
+
+
+def _printed_by_an_update(root: Path, home: Path, monkeypatch, capsys) -> list[str]:
+    monkeypatch.setattr(Path, "home", lambda: home)
+    monkeypatch.setattr(sys, "argv", ["update", "--root", str(root), "apply", "--yes"])
+    update.main()
+    return capsys.readouterr().out.splitlines()
+
+
+def test_the_user_is_told_about_files_that_are_neither_the_old_nor_the_new_version(tmp_path, monkeypatch, capsys):
+    old = _publish(tmp_path, "v0.5.0", OLD)
+    new = _publish(tmp_path, "v0.6.0", NEW)
+    _offer(monkeypatch, new, [new, old])
+    root = _install(tmp_path, "v0.5.0")
+    for name in ("app/same.py", "app/gone.py", "models.json"):
+        (root / name).write_bytes(b"changed")
+
+    lines = _printed_by_an_update(root, tmp_path / "home", monkeypatch, capsys)
+
+    assert lines[0] == "已從 0.5.0 更新到 0.6.0"
+    assert all(line.startswith("注意：") for line in lines[1:])
+    for name, told in (("app/same.py", "更新沒有動它"), ("app/gone.py", "更新沒有動它"), ("models.json", ".new")):
+        assert [line for line in lines if line.startswith(f"注意：{name} ") and told in line]
+        assert (root / name).read_bytes() == b"changed"
+    assert len(lines) == 4
+
+
+def test_the_user_is_told_when_the_old_list_could_not_be_proven(tmp_path, monkeypatch, capsys):
+    root = _install_without_a_manifest(tmp_path, monkeypatch)
+    SIGNED.pop(update.digest(tmp_path / "dist/v0.5.0" / update.MANIFEST))
+    lines = _printed_by_an_update(root, tmp_path / "home", monkeypatch, capsys)
+    assert len(lines) == 2
+    assert lines[1].startswith("注意：沒辦法驗證 0.5.0 的檔案清單")
+    assert str(root / update.WORK / "replaced-0.5.0") in lines[1]
 
 
 def test_skill_copies_are_refreshed_only_when_untouched(tmp_path, monkeypatch):

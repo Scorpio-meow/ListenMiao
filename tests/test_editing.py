@@ -207,6 +207,7 @@ def test_remembering_a_voice_that_sounds_like_someone_else_needs_confirmation(tm
         refused.json()["detail"]
         == "這段聲音比較像語者庫裡的「美玲」（相似度 0.800），和「小明」原有的聲音只有 0.600，還沒有記住"
     )
+    assert refused.json()["confirmable"] is True
     assert [v["samples"] for v in client.get("/api/voices").json()["voices"]] == [1, 1]
     accepted = client.post("/api/voices", json=body | {"confirm": True})
     assert accepted.status_code == 201

@@ -1,7 +1,10 @@
 import contextlib
 import socket
+import ssl
 import threading
+import time
 from dataclasses import replace
+from types import SimpleNamespace
 
 import httpx
 import numpy as np
@@ -304,3 +307,106 @@ def test_progress_stays_between_zero_and_one(monkeypatch, progress, shown):
     )
     backend_remote.transcribe(REMOTE, np.zeros(16000, dtype=np.float32), 1.0, seen.append)
     assert seen == shown
+
+
+@pytest.mark.parametrize(("size", "pause"), [(4096, 0.02), (65536, 0.01)])
+def test_an_upload_that_trickles_out_is_cut_off_at_the_job_timeout(monkeypatch, size, pause):
+    monkeypatch.setenv("TEST_ASR_KEY", "secret")
+    finished = threading.Event()
+
+    def serve(listener: socket.socket) -> None:
+        connection, _ = listener.accept()
+        with connection, contextlib.suppress(OSError):
+            while not finished.wait(pause):
+                connection.recv(size)
+
+    with socket.socket() as listener:
+        listener.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, size)
+        listener.bind(("127.0.0.1", 0))
+        listener.listen()
+        thread = threading.Thread(target=serve, args=(listener,), daemon=True)
+        thread.start()
+        remote = replace(
+            REMOTE, url=f"http://127.0.0.1:{listener.getsockname()[1]}", timeout_seconds=5.0, job_timeout_seconds=0.5
+        )
+        guard = threading.Timer(4, finished.set)
+        guard.start()
+        started = time.monotonic()
+        try:
+            with pytest.raises(backend_remote.RemoteError, match="上傳錄音到遠端服務超過 0.5 秒"):
+                backend_remote.transcribe(remote, np.zeros(16_000_000, dtype=np.float32), 1000.0, lambda _: None)
+            assert time.monotonic() - started < 3
+            assert not finished.is_set()
+        finally:
+            guard.cancel()
+            finished.set()
+            thread.join(10)
+
+
+def test_the_time_spent_uploading_counts_toward_the_job_timeout(monkeypatch):
+    clock = [0.0]
+    monkeypatch.setattr(
+        backend_remote, "time", SimpleNamespace(monotonic=lambda: clock[0], sleep=lambda _seconds: None)
+    )
+    polls = []
+
+    def reply(request: httpx.Request) -> httpx.Response:
+        if request.method == "POST":
+            clock[0] += 4.0
+            return httpx.Response(200, json={"job_id": "j1"})
+        polls.append(request)
+        clock[0] += 0.6
+        return httpx.Response(200, json={"status": "running"})
+
+    with pytest.raises(backend_remote.RemoteError, match="超過 5 秒仍未完成辨識"):
+        _run(monkeypatch, reply)
+    assert len(polls) == 2
+
+
+def test_each_small_piece_of_the_recording_has_its_own_time_limit(monkeypatch):
+    pieces = []
+
+    class Recorder(httpx.BaseTransport):
+        def handle_request(self, request: httpx.Request) -> httpx.Response:
+            if request.method == "POST":
+                pieces.extend(len(piece) for piece in request.stream)
+                assert int(request.headers["content-length"]) == sum(pieces)
+                return httpx.Response(200, json={"job_id": "j1"})
+            return httpx.Response(200, json={"status": "done", "segments": []})
+
+    monkeypatch.setenv("TEST_ASR_KEY", "secret")
+    monkeypatch.setattr(
+        backend_remote, "_client", lambda remote: httpx.Client(transport=Recorder(), base_url=remote.url)
+    )
+    backend_remote.transcribe(REMOTE, np.zeros(1_000_000, dtype=np.float32), 62.5, lambda _: None)
+    assert sum(pieces) > 2_000_000
+    assert max(pieces) <= 65536
+
+
+@pytest.mark.parametrize("event", ["connection.start_tls.complete", "proxy.start_tls.complete"])
+def test_the_time_limit_closes_the_encrypted_connection(event):
+    plain, encrypted, other_end = socket.socket(), *socket.socketpair()
+    plain.close()
+    with encrypted, other_end:
+        timer = backend_remote._RequestTimer(60.0, None)
+        for name, connection in (("connection.connect_tcp.complete", plain), (event, encrypted)):
+            timer.trace(name, {"return_value": SimpleNamespace(get_extra_info=lambda _, found=connection: found)})
+        timer.stop()
+        other_end.settimeout(2)
+        timer._cut()
+        assert timer.expired
+        assert other_end.recv(1) == b""
+
+
+def test_an_encrypted_upload_is_never_continued_without_encryption():
+    ours, theirs = socket.socketpair()
+    with ours, theirs:
+        context = ssl.create_default_context()
+        encrypted = context.wrap_socket(ours, server_hostname="asr-service", do_handshake_on_connect=False)
+        with encrypted:
+            timer = backend_remote._RequestTimer(60.0, None)
+            timer._socket = encrypted
+            timer._cut()
+            assert encrypted._sslobj is not None
+            with pytest.raises(OSError):
+                encrypted.send(b"recording")

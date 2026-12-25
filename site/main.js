@@ -65,6 +65,7 @@ const CAT_BLINK_MIN_MS = 2600;
 const CAT_BLINK_SPREAD_MS = 4400;
 const CAT_SLEEP_MS = 25000;
 const CAT_POKE_MS = 500;
+const CAT_GROGGY_MS = 1500;
 const RELAY_LISTEN_AT_MS = 700;
 const RELAY_SCAN_MS = 1200;
 const RELAY_SCAN_REACH = "51px 0";
@@ -96,7 +97,7 @@ const EGG_CUE_SECONDS = 2.4;
 const EGG_SHOW_MS = 2800;
 const EGG_CLEAR_MS = 400;
 const EGG_ALIAS_MS = 12000;
-const EGG_WORD = "miao";
+const EGG_WORD_LENGTH = 4;
 const EGG_SPEAKER = "說話者 ";
 const EGG_CAT = "喵 ";
 const EGG_TOP_SLOP = 2;
@@ -107,7 +108,11 @@ const CAT_LINES = [
   ["要不要先給我幾個熱詞？", "ask"],
   ["再摸下去，字幕就要對不上了。", "calm"],
 ];
-const EGG_WORD_LINE = ["聽到了，喵。", "calm"];
+const EGG_WORD_LINES = new Map([
+  ["miao", ["聽到了，喵。", "calm"]],
+  ["meow", ["聽到了，喵喵。", "calm"]],
+]);
+const EGG_WAKE_LINE = ["喵。這一段沒有字幕。", "ask"];
 const EGG_TOP_LINE = ["已經在最上面了，喵。", "short"];
 const ZHENG_REPLUCK_MS = 70;
 const SCRUB_SLOP = 6;
@@ -1778,6 +1783,7 @@ function mascot() {
   let blinkTimer = 0;
   let sleepTimer = 0;
   let poked = 0;
+  let wokenAt = -Infinity;
   let run = 0;
   let playing = false;
   let anims = [];
@@ -1878,6 +1884,7 @@ function mascot() {
   };
   const wake = () => {
     poked = performance.now();
+    if (cat.classList.contains("is-sleeping")) wokenAt = poked;
     clearTimeout(sleepTimer);
     cat.classList.remove("is-sleeping");
     if (motion.paused) return;
@@ -1927,8 +1934,15 @@ function mascot() {
     { threshold: [0, CAT_SEEN] },
   ).observe(cat);
   sync();
+  return {
+    startled() {
+      const groggy = performance.now() - wokenAt < CAT_GROGGY_MS;
+      wokenAt = -Infinity;
+      return groggy;
+    },
+  };
 }
-mascot();
+const sleeper = mascot();
 function eggs() {
   const sub = document.querySelector("[data-egg-sub]");
   const tc = sub.querySelector("[data-egg-tc]");
@@ -1974,6 +1988,10 @@ function eggs() {
   document.addEventListener("play", () => hop(brand), true);
   cat.addEventListener("click", () => {
     hop(cat);
+    if (sleeper.startled()) {
+      meow(EGG_WAKE_LINE);
+      return;
+    }
     meow(CAT_LINES[catLine % CAT_LINES.length]);
     catLine++;
   });
@@ -1985,10 +2003,11 @@ function eggs() {
   addEventListener("keydown", (e) => {
     if (e.isComposing || e.ctrlKey || e.metaKey || e.altKey || e.key.length !== 1) return;
     if (e.target.closest?.("input, textarea, select, [contenteditable]")) return;
-    typed = (typed + e.key.toLowerCase()).slice(-EGG_WORD.length);
-    if (typed !== EGG_WORD) return;
+    typed = (typed + e.key.toLowerCase()).slice(-EGG_WORD_LENGTH);
+    const line = EGG_WORD_LINES.get(typed);
+    if (!line) return;
     typed = "";
-    meow(EGG_WORD_LINE);
+    meow(line);
     clearTimeout(aliasTimer);
     demoApi.alias(EGG_SPEAKER, EGG_CAT);
     aliasTimer = setTimeout(() => demoApi.alias(EGG_CAT, EGG_SPEAKER), EGG_ALIAS_MS);

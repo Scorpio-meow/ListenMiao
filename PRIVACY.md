@@ -57,7 +57,7 @@ flowchart LR
 | 詞彙表 | 只有自己 |
 | 語者庫的名字、是誰先記住的 | 所有使用者；記住的聲音也會在其他人的錄音裡自動認出。聲紋本身不會傳給瀏覽器 |
 | 帳號名稱 | 所有使用者，用來選分享的對象 |
-| 權杖與密碼 | 密碼只有本人知道；新增或重設使用者時產生的權杖，管理員也看得到，本人按「換新權杖」後就只有自己有 |
+| 權杖與密碼 | 密碼只有本人知道；新增或重設使用者時產生的權杖，管理員也看得到；本人用這組權杖確認、按「換新權杖」後，原本的權杖、密碼與代理專用權杖都失效，新的只有自己有 |
 | 資料目錄裡的所有檔案 | 執行服務的帳號與這台電腦的系統管理員，不用登入服務；Docker 版還有能使用 Docker 的人 |
 
 ## 存在這台電腦的資料
@@ -74,7 +74,7 @@ flowchart LR
 | 語者庫（`voices/`） | 使用者按「記住聲音」的人的名字與聲紋，以及第一個記住的使用者的編號 | 直到在「語者庫」刪除；刪除使用者時不會跟著刪除 |
 | 效能紀錄（`performance.json`） | 每次辨識的完成時間、模型、推論設定、音訊長度、辨識秒數、記憶體用量、是否用電池供電；不含檔名、逐字稿與工作編號 | 只留最近 200 筆，舊的自動移除 |
 | 登入紀錄（`sessions.json`） | 只在設了存取權杖時才有：每次網頁登入的 cookie 雜湊、使用者編號與到期時間，以及用來認出 `ASR_ACCESS_TOKEN` 換過的核對值；不含權杖、cookie 本身、來源位址或瀏覽器資訊 | 30 天後到期；登出、改密碼、換權杖、重設或刪除使用者時移除，換掉 `ASR_ACCESS_TOKEN` 時下次啟動就不再採用 |
-| 日誌（`logs/`） | 見下方 | 依 `ASR_LOG_FILE_MB`、`ASR_LOG_FILE_COUNT` 輪替，舊檔自動覆蓋；Windows 用系統匣啟動時另有 `console.log`，不受大小限制，每次啟動時清空 |
+| 日誌（`logs/`） | 見下方 | 依 `ASR_LOG_FILE_MB`、`ASR_LOG_FILE_COUNT` 輪替，舊檔自動覆蓋；登入與帳號的紀錄另存一份在 `security.log`。Windows 用系統匣啟動時另有 `console.log`（只有啟動時的錯誤）與 `update.log`（最近一次更新的輸出），每次重寫 |
 | 模型與設定 | 轉換後的模型、編譯快取、硬體設定檔 | 不含你的資料 |
 
 - 日誌會記：上傳的檔名、工作編號與送出者的使用者編號、處理時間、錯誤訊息與它的完整原因（子行程的錯誤輸出；遠端服務回報錯誤時，那個錯誤回應的前 300 字）、被拒絕的請求（路徑、主機名稱與來源位址）、登入與登出的來源位址、帳號的新增、重設與刪除、代理專用權杖送出的寫入、檢查更新失敗的原因，以及瀏覽器回報的 JavaScript 錯誤訊息與瀏覽器版本（User-Agent）。不記逐字稿（包括燒錄時字型缺少的字）、熱詞內容、說話者名字、帳號名稱、權杖與密碼（包括送來的錯誤權杖與密碼）。見[日誌](docs/deployment.md#日誌)。
@@ -87,13 +87,13 @@ flowchart LR
 
 - `localStorage` 只記介面選項：上次選的模型、檢視方式、說話者與標點選項、是否使用熱詞、用權杖還是密碼登入，以及上次開啟的工作編號。不含錄音、逐字稿、熱詞內容、帳號名稱、權杖或密碼。
 - 在網頁錄的音，按「辨識」之前只存在這個分頁的記憶體裡；選的檔案也一樣，都不會寫進瀏覽器的儲存空間。
-- 服務設了存取權杖時，登入後會留一個 cookie（以 HTTP 開啟時叫 `breeze_asr_session`，以 HTTPS 開啟時叫 `__Host-breeze_asr_session` 並加上 `Secure`），`HttpOnly`、`SameSite=Strict`，有效 30 天。它的值是每次登入時隨機產生的，不是權杖本身；按工具列上的帳號再按「登出」，會讓它在服務端失效，「登出其他瀏覽器」讓同一個帳號在其他瀏覽器的登入失效。
+- 服務設了存取權杖時，登入後會留一個 cookie（以 HTTP 開啟時叫 `breeze_asr_session`，以 HTTPS 開啟時叫 `__Host-breeze_asr_session` 並加上 `Secure`），`HttpOnly`、`SameSite=Strict`，有效 30 天。它的值是每次登入時隨機產生的，不是權杖本身；按工具列上的帳號再按「登出」，會讓它在服務端失效，「登出其他瀏覽器」讓同一個帳號在其他瀏覽器的登入失效，這個瀏覽器則換成新的 cookie。
 
 ## 會連到外面的情況
 
 1. **下載模型**：需要的模型檔還不在下載快取裡時，從 [Hugging Face](https://huggingface.co/privacy) 下載辨識、分辨說話者與標點的模型，通常是第一次啟動或 `models.json` 換了模型時。計算熱詞的 token 數與[自動調校](docs/how-it-works.md#自動調校)也會用到這些檔案，快取被刪掉時會重新下載。`models.json` 把每個模型固定在某個版本，已經下載過的檔案直接從快取讀取，不會再連線確認。Hugging Face 會看到你的 IP 位址與下載的檔案；錄音與逐字稿不會上傳。
 2. **讓其他裝置連線**：你開放手機、平板或其他電腦連線時，錄音與逐字稿在那台裝置與服務之間傳送。用 http 連線時都是明文，離開這台電腦的連線請用 HTTPS（見 [SECURITY.md](SECURITY.md)）。
-3. **轉呼叫遠端服務**：`models.json` 裡設成 [`remote`](docs/configuration.md#remote) 的模型，服務每次啟動時會連到你指定的 Breeze ASR 服務做健康檢查；辨識時把音訊（WAV）與 `fields` 設定的欄位送過去，再取回逐字稿。每個請求都帶 `api_key_env` 指定的 API 金鑰。網址是 `http://` 時，音訊、逐字稿與金鑰都以明文傳送，遠端服務不在這台電腦上時請用 `https://`。這些資料由那個服務的政策規範。
+3. **轉呼叫遠端服務**：`models.json` 裡設成 [`remote`](docs/configuration.md#remote) 的模型，服務每次啟動時會連到你指定的 Breeze ASR 服務做健康檢查；辨識時把音訊（WAV）與 `fields` 設定的欄位送過去，再取回逐字稿。每個請求都帶 `api_key_env` 指定的 API 金鑰。網址是 `http://` 時，音訊、逐字稿與金鑰都以明文傳送；遠端服務在這台電腦上時也一樣，它沒開的時候，這台電腦的其他帳號可以占用那個埠收走這些資料，所以請用 `https://`。這些資料由那個服務的政策規範。
 4. **MCP server 與 Agent Skill**：AI 助理透過 MCP server 或 Agent Skill 取得的逐字稿、檔名、說話者名字與工作清單，會進到你的 AI 工具（例如 Claude）的對話，可能因此送到該 AI 服務，由該服務的政策規範。MCP server 本身只連 MCP 設定裡 `ASR_HOST`、`ASR_PORT` 指定的 ListenMiao 服務；Skill 附的腳本只連你用 `--url` 或 `ASR_HOST`、`ASR_PORT` 指定的 ListenMiao 服務。
 5. **安裝與更新**：安裝腳本從 astral.sh 下載 uv；這台電腦沒有 Python 3.12 時，uv 會自己從 releases.astral.sh 下載（下載中斷時改從 GitHub）；再從 PyPI 與 PyTorch 的套件庫下載套件；Docker 版從 GitHub Container Registry 下載映像檔，自己建置時還會下載基底映像檔與系統套件。用 `bunx skills add` 安裝 Agent Skill 時，會從 npm 下載 `skills` 指令，再從 GitHub 下載 Skill。按網頁上的「檢查更新」、「立即更新」或執行更新腳本時，才會連到 GitHub 查詢最新版本、下載新版與更新程式，GitHub 會看到你的 IP 位址；平常不會連線，也不會送出任何使用資料；代理專用權杖不能檢查更新。更新時還會向 api.github.com 查詢下載檔案的來源證明（只送出檔案的 SHA-256），從 GitHub 指定的位置下載證明，並向 Sigstore 的 tuf-repo-cdn.sigstore.dev 更新驗證用的信任資料；信任資料快取在使用者資料夾（Windows 是 `%LOCALAPPDATA%\sigstore\sigstore-python`）。
 

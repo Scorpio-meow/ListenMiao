@@ -112,14 +112,14 @@ def test_a_deleted_user_loses_every_way_in_and_frees_the_name(tmp_path):
     store = _store(tmp_path)
     user, token = store.add("小明")
     agent = store.renew_agent_token(user)
-    store.set_password(user, PASSWORD)
+    store.set_password(user, PASSWORD, keep_token=True)
     store.delete(user.id)
     assert store.by_token(token.encode()) is None
     assert store.by_token(agent.encode()) is None
     assert store.by_password("小明", PASSWORD) is None
     assert store.principal(user.id) is None
     with pytest.raises(UserNotFound):
-        store.renew_token(user)
+        store.renew_token(user, keep_password=True)
     again, _ = store.add("小明")
     assert again.id != user.id
 
@@ -128,7 +128,7 @@ def test_a_reset_replaces_the_token_and_clears_the_password_and_agent_token(tmp_
     store = _store(tmp_path)
     user, old = store.add("小明")
     agent = store.renew_agent_token(user)
-    store.set_password(user, PASSWORD)
+    store.set_password(user, PASSWORD, keep_token=True)
     changed, new = store.reset(user.id)
     assert (changed.id, changed.name, changed.created_at) == (user.id, user.name, user.created_at)
     assert (changed.password, changed.agent_token_hash) == (None, None)
@@ -138,16 +138,54 @@ def test_a_reset_replaces_the_token_and_clears_the_password_and_agent_token(tmp_
     assert store.by_token(new.encode()) == Principal(user.id, "小明", agent=False)
 
 
-def test_a_renewed_token_leaves_the_password_and_agent_token_alone(tmp_path):
+@pytest.mark.parametrize("keep_password", [True, False])
+def test_a_renewed_token_ends_the_agent_token_and_an_unconfirmed_password(tmp_path, keep_password):
     store = _store(tmp_path)
     user, old = store.add("小明")
     agent = store.renew_agent_token(user)
-    store.set_password(user, PASSWORD)
-    new = store.renew_token(store.get(user.id))
+    store.set_password(user, PASSWORD, keep_token=True)
+    new = store.renew_token(store.get(user.id), keep_password=keep_password)
     assert store.by_token(old.encode()) is None
+    assert store.by_token(agent.encode()) is None
     assert store.by_token(new.encode()).id == user.id
+    assert (store.by_password("小明", PASSWORD) is not None) is keep_password
+
+
+def test_a_changed_password_ends_the_tokens_that_did_not_confirm_it(tmp_path):
+    store = _store(tmp_path)
+    user, token = store.add("小明")
+    agent = store.renew_agent_token(user)
+    assert store.set_password(user, PASSWORD, keep_token=True) is None
     assert store.by_token(agent.encode()).agent
-    assert store.by_password("小明", PASSWORD).id == user.id
+    assert store.set_password(store.get(user.id), OTHER_PASSWORD, keep_token=True) is None
+    assert store.by_token(agent.encode()) is None
+    assert store.by_token(token.encode()).id == user.id
+    renewed = store.set_password(store.get(user.id), PASSWORD, keep_token=False)
+    assert store.by_token(token.encode()) is None
+    assert store.by_token(renewed.encode()).id == user.id
+
+
+def test_overlong_secrets_are_refused_before_they_are_normalized(tmp_path, monkeypatch):
+    store = _store(tmp_path)
+    user, _ = store.add("Alice")
+    store.set_password(user, PASSWORD, keep_token=True)
+    user = store.get(user.id)
+    normalized = []
+    normalize = users_module.unicodedata.normalize
+
+    def counted(form, text):
+        normalized.append(len(text))
+        return normalize(form, text)
+
+    monkeypatch.setattr(users_module.unicodedata, "normalize", counted)
+    endless = "a" + "\u0301\u0316" * 100_000
+    assert not store.has_password(user, endless)
+    assert store.by_password("Alice", endless) is None
+    with pytest.raises(UserError, match="最多"):
+        store.set_password(user, endless, keep_token=True)
+    with pytest.raises(UserError, match="最多"):
+        store.add(endless)
+    assert max(normalized) < 100
 
 
 def test_an_agent_token_can_be_replaced_and_revoked(tmp_path):
@@ -171,7 +209,11 @@ def test_an_unknown_user_cannot_be_changed(tmp_path):
     for change in (store.reset, store.revoke_agent_token, store.delete):
         with pytest.raises(UserNotFound):
             change(missing.id)
-    for change in (store.renew_token, store.renew_agent_token, lambda gone: store.set_password(gone, PASSWORD)):
+    for change in (
+        lambda gone: store.renew_token(gone, keep_password=True),
+        store.renew_agent_token,
+        lambda gone: store.set_password(gone, PASSWORD, keep_token=True),
+    ):
         with pytest.raises(UserNotFound):
             change(missing)
     assert (tmp_path / "users.json").read_text(encoding="utf-8") == before
@@ -195,7 +237,7 @@ def test_passwords_that_are_easy_to_guess_are_refused(tmp_path, password, reason
     store = _store(tmp_path)
     user, _ = store.add("Alice")
     with pytest.raises(UserError, match=reason):
-        store.set_password(user, password)
+        store.set_password(user, password, keep_token=True)
     assert store.get(user.id).password is None
 
 
@@ -203,14 +245,14 @@ def test_passwords_that_are_easy_to_guess_are_refused(tmp_path, password, reason
 def test_passwords_may_be_12_to_128_characters_long(tmp_path, password):
     store = _store(tmp_path)
     user, _ = store.add("Alice")
-    store.set_password(user, password)
+    store.set_password(user, password, keep_token=True)
     assert store.by_password("Alice", password).id == user.id
 
 
 def test_a_very_short_account_name_may_appear_in_the_password(tmp_path):
     store = _store(tmp_path)
     user, _ = store.add("Jo")
-    store.set_password(user, "banjo-Lemon-73-orbit")
+    store.set_password(user, "banjo-Lemon-73-orbit", keep_token=True)
     assert store.by_password("Jo", "banjo-Lemon-73-orbit").id == user.id
 
 
@@ -219,8 +261,8 @@ def test_a_password_only_opens_its_own_account(tmp_path):
     alice, _ = store.add("Alice")
     bob, _ = store.add("Bob")
     store.add("Carol")
-    store.set_password(alice, PASSWORD)
-    store.set_password(bob, OTHER_PASSWORD)
+    store.set_password(alice, PASSWORD, keep_token=True)
+    store.set_password(bob, OTHER_PASSWORD, keep_token=True)
     assert store.by_password("Alice", PASSWORD).id == alice.id
     assert store.by_password("Bob", OTHER_PASSWORD).id == bob.id
     for name, password in (
@@ -239,8 +281,8 @@ def test_a_password_only_opens_its_own_account(tmp_path):
 def test_changing_the_password_ends_the_old_one(tmp_path):
     store = _store(tmp_path)
     user, _ = store.add("Alice")
-    store.set_password(user, PASSWORD)
-    store.set_password(store.get(user.id), OTHER_PASSWORD)
+    store.set_password(user, PASSWORD, keep_token=True)
+    store.set_password(store.get(user.id), OTHER_PASSWORD, keep_token=True)
     assert store.by_password("Alice", PASSWORD) is None
     assert store.by_password("Alice", OTHER_PASSWORD).id == user.id
 
@@ -248,7 +290,7 @@ def test_changing_the_password_ends_the_old_one(tmp_path):
 def test_name_and_password_match_however_the_keyboard_writes_them(tmp_path):
     store = _store(tmp_path)
     user, _ = store.add("Alice")
-    store.set_password(user, "tram-Café-73-orbit")
+    store.set_password(user, "tram-Café-73-orbit", keep_token=True)
     assert store.by_password(" ＡＬＩＣＥ ", "tram-Cafe\u0301-７３-orbit").id == user.id
     assert store.by_password("Alice", "tram-café-73-orbit") is None
 
@@ -257,7 +299,7 @@ def test_an_unknown_account_costs_as_much_as_a_wrong_password(tmp_path, monkeypa
     store = _store(tmp_path)
     user, _ = store.add("Alice")
     store.add("Bob")
-    store.set_password(user, PASSWORD)
+    store.set_password(user, PASSWORD, keep_token=True)
     salts = []
     derive = users_module.derive_key
 
@@ -277,7 +319,7 @@ def test_only_the_token_or_password_of_that_user_confirms_a_change(tmp_path):
     bob, other_token = store.add("Bob")
     agent = store.renew_agent_token(alice)
     assert not store.has_password(alice, PASSWORD)
-    store.set_password(alice, PASSWORD)
+    store.set_password(alice, PASSWORD, keep_token=True)
     alice = store.get(alice.id)
     assert store.has_token(alice, f" {token}\n")
     assert store.has_password(alice, PASSWORD)
@@ -290,9 +332,9 @@ def test_only_the_token_or_password_of_that_user_confirms_a_change(tmp_path):
 def test_a_change_confirmed_before_a_reset_or_another_change_is_refused(tmp_path):
     store = _store(tmp_path)
     user, _ = store.add("Alice")
-    store.set_password(user, PASSWORD)
+    store.set_password(user, PASSWORD, keep_token=True)
     changed = store.get(user.id)
-    store.set_password(changed, "river-Mango-58-cabin")
+    store.set_password(changed, "river-Mango-58-cabin", keep_token=True)
     changed_again = store.get(user.id)
     _refuse_changes(store, user, changed)
     _, handed_out = store.reset(user.id)
@@ -304,9 +346,9 @@ def _refuse_changes(store: UserStore, *outdated: User) -> None:
     kept = store.get(outdated[0].id)
     for confirmed in outdated:
         for change in (
-            store.renew_token,
+            lambda seen: store.renew_token(seen, keep_password=True),
             store.renew_agent_token,
-            lambda seen: store.set_password(seen, OTHER_PASSWORD),
+            lambda seen: store.set_password(seen, OTHER_PASSWORD, keep_token=True),
         ):
             with pytest.raises(CredentialsChanged):
                 change(confirmed)
@@ -317,7 +359,7 @@ def test_a_new_agent_token_does_not_stop_a_confirmed_change(tmp_path):
     store = _store(tmp_path)
     user, _ = store.add("Alice")
     agent = store.renew_agent_token(user)
-    store.set_password(user, PASSWORD)
+    store.set_password(user, PASSWORD, keep_token=True)
     assert store.by_token(agent.encode()).agent
     assert store.by_password("Alice", PASSWORD).id == user.id
 
@@ -325,7 +367,7 @@ def test_a_new_agent_token_does_not_stop_a_confirmed_change(tmp_path):
 def test_no_more_than_two_passwords_are_checked_at_the_same_time(tmp_path, monkeypatch):
     store = _store(tmp_path)
     user, token = store.add("Alice")
-    store.set_password(user, PASSWORD)
+    store.set_password(user, PASSWORD, keep_token=True)
     derive = users_module.derive_key
     started, release = threading.Semaphore(0), threading.Event()
 
@@ -364,7 +406,7 @@ def test_no_more_than_two_passwords_are_checked_at_the_same_time(tmp_path, monke
 def test_only_a_few_password_checks_wait_and_the_rest_are_refused_at_once(tmp_path, monkeypatch):
     store = _store(tmp_path)
     user, _ = store.add("Alice")
-    store.set_password(user, PASSWORD)
+    store.set_password(user, PASSWORD, keep_token=True)
     derive = users_module.derive_key
     release = threading.Event()
 
@@ -399,7 +441,7 @@ def test_users_tokens_and_passwords_survive_a_restart(tmp_path):
     alice, token = store.add("Alice")
     bob, _ = store.add("Bob")
     agent = store.renew_agent_token(alice)
-    store.set_password(alice, PASSWORD)
+    store.set_password(alice, PASSWORD, keep_token=True)
     restarted = _store(tmp_path)
     assert restarted.all() == store.all()
     assert restarted.by_token(token.encode()) == Principal(alice.id, "Alice", agent=False)
@@ -412,10 +454,10 @@ def test_users_tokens_and_passwords_survive_a_restart(tmp_path):
 def test_the_file_holds_hashes_but_no_token_or_password(tmp_path):
     store = _store(tmp_path)
     user, first = store.add("Alice")
-    second = store.renew_token(user)
+    second = store.renew_token(user, keep_password=True)
     renewed = store.get(user.id)
     agent = store.renew_agent_token(renewed)
-    store.set_password(renewed, OTHER_PASSWORD)
+    store.set_password(renewed, OTHER_PASSWORD, keep_token=True)
     saved = (tmp_path / "users.json").read_text(encoding="utf-8")
     for secret in (first, second, agent, OTHER_PASSWORD):
         assert secret not in saved
@@ -428,7 +470,7 @@ def test_the_file_holds_hashes_but_no_token_or_password(tmp_path):
 def test_the_same_password_is_stored_differently_for_everyone(tmp_path):
     store = _store(tmp_path)
     for name in ("Alice", "Bob"):
-        store.set_password(store.add(name)[0], PASSWORD)
+        store.set_password(store.add(name)[0], PASSWORD, keep_token=True)
     first, second = (user.password for user in store.all())
     assert first.salt != second.salt
     assert first.key != second.key

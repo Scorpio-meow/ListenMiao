@@ -4,8 +4,12 @@ import io
 import itertools
 import json
 import re
+import threading
 import unicodedata
 import zipfile
+from collections import Counter
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from xml.sax.saxutils import escape
 
@@ -39,6 +43,51 @@ _NO_LINE_START = frozenset(",.;:!?)]}%、。，．；：！？）］｝」』】
 _NO_LINE_END = frozenset("([{（［｛「『【〔〈《")
 _PARAGRAPH_SECONDS = 120
 _XML_INVALID = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]")
+_MAX_RUNNING_EXPORTS = 2
+_MAX_WAITING_EXPORTS = 8
+_MAX_ACCOUNT_EXPORTS = 4
+
+
+class ExportBusy(RuntimeError):
+    pass
+
+
+class _Turns:
+    def __init__(self) -> None:
+        self._cond = threading.Condition()
+        self._waiting: dict[object, str] = {}
+        self._running: set[str] = set()
+
+    def _next(self) -> object | None:
+        if len(self._running) >= _MAX_RUNNING_EXPORTS:
+            return None
+        return next((ticket for ticket, account in self._waiting.items() if account not in self._running), None)
+
+    @contextmanager
+    def take(self, account: str) -> Iterator[None]:
+        ticket = object()
+        with self._cond:
+            present = Counter([*self._waiting.values(), *self._running])
+            if present[account] >= _MAX_ACCOUNT_EXPORTS:
+                raise ExportBusy("這個帳號同時匯出的份數太多，請等前面的完成再試")
+            if present.total() >= _MAX_RUNNING_EXPORTS + _MAX_WAITING_EXPORTS:
+                raise ExportBusy("同時匯出的工作太多，請稍後再試")
+            self._waiting[ticket] = account
+            try:
+                self._cond.wait_for(lambda: self._next() is ticket)
+                self._running.add(account)
+            finally:
+                del self._waiting[ticket]
+                self._cond.notify_all()
+        try:
+            yield
+        finally:
+            with self._cond:
+                self._running.remove(account)
+                self._cond.notify_all()
+
+
+_turns = _Turns()
 
 
 @dataclass(frozen=True)
@@ -80,9 +129,14 @@ def _ass_escape(text: str) -> str:
     return text.replace("\\", "＼").replace("{", "｛").replace("}", "｝")
 
 
+def _speaker_names(transcript: Transcript) -> dict[str, str]:
+    return {s.id: s.name for s in reversed(transcript.speakers or [])}
+
+
 def turns(transcript: Transcript) -> list[tuple[str | None, list[Segment]]]:
+    names = _speaker_names(transcript)
     return [
-        (transcript.speaker_name(speaker), list(group))
+        (names.get(speaker), list(group))
         for speaker, group in itertools.groupby(transcript.segments, key=lambda s: s.speaker)
     ]
 
@@ -141,33 +195,38 @@ def _atoms(text: str, limit: int) -> list[tuple[bool, str]]:
     return result
 
 
-def _fill(atoms: list[tuple[bool, str]], limit: int) -> list[str]:
-    lines: list[str] = []
-    line, width = "", 0
-    for spaced, atom in atoms:
-        piece = f" {atom}" if spaced and line else atom
-        size = text_columns(piece)
-        if line and width + size > limit:
-            lines.append(line)
-            line, width = atom, text_columns(atom)
+def _line_starts(sizes: list[tuple[int, int]], limit: int) -> list[int]:
+    starts = [0]
+    width = 0
+    for i, (gap, size) in enumerate(sizes):
+        grown = width + gap + size if width else size
+        if width and grown > limit:
+            starts.append(i)
+            width = size
         else:
-            line, width = line + piece, width + size
-    lines.append(line)
-    return lines
+            width = grown
+    return starts
 
 
 def wrap_line(text: str, limit: int) -> list[str]:
     if text_columns(text) <= limit or text.isspace():
         return [text]
     atoms = _atoms(text, limit)
-    count = len(_fill(atoms, limit))
-    total = sum(text_columns(atom) for _, atom in atoms)
-    widest = max(text_columns(atom) for _, atom in atoms)
-    for target in range(max(-(-total // count), widest), limit):
-        lines = _fill(atoms, target)
-        if len(lines) == count:
-            return lines
-    return _fill(atoms, limit)
+    sizes = [(int(spaced), text_columns(atom)) for spaced, atom in atoms]
+    starts = _line_starts(sizes, limit)
+    narrowest = max(-(-sum(size for _, size in sizes) // len(starts)), max(size for _, size in sizes))
+    widest = limit
+    while narrowest < widest:
+        target = (narrowest + widest) // 2
+        candidate = _line_starts(sizes, target)
+        if len(candidate) == len(starts):
+            starts, widest = candidate, target
+        else:
+            narrowest = target + 1
+    return [
+        "".join(f" {atom}" if spaced and i else atom for i, (spaced, atom) in enumerate(atoms[start:end]))
+        for start, end in itertools.pairwise([*starts, len(atoms)])
+    ]
 
 
 def _ass(transcript: Transcript, context: ExportContext) -> str:
@@ -193,7 +252,7 @@ def _ass(transcript: Transcript, context: ExportContext) -> str:
         "[Events]",
         "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text",
     ]
-    name = transcript.speaker_name
+    name = _speaker_names(transcript).get
     events = []
     for seg in transcript.segments:
         who = name(seg.speaker) if seg.speaker else None
@@ -287,9 +346,14 @@ def _json_speaker(speaker: Speaker) -> dict:
     }
 
 
+def render_in_turn(account: str, transcript: Transcript, fmt: str, context: ExportContext) -> str | bytes:
+    with _turns.take(account):
+        return render(transcript, fmt, context)
+
+
 def render(transcript: Transcript, fmt: str, context: ExportContext) -> str | bytes:
     segments = transcript.segments
-    name = transcript.speaker_name
+    name = _speaker_names(transcript).get
     if fmt == "txt":
         if transcript.speakers:
             blocks = [f"{who}：" + "\n".join(s.text for s in group) for who, group in turns(transcript)]

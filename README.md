@@ -75,7 +75,7 @@ macOS 的安裝腳本還會在桌面建立「ListenMiao」捷徑，點兩下也�
 **Docker**：容器內一律監聽 `0.0.0.0`，所以複製 `.env` 後要先把 `ASR_ACCESS_TOKEN` 設成一組權杖（見[存取權杖](docs/configuration.md#存取權杖)），否則服務會拒絕啟動。
 
 ```bash
-cp .env.example .env
+install -m 600 .env.example .env
 docker compose up -d --build
 ```
 
@@ -93,7 +93,7 @@ NVIDIA、AMD 顯示卡與 GitHub 發布的映像檔，見[部署](docs/deploymen
 服務啟動後，安裝 [Agent Skill](docs/cli.md#agent-skill)，Claude Code、Codex 等 AI 工具就能幫你轉逐字稿、替說話者改名、整理會議紀錄與燒錄字幕。
 
 ```bash
-bunx skills@1.8.0 add Scorpio-meow/ListenMiao@v0.7.31 --skill listenmiao -g
+bunx skills@1.8.0 add Scorpio-meow/ListenMiao@v0.7.32 --skill listenmiao -g
 ```
 
 指令裡的 `@v版本` 固定裝那個發布版的 Skill，`skills@1.8.0` 固定 `skills` 指令本身的版本（1.8.0 是第一個把 `@v版本` 當成 git tag 的版本）。沒有 [Bun](https://bun.sh) 的話，把 `bunx` 換成 `npx`。各工具的資料夾、手動安裝與更新方式見[安裝 Skill](docs/cli.md#安裝-skill)。服務設了存取權杖時，可以另外設一組只給 AI 用的[代理專用權杖](docs/configuration.md#代理專用權杖)，AI 就不能改詞彙表、語者庫或服務設定。

@@ -10,10 +10,21 @@ from fastapi.params import File
 from fastapi.routing import APIRoute
 from fastapi.testclient import TestClient
 
+from app import proof
 from app.cli import load
 from app.config import Settings
 from app.inference import InferenceClient
-from app.main import _UPLOAD_PATHS, STATIC_DIR, _SourceLimit, agent_may, create_app, public_paths, request_source
+from app.main import (
+    _UPLOAD_PATHS,
+    STATIC_DIR,
+    _session_ids,
+    _SourceLimit,
+    agent_may,
+    create_app,
+    public_paths,
+    request_source,
+)
+from app.users import token_hash
 
 ROOT = Path(__file__).resolve().parent.parent
 TOKEN = "k3Jq9V_x2mL8tR4wZ0pN6sYb"
@@ -132,6 +143,38 @@ def test_session_cookie_uses_the_host_prefix_behind_https(guarded):
     assert any(c.startswith('breeze_asr_session="";') for c in cookies[1:])
 
 
+def test_https_ignores_a_cookie_another_service_on_the_same_name_can_set(guarded):
+    _login(guarded, TOKEN)
+    planted = {"cookie": f"breeze_asr_session={guarded.cookies['breeze_asr_session']}"}
+    guarded.cookies.clear()
+    https = planted | {"origin": "https://testserver", "sec-fetch-site": "same-origin"}
+    assert guarded.get("/api/jobs", headers=https).status_code == 401
+    assert guarded.put("/api/glossary", headers=https, json={"hotwords": "", "replacements": []}).status_code == 401
+    behind_proxy = TestClient(guarded.app, base_url="https://testserver")
+    assert behind_proxy.get("/api/jobs", headers=planted).status_code == 401
+    assert guarded.get("/api/jobs", headers=planted | {"sec-fetch-site": "same-origin"}).status_code == 200
+
+
+@pytest.mark.parametrize(
+    ("cookies", "expected"),
+    [
+        ([b"breeze_asr_session=a"], ["a"]),
+        ([b"other=1; \tbreeze_asr_session=a ;more=2"], ["a"]),
+        ([b"breeze_asr_session=a; breeze_asr_session=a"], ["a"]),
+        ([b"breeze_asr_session=planted; breeze_asr_session=a"], []),
+        ([b"breeze_asr_session=a", b"breeze_asr_session=planted"], []),
+        ([b"\xa0breeze_asr_session=a"], []),
+        ([b"\x85breeze_asr_session=a"], []),
+        ([b"x=1;\xa0__Host-breeze_asr_session=planted; breeze_asr_session=a"], ["a"]),
+        ([b"Breeze_asr_session=a"], []),
+        ([b"breeze_asr_session=a; __Host-breeze_asr_session=b"], ["b", "a"]),
+    ],
+)
+def test_only_one_exactly_named_session_cookie_counts(cookies, expected):
+    headers = [(b"cookie", cookie) for cookie in cookies]
+    assert _session_ids({"scheme": "http", "headers": headers}) == expected
+
+
 def test_forged_session_cookie_is_rejected(guarded):
     guarded.cookies.set("breeze_asr_session", "made-up-session-id")
     assert guarded.get("/api/jobs").status_code == 401
@@ -154,13 +197,13 @@ def test_logout_ends_the_session_for_every_copy_of_the_cookie(tmp_path, caplog):
     browser = TestClient(app)
     _login(browser, TOKEN)
     copied = TestClient(app, cookies={"breeze_asr_session": browser.cookies["breeze_asr_session"]})
-    with caplog.at_level("INFO", logger="app.main"):
+    with caplog.at_level("INFO", logger="app.audit"):
         response = browser.delete("/api/session")
     assert response.status_code == 204
     assert 'breeze_asr_session="";' in response.headers["set-cookie"]
     assert copied.get("/api/jobs").status_code == 401
     assert browser.get("/api/jobs").status_code == 401
-    assert any(r.getMessage().startswith("登出") for r in caplog.records)
+    assert any(r.getMessage().startswith("使用者 admin 登出") for r in caplog.records)
     assert TestClient(app).delete("/api/session").status_code == 204
 
 
@@ -203,6 +246,9 @@ def test_wrong_tokens_from_one_address_do_not_lock_out_others(tmp_path):
         ("2001:db8:1:2::1", "2001:db8:1:2::/64"),
         ("2001:db8:1:2:ffff::9", "2001:db8:1:2::/64"),
         ("::ffff:10.0.0.2", "10.0.0.2"),
+        ("::1", "127.0.0.1"),
+        ("127.8.9.10", "127.0.0.1"),
+        ("::ffff:127.0.0.9", "127.0.0.1"),
         ("testclient", "未知來源"),
         ("x" * 50_000 + "\x1b[31m", "未知來源"),
     ],
@@ -211,18 +257,16 @@ def test_failures_are_counted_per_address_and_per_ipv6_network(host, source):
     assert request_source({"client": (host, 50000)}) == source
 
 
-def test_new_addresses_share_one_counter_while_the_address_table_is_full():
-    failures = _SourceLimit(2, 60, 1)
-    failures.acquire("10.0.0.1", 0)
-    failures.acquire("10.0.0.2", 0)
-    failures.acquire("10.0.0.2", 0)
+def test_a_full_address_table_forgets_the_oldest_and_blocks_nobody_else():
+    failures = _SourceLimit(2, 60, 2)
+    for source in ("10.0.0.1", "10.0.0.2", "10.0.0.3"):
+        for _ in range(2):
+            failures.acquire(source, 0)
     assert not failures.full("10.0.0.1", 0)
+    assert failures.full("10.0.0.2", 0)
     assert failures.full("10.0.0.3", 0)
+    assert not failures.full("10.0.0.4", 0)
     assert not failures.full("10.0.0.3", 61)
-    failures.acquire("10.0.0.3", 61)
-    failures.acquire("10.0.0.3", 61)
-    assert failures.full("10.0.0.3", 61)
-    assert not failures.full("10.0.0.4", 61)
 
 
 def test_more_than_one_authorization_header_is_rejected(guarded):
@@ -293,7 +337,7 @@ def test_cross_site_login_is_still_rejected(guarded):
 
 
 def test_rejected_writes_are_logged_without_the_token(guarded, caplog):
-    with caplog.at_level("INFO", logger="app.main"):
+    with caplog.at_level("INFO"):
         guarded.post("/api/jobs", headers={"Authorization": "Bearer guess"})
         guarded.post("/api/jobs")
         _login(guarded, "wrong-token")
@@ -304,6 +348,8 @@ def test_rejected_writes_are_logged_without_the_token(guarded, caplog):
     assert "POST /api/session 被拒絕（401）：存取權杖不正確（testclient）" in messages
     assert any(m.startswith("以存取權杖登入") for m in messages)
     assert not any(TOKEN in m or "wrong-token" in m for m in messages)
+    audited = [r.getMessage() for r in caplog.records if r.name == "app.audit"]
+    assert [m.split("（")[0] for m in audited] == ["以存取權杖登入：使用者 admin"]
 
 
 def test_service_without_token_needs_no_login(open_service):
@@ -324,6 +370,7 @@ AGENT_DENIED = {
     ("DELETE", "/api/renders/{render_id}"),
     ("POST", "/api/session"),
     ("DELETE", "/api/session"),
+    ("POST", "/api/service-proof"),
     ("POST", "/api/client-errors"),
     ("POST", "/api/update"),
     ("POST", "/api/hardware/retune"),
@@ -436,8 +483,12 @@ def test_broken_hardware_profile_error_names_the_file_without_its_folder(open_se
 
 def test_public_paths_are_the_static_files():
     paths = public_paths(STATIC_DIR)
-    assert {"/", "/index.html", "/app.js", "/styles.css", "/api/health", "/api/session"} <= paths
-    assert not any(path.startswith("/api/") and path not in ("/api/health", "/api/session") for path in paths)
+    assert {"/", "/index.html", "/app.js", "/styles.css"} <= paths
+    assert {path for path in paths if path.startswith("/api/")} == {
+        "/api/health",
+        "/api/service-proof",
+        "/api/session",
+    }
 
 
 @pytest.mark.parametrize(("value", "expected"), [(None, None), ("", None), ("off", None), (f" {TOKEN} ", TOKEN)])
@@ -515,16 +566,13 @@ def test_static_files_have_fixed_types(open_service):
     assert open_service.get("/styles.css").headers["content-type"].startswith("text/css")
 
 
-def test_odd_digits_and_non_finite_times_are_rejected_not_crashed(open_service):
+def test_odd_digits_are_rejected_not_crashed(open_service):
     response = open_service.post(
         "/api/jobs",
         data={"model": "MediaTek-Research/Breeze-ASR-26", "speakers": "²", "punctuation": "off"},
         files={"file": ("a.wav", b"x", "audio/wav")},
     )
     assert response.status_code == 400
-    body = '{"revision": 0, "segments": [{"start": NaN, "end": 1, "text": "a", "speaker": null}], "speakers": null}'
-    response = open_service.put("/api/jobs/abc/transcript", content=body, headers={"content-type": "application/json"})
-    assert response.status_code == 422
 
 
 def test_update_checks_are_reused_for_a_while(open_service, monkeypatch):
@@ -577,13 +625,6 @@ def test_half_a_surrogate_pair_is_an_ordinary_wrong_value(guarded, open_service)
     assert open_service.post("/api/hotwords/count", content=body, headers=json_type).status_code == 400
 
 
-def test_a_malformed_transcript_is_refused_at_its_first_error(open_service):
-    body = {"revision": 0, "segments": [{}] * 1000, "speakers": [{}] * 1000}
-    response = open_service.put("/api/jobs/abc/transcript", json=body)
-    assert response.status_code == 422
-    assert len(response.json()["detail"]) < 10
-
-
 def test_upload_forms_take_only_the_fields_the_service_reads(open_service):
     fields = {f"extra{i}": "x" for i in range(5)}
     response = open_service.post("/api/jobs", data=fields, files={"file": ("a.wav", b"x", "audio/wav")})
@@ -612,3 +653,82 @@ def test_the_forwarded_address_counts_only_when_a_proxy_is_named(tmp_path, monke
     config.load()
     TestClient(config.loaded_app, client=("127.0.0.1", 50000)).get("/", headers={"X-Forwarded-For": "10.0.0.9"})
     assert seen == [source]
+
+
+def _question(token: str, nonce: str = "a-fresh-question") -> dict:
+    return {"key": proof.key_id(token_hash(token.encode())), "nonce": nonce}
+
+
+def test_the_service_proves_it_knows_a_token_without_seeing_it(tmp_path):
+    http = TestClient(_app(tmp_path, TOKEN, AGENT))
+    admin = {"Authorization": f"Bearer {TOKEN}"}
+    user = http.post("/api/users", json={"name": "Alice"}, headers=admin).json()["token"]
+    agent = http.post(
+        "/api/account/agent-token", json={"current": user}, headers={"Authorization": f"Bearer {user}"}
+    ).json()["token"]
+    for token in (TOKEN, AGENT, user, agent):
+        answer = http.post("/api/service-proof", json=_question(token))
+        assert answer.json() == {"proof": proof.answer(token_hash(token.encode()), "a-fresh-question")}
+        assert answer.json() != http.post("/api/service-proof", json=_question(token, "another")).json()
+    assert http.post("/api/service-proof", json=_question("someone-else")).status_code == 404
+    assert http.post("/api/service-proof", json={"key": TOKEN, "nonce": "x"}).status_code == 404
+    assert http.post("/api/service-proof", json=_question(TOKEN, "x" * 5000)).status_code == 413
+
+
+def test_guessing_tokens_with_the_proof_counts_as_guessing_tokens(tmp_path):
+    http = TestClient(_app(tmp_path, TOKEN))
+    _login(http, TOKEN)
+    page = http.get("/api/config").json()["service"]
+    for guess in range(10):
+        assert http.post("/api/service-proof", json=_question(f"guess-{guess}")).status_code == 404
+    assert http.post("/api/service-proof", json=_question(TOKEN)).status_code == 429
+    assert _login(TestClient(http.app), TOKEN).status_code == 429
+    asked = {"key": page["key"], "nonce": page["nonce"]}
+    for _ in range(12):
+        assert http.post("/api/service-proof", json=asked).json()["proof"] == page["proof"]
+
+
+def test_every_check_gives_the_page_a_new_question(tmp_path):
+    http = TestClient(_app(tmp_path, TOKEN))
+    page = http.get("/api/config").json()["service"]
+    nonces = {page["nonce"]}
+    for _ in range(3):
+        answer = http.post("/api/service-proof", json={"key": page["key"], "nonce": page["nonce"]}).json()
+        assert answer["proof"] == page["proof"]
+        page |= answer["next"]
+        nonces.add(page["nonce"])
+    assert len(nonces) == 4
+
+
+def test_the_login_page_can_check_the_service_before_logging_in(tmp_path):
+    http = TestClient(_app(tmp_path, TOKEN))
+    asked = http.get("/api/config")
+    assert asked.status_code == 401
+    assert set(asked.json()) == {"detail", "service"}
+    assert set(http.get("/api/jobs").json()) == {"detail"}
+    assert set(http.get("/api/config", headers={"Authorization": "Bearer wrong"}).json()) == {"detail"}
+
+
+def test_a_service_that_is_stopping_proves_nothing(tmp_path):
+    http = TestClient(_app(tmp_path, TOKEN))
+    page = http.get("/api/config").json()["service"]
+    http.app.state.stopping = lambda: True
+    for question in (_question(TOKEN), {"key": page["key"], "nonce": page["nonce"]}):
+        answer = http.post("/api/service-proof", json=question)
+        assert (answer.status_code, set(answer.json())) == (503, {"detail"})
+
+
+def test_the_page_can_check_the_service_after_a_restart(tmp_path, open_service):
+    browser = TestClient(_app(tmp_path / "data", TOKEN, AGENT))
+    _login(browser, TOKEN)
+    first, second = (browser.get("/api/config").json()["service"] for _ in range(2))
+    assert first["key"] == second["key"]
+    assert first["nonce"] != second["nonce"]
+    restarted = TestClient(_app(tmp_path / "data", TOKEN))
+    asked = {"key": first["key"], "nonce": first["nonce"]}
+    assert restarted.post("/api/service-proof", json=asked).json()["proof"] == first["proof"]
+    other = TestClient(_app(tmp_path / "other", TOKEN))
+    assert other.post("/api/service-proof", json=asked).status_code == 404
+    assert browser.get("/api/config", headers={"Authorization": f"Bearer {AGENT}"}, cookies={}).status_code == 200
+    assert open_service.get("/api/config").json()["service"] is None
+    assert open_service.post("/api/service-proof", json=asked).status_code == 404

@@ -1,9 +1,11 @@
 import codecs
+import os
 import sys
 from pathlib import Path
 
 import pytest
 
+from app import envfile
 from app.envfile import add_missing, create, lines_for, main, tighten
 
 EXAMPLE = Path(__file__).resolve().parent.parent / ".env.example"
@@ -96,6 +98,30 @@ def test_new_env_file_is_readable_only_by_its_owner(tmp_path):
     target = tmp_path / ".env"
     create(EXAMPLE, target, "linux")
     assert target.stat().st_mode & 0o777 == 0o600
+
+
+def test_new_env_file_is_never_open_to_others_even_for_a_moment(tmp_path, monkeypatch):
+    created = []
+    real_open = os.open
+
+    def spy(path, flags, mode=0o777, **options):
+        if flags & os.O_CREAT:
+            created.append((Path(path).name, bool(flags & os.O_EXCL), mode))
+        return real_open(path, flags, mode, **options)
+
+    monkeypatch.setattr(envfile.os, "open", spy)
+    create(EXAMPLE, tmp_path / ".env", "linux")
+
+    assert created == [(".env", True, 0o600)]
+
+
+def test_an_existing_env_file_is_not_replaced(tmp_path):
+    target = tmp_path / ".env"
+    target.write_text("ASR_HOST=0.0.0.0\n", encoding="utf-8")
+
+    with pytest.raises(FileExistsError):
+        create(EXAMPLE, target, "linux")
+    assert target.read_text(encoding="utf-8") == "ASR_HOST=0.0.0.0\n"
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="Windows 的檔案權限不是用 chmod 管理")

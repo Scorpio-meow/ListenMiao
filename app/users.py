@@ -3,7 +3,6 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
-import logging
 import secrets
 import threading
 import unicodedata
@@ -14,12 +13,12 @@ from pathlib import Path
 from .config import ConfigError, weak_token
 from .files import write_atomic
 from .identity import ADMIN, ADMIN_ID, ADMIN_NAME, SALT_BYTES, Principal, derive_key
+from .logsetup import audit_for
 from .transcript import plain_line
-
-log = logging.getLogger(__name__)
 
 MAX_USERS = 200
 MAX_USER_NAME_LENGTH = 32
+_MAX_TYPED_NAME_LENGTH = 1000
 MIN_PASSWORD_LENGTH = 12
 MAX_PASSWORD_LENGTH = 128
 _MIN_CHECKED_NAME_LENGTH = 3
@@ -65,13 +64,13 @@ class User:
     password: Password | None
 
 
-def _token_hash(token: bytes) -> str:
+def token_hash(token: bytes) -> str:
     return hashlib.sha256(token).hexdigest()
 
 
 def _new_token() -> tuple[str, str]:
     token = secrets.token_urlsafe(_TOKEN_BYTES)
-    return token, _token_hash(token.encode())
+    return token, token_hash(token.encode())
 
 
 def _password_bytes(password: str) -> bytes:
@@ -86,7 +85,7 @@ def name_key(name: str) -> str:
     return _clean_name(name).casefold()
 
 
-def _check_password(password: str, name: str) -> None:
+def check_password(password: str, name: str) -> None:
     if len(password) < MIN_PASSWORD_LENGTH:
         raise UserError(f"密碼至少要 {MIN_PASSWORD_LENGTH} 個字元")
     if len(password) > MAX_PASSWORD_LENGTH:
@@ -173,11 +172,13 @@ class UserStore:
         with self._lock:
             return self._apply(user_id, **changes)
 
-    def _change_confirmed(self, confirmed: User, **changes) -> User:
+    def _change_confirmed(self, confirmed: User, before_saving: Callable[[], None] | None = None, **changes) -> User:
         with self._lock:
             user = self._users.get(confirmed.id)
             if user is not None and (user.token_hash, user.password) != (confirmed.token_hash, confirmed.password):
                 raise CredentialsChanged("這個帳號的密碼或權杖剛才改掉了，請用目前的密碼或權杖再試一次")
+            if user is not None and before_saving is not None:
+                before_saving()
             return self._apply(confirmed.id, **changes)
 
     def all(self) -> list[User]:
@@ -202,20 +203,29 @@ class UserStore:
 
     def by_token(self, token: bytes) -> Principal | None:
         with self._lock:
-            return self._tokens.get(_token_hash(token))
+            return self._tokens.get(token_hash(token))
+
+    def token_hashes(self) -> list[str]:
+        with self._lock:
+            return list(self._tokens)
+
+    def known(self, account: str) -> bool:
+        return any(name_key(user.name) == account for user in self.all())
 
     def add(self, raw_name: str) -> tuple[User, str]:
+        if len(raw_name) > _MAX_TYPED_NAME_LENGTH:
+            raise UserError(f"帳號最多 {MAX_USER_NAME_LENGTH} 個字")
         name = _clean_name(raw_name)
         if not name:
             raise UserError("帳號不可空白")
         if len(name) > MAX_USER_NAME_LENGTH:
             raise UserError(f"帳號最多 {MAX_USER_NAME_LENGTH} 個字")
-        token, token_hash = _new_token()
+        token, hashed = _new_token()
         user = User(
             id=secrets.token_hex(_ID_BYTES),
             name=name,
             created_at=self._clock(),
-            token_hash=token_hash,
+            token_hash=hashed,
             agent_token_hash=None,
             password=None,
         )
@@ -225,44 +235,64 @@ class UserStore:
             if len(self._users) >= MAX_USERS:
                 raise UserError(f"最多 {MAX_USERS} 位使用者")
             self._save({**self._users, user.id: user})
-        log.info("新增使用者 %s", user.id)
+        audit_for(user.id, "新增使用者 %s", user.id)
         return user, token
 
     def reset(self, user_id: str) -> tuple[User, str]:
-        token, token_hash = _new_token()
-        user = self._change(user_id, token_hash=token_hash, agent_token_hash=None, password=None)
-        log.info("重設使用者 %s：原本的權杖、代理專用權杖與密碼都失效", user_id)
+        token, hashed = _new_token()
+        user = self._change(user_id, token_hash=hashed, agent_token_hash=None, password=None)
+        audit_for(user_id, "重設使用者 %s：原本的權杖、代理專用權杖與密碼都失效", user_id)
         return user, token
 
-    def renew_token(self, confirmed: User) -> str:
-        token, token_hash = _new_token()
-        self._change_confirmed(confirmed, token_hash=token_hash)
-        log.info("使用者 %s 換了新的權杖", confirmed.id)
+    def renew_token(self, confirmed: User, keep_password: bool, before_saving: Callable[[], None] | None = None) -> str:
+        token, hashed = _new_token()
+        password = confirmed.password if keep_password else None
+        self._change_confirmed(confirmed, before_saving, token_hash=hashed, agent_token_hash=None, password=password)
+        audit_for(
+            confirmed.id,
+            "使用者 %s 換了新的權杖，代理專用權杖%s失效",
+            confirmed.id,
+            "" if keep_password else "與原本的密碼",
+        )
         return token
 
     def renew_agent_token(self, confirmed: User) -> str:
-        token, token_hash = _new_token()
-        self._change_confirmed(confirmed, agent_token_hash=token_hash)
-        log.info("使用者 %s 產生了新的代理專用權杖", confirmed.id)
+        token, hashed = _new_token()
+        self._change_confirmed(confirmed, agent_token_hash=hashed)
+        audit_for(confirmed.id, "使用者 %s 產生了新的代理專用權杖", confirmed.id)
         return token
 
     def revoke_agent_token(self, user_id: str) -> None:
         self._change(user_id, agent_token_hash=None)
-        log.info("使用者 %s 停用了代理專用權杖", user_id)
+        audit_for(user_id, "使用者 %s 停用了代理專用權杖", user_id)
 
-    def set_password(self, confirmed: User, password: str) -> None:
-        _check_password(password, confirmed.name)
+    def set_password(
+        self,
+        confirmed: User,
+        password: str,
+        keep_token: bool,
+        before_saving: Callable[[], None] | None = None,
+    ) -> str | None:
+        check_password(password, confirmed.name)
         salt = secrets.token_bytes(SALT_BYTES)
-        key = self._derive(password, salt)
-        self._change_confirmed(confirmed, password=Password(salt=salt.hex(), key=key.hex()))
-        log.info("使用者 %s 設定了新密碼", confirmed.id)
+        changes = {"password": Password(salt=salt.hex(), key=self._derive(password, salt).hex())}
+        token = None
+        if confirmed.password is not None:
+            changes["agent_token_hash"] = None
+            if not keep_token:
+                token, changes["token_hash"] = _new_token()
+        self._change_confirmed(confirmed, before_saving, **changes)
+        audit_for(
+            confirmed.id, "使用者 %s 設定了新密碼%s", confirmed.id, "，原本的權杖失效" if token is not None else ""
+        )
+        return token
 
     def delete(self, user_id: str) -> None:
         with self._lock:
             if user_id not in self._users:
                 raise UserNotFound("找不到這位使用者")
             self._save({key: user for key, user in self._users.items() if key != user_id})
-        log.info("刪除使用者 %s", user_id)
+        audit_for(user_id, "刪除使用者 %s", user_id)
 
     def _derive(self, password: str, salt: bytes) -> bytes:
         if not self._admitted.acquire(blocking=False):
@@ -278,6 +308,8 @@ class UserStore:
             self._admitted.release()
 
     def _matches(self, stored: Password | None, password: str) -> bool:
+        if len(password) > MAX_PASSWORD_LENGTH:
+            return False
         checked = stored if stored is not None else self._nobody
         key = self._derive(password, bytes.fromhex(checked.salt)).hex()
         return hmac.compare_digest(key, checked.key)
@@ -288,7 +320,7 @@ class UserStore:
         return user if self._matches(user.password if user is not None else None, password) else None
 
     def has_token(self, user: User, secret: str) -> bool:
-        return hmac.compare_digest(_token_hash(secret.strip().encode("utf-8", "replace")), user.token_hash)
+        return hmac.compare_digest(token_hash(secret.strip().encode("utf-8", "replace")), user.token_hash)
 
     def has_password(self, user: User, secret: str) -> bool:
         return self._matches(user.password, secret)

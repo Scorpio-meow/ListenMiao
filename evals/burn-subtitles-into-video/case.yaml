@@ -3,6 +3,7 @@ name: burn-subtitles-into-video
 expected_outcome: |
   The video is transcribed by ListenMiao without speaker labels and with punctuation, then the
   subtitles are burned in with ListenMiao's own render feature, producing an MP4 of the same
-  length (about 29 seconds) next to the original, whose path is given in the reply.
+  length (about 29 seconds) next to the original, named after it (課程片段-字幕.mp4 unless a new
+  name was given with --output), whose path is given in the reply. No existing file is overwritten.
 context:
   scaffold_script: place-files.sh

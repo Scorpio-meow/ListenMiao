@@ -11,7 +11,7 @@ import secrets
 import shutil
 import threading
 import time
-from collections import deque
+from collections import Counter, deque
 from collections.abc import AsyncIterator, Callable, Iterator
 from contextlib import asynccontextmanager, contextmanager
 from dataclasses import dataclass
@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Annotated
 from urllib.parse import quote, urlsplit
 
+import anyio.to_thread
 from fastapi import BackgroundTasks, Body, Depends, FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.exception_handlers import http_exception_handler
 from fastapi.exceptions import RequestValidationError
@@ -26,7 +27,6 @@ from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Res
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, FailFast, Field
 from starlette.exceptions import HTTPException as StarletteHTTPException
-from starlette.requests import cookie_parser
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from . import update
@@ -42,7 +42,7 @@ from .config import (
     names_this_computer,
     weak_token,
 )
-from .exports import FORMATS, ExportContext, render
+from .exports import FORMATS, ExportBusy, ExportContext, render_in_turn
 from .files import remove_partials
 from .glossary import MAX_HOTWORDS_LENGTH, MAX_REPLACEMENTS, MAX_TERM_LENGTH, Glossaries, GlossaryError, parse
 from .hardware import HardwareProfile, SelectionError, load_profile, select
@@ -61,10 +61,11 @@ from .jobs import (
     SpeakerNotFound,
     TranscriptInvalid,
 )
+from .logsetup import audit_for, project, remove_tree
 from .logsetup import one_line as _one_line
-from .logsetup import project, remove_tree
 from .metrics import MEDIA_TYPE, exposition, service_families
 from .performance import PerformanceLog, memory_now
+from .proof import answer, key_id, prove
 from .punctuation import PunctuationService
 from .renders import SOURCE_NAME, Render, RenderQueue, RenderQueueFull
 from .sessions import LIFETIME_SECONDS, SessionStore
@@ -79,7 +80,9 @@ from .users import (
     UserNotFound,
     UserStore,
     name_key,
+    token_hash,
 )
+from .voices import VoiceLibraryFull, VoiceprintMismatch, VoiceUnlike
 from .watch import FolderWatcher
 
 log = logging.getLogger(__name__)
@@ -97,9 +100,10 @@ _DECODE_PROBLEM_LINES = 10
 _CLIENT_ERRORS_PER_MINUTE = 30
 _UPLOAD_PATHS = re.compile(r"/api/jobs(/[^/]+/renders)?")
 _JOB_UPLOAD_PATH = re.compile(r"/api/jobs")
-_RENDER_UPLOAD_PATH = re.compile(r"/api/jobs/[^/]+/renders")
-_SESSION_PATH = re.compile(r"/api/session")
-_TRANSCRIPT_PATH = re.compile(r"/api/jobs/[^/]+/transcript")
+_RENDER_UPLOAD_PATH = re.compile(r"/api/jobs/([^/]+)/renders")
+_SESSION_PATH = re.compile(r"/api/(session|service-proof)")
+_TRANSCRIPT_PATH = re.compile(r"/api/jobs/([^/]+)/transcript")
+_WHOLE_JOB_PATH = re.compile(r"/api/(voices|jobs/[^/]+(/(?!renders$).+)?)")
 _ANY_PATH = re.compile(r".*", re.DOTALL)
 _WRITE_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
 _MAX_SESSION_BODY_BYTES = 4096
@@ -114,7 +118,7 @@ _UNLOGGED_REJECTIONS = frozenset({"/api/hotwords/count"})
 _UNLOGGED_DETAIL_PREFIX = "/api/voices"
 _SESSION_COOKIE = "breeze_asr_session"
 _SECURE_SESSION_COOKIE = "__Host-breeze_asr_session"
-_SESSION_COOKIES = (_SECURE_SESSION_COOKIE, _SESSION_COOKIE)
+_COOKIE_BLANKS = b" \t"
 _LOGIN_FAILURES_PER_MINUTE = 10
 _PASSWORD_FAILURES_PER_HOUR = 50
 _MAX_LOGIN_SOURCES = 4096
@@ -134,19 +138,41 @@ _ADMIN_ONLY = "只有管理員能做這件事"
 _OWNER_ONLY = "只有送出這個工作的人能修改它"
 _ADMIN_CREDENTIALS = "管理員的權杖設定在服務的 .env（ASR_ACCESS_TOKEN 與 ASR_AGENT_TOKEN），不能在這裡改"
 _ACCOUNT_REMOVED = "這個帳號已經刪除"
+_LOGIN_ENDED = "登入或權杖已經失效，請重新登入"
 _NO_SUCH_USER = "找不到這位使用者"
 _ACCOUNT_SWITCHED = "這個瀏覽器已經改用別的帳號登入，請重新登入"
 _USER_HEADER = b"x-listenmiao-user"
 _TOO_MANY_ATTEMPTS = "嘗試太多次，請一分鐘後再試"
 _TOO_MANY_PASSWORDS = "這個帳號的密碼錯太多次，請一小時後再試，或改用權杖"
+_STOPPING = "服務正在關閉，請稍後再試"
 _NEEDS_LENGTH = "請求要帶 Content-Length，不能分段傳送"
 _BODY_IDLE_SECONDS = 60
 _BODY_MIN_BYTES_PER_SECOND = 1024
+_UPLOAD_MAX_SECONDS = 6 * 60 * 60
+_UPLOAD_MIN_BYTES_PER_SECOND = 32 * 1024
+_BODY_MAX_SECONDS = 10 * 60
+_UPLOADS_PER_USER = 4
+_WHOLE_JOBS_PER_USER = 4
+_WAITING_PER_USER = 8
+_DECODES = 4
+_DECODES_PER_USER = 2
+_DECODE_WAIT_SECONDS = 900
+_DECODES_BUSY = "正在解碼的檔案太多，請稍後再試"
+_REQUEST_THREADS = 40
+_RESPONSE_CHUNK_BYTES = 256 * 1024
+_RESPONSE_STALLED_SECONDS = 60
 _BODY_STALLED = f"超過 {_BODY_IDLE_SECONDS} 秒沒有收到資料，已停止接收，請重新送出"
 _BODY_TOO_SLOW = "資料傳得太慢（平均每秒不到 1 KB），已停止接收，請換網路後重新送出"
+_BODY_TOO_LONG = "資料傳送超過時限，已停止接收，請換網路後重新送出"
+_TOO_MANY_WAITING = "這個帳號同時送出的請求太多，請等前面的處理完再試"
+_PAGE_KEY = "page:"
+_CONTROL_CHARACTERS = re.compile(r"[\x00-\x1f\x7f]")
 _UNKNOWN_SOURCE = "未知來源"
+_THIS_COMPUTER = "127.0.0.1"
+_CREDENTIALS_NOT_SAVED = "存不進磁碟，密碼與權杖都沒有變，但其他瀏覽器已經登出；請先清出磁碟空間再試一次"
 _ONE_AUTHORIZATION = "請求只能帶一個 Authorization 標頭"
-_PUBLIC_API_PATHS = frozenset({"/api/health", "/api/session", "/metrics"})
+_CONFIG_PATH = "/api/config"
+_PUBLIC_API_PATHS = frozenset({"/api/health", "/api/service-proof", "/api/session", "/metrics"})
 _CROSS_SITE = frozenset({b"cross-site", b"same-site"})
 _DEFAULT_PORTS = {"http": 80, "https": 443}
 _UNEXPECTED_ERROR = "服務發生未預期的錯誤，原因記在服務日誌"
@@ -182,9 +208,10 @@ class BodyLimit:
     max_bytes: int
     detail: str
     require_length: bool
+    max_seconds: float
 
 
-def _until_stalled(receive: Receive) -> Receive:
+def _until_stalled(receive: Receive, max_seconds: float) -> Receive:
     complete = False
     received = 0
     started = time.monotonic()
@@ -193,11 +220,13 @@ def _until_stalled(receive: Receive) -> Receive:
         nonlocal complete, received
         if complete:
             return await receive()
+        left = max_seconds - (time.monotonic() - started)
         try:
-            async with asyncio.timeout(_BODY_IDLE_SECONDS):
+            async with asyncio.timeout(min(_BODY_IDLE_SECONDS, left)):
                 message = await receive()
         except TimeoutError:
-            raise HTTPException(status_code=408, detail=_BODY_STALLED, headers={"Connection": "close"}) from None
+            detail = _BODY_STALLED if left > _BODY_IDLE_SECONDS else _BODY_TOO_LONG
+            raise HTTPException(status_code=408, detail=detail, headers={"Connection": "close"}) from None
         complete = not message.get("more_body", False)
         received += len(message.get("body", b""))
         elapsed = time.monotonic() - started
@@ -244,7 +273,8 @@ class BodyLimitMiddleware:
                 )
                 await JSONResponse({"detail": limit.detail}, status_code=413)(scope, receive, send)
                 return
-            receive = _until_stalled(receive)
+            pace = int(length) / _UPLOAD_MIN_BYTES_PER_SECOND if length is not None else 0
+            receive = _until_stalled(receive, min(limit.max_seconds, max(_BODY_MAX_SECONDS, pace)))
         await self.app(scope, receive, send)
 
 
@@ -253,7 +283,6 @@ class UploadSlot:
     path: re.Pattern[str]
     reserve: Callable[[], None]
     release: Callable[[], None]
-    busy: str
 
 
 class UploadSlotsMiddleware:
@@ -274,12 +303,124 @@ class UploadSlotsMiddleware:
             log.warning(
                 "%s %s 被拒絕（503）：%s（%s）", scope["method"], _one_line(scope["path"]), exc, _client_host(scope)
             )
-            await JSONResponse({"detail": slot.busy}, status_code=503)(scope, receive, send)
+            await JSONResponse({"detail": str(exc)}, status_code=503)(scope, receive, send)
             return
         try:
             await self.app(scope, receive, send)
         finally:
             slot.release()
+
+
+class _TooManyWaiting(Exception):
+    pass
+
+
+class _Turns:
+    def __init__(self, limit: int) -> None:
+        self._limit = limit
+        self._users: dict[str, tuple[asyncio.Semaphore, int]] = {}
+
+    @asynccontextmanager
+    async def take(self, user_id: str) -> AsyncIterator[None]:
+        turns, users = self._users.get(user_id, (None, 0))
+        if users >= self._limit + _WAITING_PER_USER:
+            raise _TooManyWaiting
+        turns = turns or asyncio.Semaphore(self._limit)
+        self._users[user_id] = (turns, users + 1)
+        try:
+            async with turns:
+                yield
+        finally:
+            _, users = self._users[user_id]
+            if users == 1:
+                del self._users[user_id]
+            else:
+                self._users[user_id] = (turns, users - 1)
+
+
+class _ResponseStalled(Exception):
+    pass
+
+
+def _in_pieces(send: Send) -> Send:
+    async def send_in_pieces(message: Message) -> None:
+        body = message.get("body", b"") if message["type"] == "http.response.body" else b""
+        if len(body) <= _RESPONSE_CHUNK_BYTES:
+            await send(message)
+            return
+        pieces = [body[at : at + _RESPONSE_CHUNK_BYTES] for at in range(0, len(body), _RESPONSE_CHUNK_BYTES)]
+        for number, piece in enumerate(pieces, start=1):
+            more = number < len(pieces) or message.get("more_body", False)
+            try:
+                async with asyncio.timeout(_RESPONSE_STALLED_SECONDS):
+                    await send({"type": "http.response.body", "body": piece, "more_body": more})
+            except TimeoutError:
+                raise _ResponseStalled from None
+
+    return send_in_pieces
+
+
+class TurnsMiddleware:
+    def __init__(self, app: ASGIApp, uploads_per_user: int) -> None:
+        self.app = app
+        self.uploads = _Turns(uploads_per_user)
+        self.whole_jobs = _Turns(_WHOLE_JOBS_PER_USER)
+        self.transcripts = _Turns(1)
+
+    def _turns(self, scope: Scope) -> _Turns | None:
+        if scope["type"] != "http" or "viewer" not in scope:
+            return None
+        if scope["method"] == "POST" and _UPLOAD_PATHS.fullmatch(scope["path"]):
+            return self.uploads
+        if scope["method"] == "PUT" and _TRANSCRIPT_PATH.fullmatch(scope["path"]):
+            return self.transcripts
+        return self.whole_jobs if _WHOLE_JOB_PATH.fullmatch(scope["path"]) else None
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        turns = self._turns(scope)
+        if turns is None:
+            await self.app(scope, receive, send)
+            return
+        try:
+            async with turns.take(scope["viewer"].id):
+                await self.app(scope, receive, _in_pieces(send))
+        except _TooManyWaiting:
+            log.warning(
+                "%s %s 被拒絕（503）：使用者 %s 同時送出的請求太多（%s）",
+                scope["method"],
+                _one_line(scope["path"]),
+                scope["viewer"].id,
+                _client_host(scope),
+            )
+            await JSONResponse({"detail": _TOO_MANY_WAITING}, status_code=503)(scope, receive, send)
+        except _ResponseStalled:
+            log.warning(
+                "%s %s 的回應超過 %d 秒沒有被收走，已中斷連線（%s）",
+                scope["method"],
+                _one_line(scope["path"]),
+                _RESPONSE_STALLED_SECONDS,
+                _client_host(scope),
+            )
+
+
+class JobAccessMiddleware:
+    def __init__(self, app: ASGIApp, checks: tuple[tuple[str, re.Pattern[str], Callable], ...]) -> None:
+        self.app = app
+        self.checks = checks
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] == "http" and "viewer" in scope:
+            for method, path, check in self.checks:
+                found = path.fullmatch(scope["path"]) if scope["method"] == method else None
+                if found is None:
+                    continue
+                try:
+                    check(found[1], scope["viewer"])
+                except HTTPException as exc:
+                    _log_rejection(Request(scope), exc.status_code, exc.detail)
+                    await JSONResponse({"detail": exc.detail}, status_code=exc.status_code)(scope, receive, send)
+                    return
+        await self.app(scope, receive, send)
 
 
 class SecurityHeadersMiddleware:
@@ -303,6 +444,9 @@ class SecurityHeadersMiddleware:
                 )
             await send(message)
 
+        if _CONTROL_CHARACTERS.search(scope["path"]):
+            await JSONResponse({"detail": "網址不能有控制字元"}, status_code=400)(scope, receive, send_with_headers)
+            return
         headers = dict(scope["headers"])
         site = headers.get(b"sec-fetch-site")
         origin = headers.get(b"origin")
@@ -398,9 +542,11 @@ def request_source(scope: Scope) -> str:
         address = ipaddress.ip_address(host)
     except ValueError:
         return _UNKNOWN_SOURCE
+    if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped is not None:
+        address = address.ipv4_mapped
+    if address.is_loopback:
+        return _THIS_COMPUTER
     if isinstance(address, ipaddress.IPv6Address):
-        if address.ipv4_mapped is not None:
-            return str(address.ipv4_mapped)
         return str(ipaddress.ip_network(f"{address}/{_IPV6_SOURCE_PREFIX}", strict=False))
     return str(address)
 
@@ -410,9 +556,37 @@ def _client_host(scope: Scope) -> str:
     return _one_line(client[0]) if client else _UNKNOWN_SOURCE
 
 
+def _cookies(scope: Scope, name: str) -> set[str]:
+    found = set()
+    for header, value in scope["headers"]:
+        if header == b"cookie":
+            for part in value.split(b";"):
+                key, _, content = part.strip(_COOKIE_BLANKS).partition(b"=")
+                if key == name.encode():
+                    found.add(content.decode("latin-1"))
+    return found
+
+
+def _over_https(scope: Scope) -> bool:
+    return scope["scheme"] == "https" or dict(scope["headers"]).get(b"origin", b"").startswith(b"https://")
+
+
+def _every_session_id(scope: Scope) -> list[str]:
+    return [found for name in (_SECURE_SESSION_COOKIE, _SESSION_COOKIE) for found in _cookies(scope, name)]
+
+
 def _session_ids(scope: Scope) -> list[str]:
-    cookies = cookie_parser("; ".join(value.decode("latin-1") for name, value in scope["headers"] if name == b"cookie"))
-    return [cookies.get(name, "") for name in _SESSION_COOKIES]
+    names = [_SECURE_SESSION_COOKIE] if _over_https(scope) else [_SECURE_SESSION_COOKIE, _SESSION_COOKIE]
+    return [found.pop() for name in names if len(found := _cookies(scope, name)) == 1]
+
+
+def _next_proof(store: SessionStore) -> dict:
+    nonce = secrets.token_urlsafe(32)
+    return {"nonce": nonce, "proof": answer(store.service_secret, nonce)}
+
+
+def _service_identity(store: SessionStore) -> dict:
+    return {"key": _PAGE_KEY + key_id(store.service_secret), **_next_proof(store)}
 
 
 def public_paths(static_dir: Path) -> frozenset[str]:
@@ -425,6 +599,10 @@ class TokenOwners:
         self._access_token = access_token.encode()
         self._agent_token = agent_token.encode() if agent_token is not None else None
         self._users = users
+        self._settings_hashes = [token_hash(token) for token in (self._access_token, self._agent_token) if token]
+
+    def hashes(self) -> list[str]:
+        return [*self._settings_hashes, *self._users.token_hashes()]
 
     def find(self, token: bytes) -> Principal | None:
         if hmac.compare_digest(token, self._access_token):
@@ -441,6 +619,7 @@ class LocalAccessMiddleware:
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] == "http":
             scope["viewer"] = ADMIN
+            scope["still_allowed"] = lambda: True
         await self.app(scope, receive, send)
 
 
@@ -487,6 +666,7 @@ class AccessTokenMiddleware:
                 await JSONResponse({"detail": _ACCOUNT_SWITCHED}, status_code=401)(scope, receive, send)
                 return
             scope["viewer"] = viewer
+            scope["still_allowed"] = lambda: self._logged_in(scope) == viewer
             await self.app(scope, receive, send)
             return
         authorization = [value for name, value in scope["headers"] if name == b"authorization"]
@@ -518,6 +698,7 @@ class AccessTokenMiddleware:
                     _client_host(scope),
                 )
             scope["viewer"] = viewer
+            scope["still_allowed"] = lambda: self.owners.find(token) == viewer
             await self.app(scope, receive, send)
             return
         if viewer is not None:
@@ -545,11 +726,16 @@ class AccessTokenMiddleware:
                 _one_line(scope["path"]),
                 _client_host(scope),
             )
-        response = JSONResponse({"detail": "需要存取權杖"}, status_code=401, headers={"WWW-Authenticate": "Bearer"})
+        content: dict = {"detail": "需要存取權杖"}
+        if token is None and scope["path"] == _CONFIG_PATH:
+            content["service"] = _service_identity(self.sessions)
+        response = JSONResponse(content, status_code=401, headers={"WWW-Authenticate": "Bearer"})
         await response(scope, receive, send)
 
 
 def _viewer(request: Request) -> Principal:
+    if not request.scope["still_allowed"]():
+        raise HTTPException(status_code=401, detail=_LOGIN_ENDED)
     return request.scope["viewer"]
 
 
@@ -574,6 +760,11 @@ class SessionLogin(BaseModel):
     token: str | None = None
     name: str | None = None
     password: str | None = None
+
+
+class ProofQuestion(BaseModel):
+    key: str
+    nonce: str
 
 
 class NewUser(BaseModel):
@@ -629,6 +820,16 @@ class TranscriptUpdate(BaseModel):
 class HotwordsQuery(BaseModel):
     model: str
     text: str
+
+
+class _Confirmable(HTTPException):
+    pass
+
+
+class _NotSaved(HTTPException):
+    def __init__(self, cookies: list[str]) -> None:
+        super().__init__(status_code=500, detail=_CREDENTIALS_NOT_SAVED)
+        self.cookies = cookies
 
 
 class RememberVoice(BaseModel):
@@ -711,38 +912,65 @@ class _RateLimit:
             return dropped
 
 
+class _Decodes:
+    def __init__(self, limit: int, per_user: int, wait_seconds: float) -> None:
+        self._wait_seconds = wait_seconds
+        self._limit = limit
+        self._per_user = per_user
+        self._running: Counter[str] = Counter()
+        self._cond = threading.Condition()
+
+    @contextmanager
+    def turn(self, user_id: str) -> Iterator[None]:
+        with self._cond:
+            if not self._cond.wait_for(
+                lambda: self._running.total() < self._limit and self._running[user_id] < self._per_user,
+                self._wait_seconds,
+            ):
+                raise QueueFull(_DECODES_BUSY)
+            self._running[user_id] += 1
+        try:
+            yield
+        finally:
+            with self._cond:
+                self._running[user_id] -= 1
+                self._running += Counter()
+                self._cond.notify_all()
+
+
 class _SourceLimit:
     def __init__(self, limit: int, window_seconds: float, max_sources: int) -> None:
         self.limit = limit
         self._window = window_seconds
         self._max_sources = max_sources
         self._sources: dict[str, _RateLimit] = {}
-        self._shared = _RateLimit(limit, window_seconds)
         self._lock = threading.Lock()
 
-    def _bucket(self, source: str, now: float, create: bool) -> _RateLimit | None:
+    def full(self, source: str, now: float) -> bool:
         with self._lock:
             bucket = self._sources.get(source)
-            if bucket is not None or not create:
-                return bucket
-            if len(self._sources) >= self._max_sources:
-                self._sources = {key: kept for key, kept in self._sources.items() if not kept.empty(now)}
-            if len(self._sources) >= self._max_sources:
-                return self._shared
-            bucket = self._sources[source] = _RateLimit(self.limit, self._window)
-            return bucket
-
-    def full(self, source: str, now: float) -> bool:
-        return (self._bucket(source, now, create=False) or self._shared).full(now)
+        return bucket is not None and bucket.full(now)
 
     def acquire(self, source: str, now: float) -> None:
-        self._bucket(source, now, create=True).acquire(now)
+        with self._lock:
+            bucket = self._sources.get(source)
+            if bucket is None:
+                if len(self._sources) >= self._max_sources:
+                    del self._sources[next(iter(self._sources))]
+                bucket = self._sources[source] = _RateLimit(self.limit, self._window)
+        bucket.acquire(now)
 
 
 def _count_failure(failures: _SourceLimit, source: str, now: float) -> None:
     failures.acquire(source, now)
     if failures.full(source, now):
-        log.warning("%s 一分鐘內輸錯存取權杖 %d 次，接下來一分鐘不接受它送來的權杖", source, failures.limit)
+        audit_for(
+            source,
+            "%s 一分鐘內輸錯存取權杖 %d 次，接下來一分鐘不接受它送來的權杖",
+            source,
+            failures.limit,
+            level=logging.WARNING,
+        )
 
 
 def _log_rejection(request: Request, status: int, detail: object) -> None:
@@ -753,10 +981,6 @@ def _log_rejection(request: Request, status: int, detail: object) -> None:
     log.warning(
         "%s %s 被拒絕（%d）：%s（%s）", request.method, _one_line(path), status, shown, _client_host(request.scope)
     )
-
-
-def _https(request: Request) -> bool:
-    return request.url.scheme == "https" or request.headers.get("origin", "").startswith("https://")
 
 
 def _warn_weak_settings(settings: Settings, remotes: list[tuple[str, str]]) -> None:
@@ -780,6 +1004,13 @@ def _warn_weak_settings(settings: Settings, remotes: list[tuple[str, str]]) -> N
                 "遠端服務不在這台電腦或同一個 Docker 網路裡時，請改用 https",
                 model,
                 parts.hostname,
+            )
+        elif parts.scheme == "http":
+            log.warning(
+                "模型 %s 用 http 連到這台電腦的 %s；這台電腦有其他帳號時，遠端服務沒開的時候別人能占用那個埠，"
+                "收走 API 金鑰與錄音，請改用 https",
+                model,
+                parts.netloc,
             )
 
 
@@ -863,6 +1094,8 @@ def create_app(settings: Settings) -> FastAPI:
     client_errors = _RateLimit(_CLIENT_ERRORS_PER_MINUTE, 60)
     login_failures = _SourceLimit(_LOGIN_FAILURES_PER_MINUTE, 60, _MAX_LOGIN_SOURCES)
     password_failures = _SourceLimit(_PASSWORD_FAILURES_PER_HOUR, 3600, _MAX_LOGIN_SOURCES)
+    unknown_failures = _SourceLimit(_PASSWORD_FAILURES_PER_HOUR, 3600, _MAX_LOGIN_SOURCES)
+    decodes = _Decodes(_DECODES, _DECODES_PER_USER, _DECODE_WAIT_SECONDS)
     sessions = (
         SessionStore(settings.sessions_file, settings.access_token, time.time)
         if settings.access_token is not None
@@ -889,6 +1122,7 @@ def create_app(settings: Settings) -> FastAPI:
         settings.job_ttl_seconds,
         settings.render_timeout_ratio,
         settings.max_frame_pixels,
+        settings.max_upload_bytes,
     )
     update_checks = _UpdateChecks(_UPDATE_CHECK_SECONDS, _UPDATE_RETRY_SECONDS)
 
@@ -927,14 +1161,20 @@ def create_app(settings: Settings) -> FastAPI:
         options: tuple[str, str, bool, str],
         owner: str,
         with_peaks: bool,
+        before_opening: Callable[[], None] | None = None,
     ) -> tuple[Job, list[float] | None]:
         model, mode, punctuation, hotwords = options
         queue.require_room()
         decoded = _scratch(".decoding")
         try:
-            seconds, problems = decode_to_file(source, settings.max_audio_seconds, settings.max_frame_pixels, decoded)
-            peaks = waveform(decoded, _WAVEFORM_BUCKETS) if with_peaks else None
-            video_size = probe_media(source, settings.max_frame_pixels).video_size
+            with decodes.turn(owner):
+                if before_opening is not None:
+                    before_opening()
+                seconds, problems = decode_to_file(
+                    source, settings.max_audio_seconds, settings.max_frame_pixels, decoded
+                )
+                peaks = waveform(decoded, _WAVEFORM_BUCKETS) if with_peaks else None
+                video_size = probe_media(source, settings.max_frame_pixels).video_size
             job = queue.submit(model, filename, decoded, seconds, video_size, mode, punctuation, hotwords, owner)
         finally:
             _discard(decoded)
@@ -969,7 +1209,14 @@ def create_app(settings: Settings) -> FastAPI:
             options = (watch.model, watch.speakers, watch.punctuation, hotwords)
             queue.reserve()
             try:
-                job, _ = _submit_file(source, _clean_filename(source.name), options, ADMIN_ID, with_peaks=False)
+                job, _ = _submit_file(
+                    source,
+                    _clean_filename(source.name),
+                    options,
+                    ADMIN_ID,
+                    with_peaks=False,
+                    before_opening=lambda: watcher.require_inside(source),
+                )
             finally:
                 queue.release()
             return job
@@ -982,6 +1229,7 @@ def create_app(settings: Settings) -> FastAPI:
 
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
+        anyio.to_thread.current_default_thread_limiter().total_tokens = _REQUEST_THREADS + 2 * settings.max_queue
         settings.compile_cache_dir.mkdir(parents=True, exist_ok=True)
         remove_partials(settings.data_dir, settings.results_dir, settings.voices_dir, settings.glossaries_dir)
         queue.start()
@@ -1022,6 +1270,7 @@ def create_app(settings: Settings) -> FastAPI:
     )
     app.state.log_unfinished = log_unfinished
     app.state.exit_for_update = None
+    app.state.stopping = lambda: False
 
     @app.exception_handler(Exception)
     async def unexpected_error(request: Request, exc: Exception) -> Response:
@@ -1036,7 +1285,13 @@ def create_app(settings: Settings) -> FastAPI:
         _log_rejection(request, exc.status_code, exc.detail)
         if isinstance(exc.detail, str):
             exc.detail = _encodable(exc.detail)
-        return await http_exception_handler(request, exc)
+        if isinstance(exc, _Confirmable):
+            return JSONResponse({"detail": exc.detail, "confirmable": True}, status_code=exc.status_code)
+        reply = await http_exception_handler(request, exc)
+        if isinstance(exc, _NotSaved):
+            for cookie in exc.cookies:
+                reply.headers.append("set-cookie", cookie)
+        return reply
 
     @app.exception_handler(RequestValidationError)
     async def log_validation_rejection(request: Request, exc: RequestValidationError) -> Response:
@@ -1050,18 +1305,15 @@ def create_app(settings: Settings) -> FastAPI:
     app.add_middleware(
         UploadSlotsMiddleware,
         slots=(
-            UploadSlot(
-                _JOB_UPLOAD_PATH,
-                queue.reserve,
-                queue.release,
-                f"目前排隊中與上傳中的工作已達上限 {settings.max_queue} 筆，請稍後再試",
-            ),
-            UploadSlot(
-                _RENDER_UPLOAD_PATH,
-                renders.reserve,
-                renders.release,
-                f"排隊中與上傳中的燒錄工作已達上限 {settings.max_queue} 筆，請稍後再試",
-            ),
+            UploadSlot(_JOB_UPLOAD_PATH, queue.reserve, queue.release),
+            UploadSlot(_RENDER_UPLOAD_PATH, renders.reserve, renders.release),
+        ),
+    )
+    app.add_middleware(
+        JobAccessMiddleware,
+        checks=(
+            ("PUT", _TRANSCRIPT_PATH, lambda job_id, viewer: _own_job(job_id, viewer)),
+            ("POST", _RENDER_UPLOAD_PATH, lambda job_id, viewer: _finished_or_409(_job_or_404(job_id, viewer))),
         ),
     )
     app.add_middleware(
@@ -1073,14 +1325,35 @@ def create_app(settings: Settings) -> FastAPI:
                 settings.max_upload_bytes + _MULTIPART_OVERHEAD,
                 f"檔案超過上限 {settings.max_upload_mb} MB",
                 require_length=True,
+                max_seconds=_UPLOAD_MAX_SECONDS,
             ),
-            BodyLimit(frozenset({"POST"}), _SESSION_PATH, _MAX_SESSION_BODY_BYTES, "登入資料太大", require_length=True),
             BodyLimit(
-                frozenset({"PUT"}), _TRANSCRIPT_PATH, _MAX_TRANSCRIPT_BODY_BYTES, "逐字稿太大", require_length=False
+                frozenset({"POST"}),
+                _SESSION_PATH,
+                _MAX_SESSION_BODY_BYTES,
+                "登入資料太大",
+                require_length=True,
+                max_seconds=_BODY_MAX_SECONDS,
             ),
-            BodyLimit(_WRITE_METHODS, _ANY_PATH, _MAX_JSON_BODY_BYTES, "請求內容太大", require_length=False),
+            BodyLimit(
+                frozenset({"PUT"}),
+                _TRANSCRIPT_PATH,
+                _MAX_TRANSCRIPT_BODY_BYTES,
+                "逐字稿太大",
+                require_length=False,
+                max_seconds=_BODY_MAX_SECONDS,
+            ),
+            BodyLimit(
+                _WRITE_METHODS,
+                _ANY_PATH,
+                _MAX_JSON_BODY_BYTES,
+                "請求內容太大",
+                require_length=False,
+                max_seconds=_BODY_MAX_SECONDS,
+            ),
         ),
     )
+    app.add_middleware(TurnsMiddleware, uploads_per_user=min(_UPLOADS_PER_USER, max(1, settings.max_queue // 2)))
     if settings.access_token is not None:
         app.add_middleware(
             AccessTokenMiddleware,
@@ -1162,6 +1435,26 @@ def create_app(settings: Settings) -> FastAPI:
     def health() -> dict:
         return {"status": "ok"}
 
+    @app.post("/api/service-proof")
+    def service_proof(body: ProofQuestion, request: Request) -> dict:
+        store = _sessions_or_404()
+        if request.app.state.stopping():
+            raise HTTPException(status_code=503, detail=_STOPPING)
+        if body.key.startswith(_PAGE_KEY):
+            proof = prove([store.service_secret], body.key.removeprefix(_PAGE_KEY), body.nonce)
+            if proof is not None:
+                return {"proof": proof, "next": _next_proof(store)}
+        else:
+            source, now = request_source(request.scope), time.monotonic()
+            if login_failures.full(source, now):
+                raise HTTPException(status_code=429, detail=_TOO_MANY_ATTEMPTS)
+            proof = prove(token_owners.hashes(), body.key, body.nonce)
+            if proof is None:
+                _count_failure(login_failures, source, now)
+        if proof is None:
+            raise HTTPException(status_code=404, detail="這個服務不認得這組權杖")
+        return {"proof": proof}
+
     @app.get("/metrics", response_class=PlainTextResponse)
     def metrics() -> PlainTextResponse:
         families = service_families(
@@ -1183,11 +1476,20 @@ def create_app(settings: Settings) -> FastAPI:
             raise HTTPException(status_code=403, detail="代理專用權杖不能登入網頁，網頁由使用者自己登入")
         return found
 
+    def _password_limit(account: str) -> _SourceLimit:
+        return password_failures if users.known(account) else unknown_failures
+
     def _password_failed(account: str, source: str, now: float) -> None:
         _count_failure(login_failures, source, now)
-        password_failures.acquire(account, now)
-        if password_failures.full(account, now):
-            log.warning("有帳號一小時內密碼錯 %d 次，接下來暫時只能用權杖登入", password_failures.limit)
+        limit = _password_limit(account)
+        limit.acquire(account, now)
+        if limit.full(account, now):
+            audit_for(
+                account if limit is password_failures else "",
+                "有帳號一小時內密碼錯 %d 次，接下來暫時只能用權杖登入",
+                limit.limit,
+                level=logging.WARNING,
+            )
 
     @contextmanager
     def _account_errors() -> Iterator[None]:
@@ -1204,7 +1506,7 @@ def create_app(settings: Settings) -> FastAPI:
 
     def _by_password(name: str, password: str, source: str, now: float) -> User:
         account = name_key(name)
-        if password_failures.full(account, now):
+        if _password_limit(account).full(account, now):
             raise HTTPException(status_code=429, detail=_TOO_MANY_PASSWORDS)
         with _account_errors():
             user = users.by_password(name, password)
@@ -1213,22 +1515,45 @@ def create_app(settings: Settings) -> FastAPI:
             raise HTTPException(status_code=401, detail="帳號或密碼不正確")
         return user
 
-    def _confirmed(viewer: Principal, current: str, request: Request) -> User:
+    def _confirmed(viewer: Principal, current: str, request: Request) -> tuple[User, bool]:
         user = _own_account(viewer)
         source, now = request_source(request.scope), time.monotonic()
         account = name_key(user.name)
         if login_failures.full(source, now):
             raise HTTPException(status_code=429, detail=_TOO_MANY_ATTEMPTS)
         if users.has_token(user, current):
-            return user
-        if password_failures.full(account, now):
+            return user, True
+        if _password_limit(account).full(account, now):
             raise HTTPException(status_code=429, detail=_TOO_MANY_PASSWORDS)
         with _account_errors():
             confirmed = users.has_password(user, current)
         if not confirmed:
             _password_failed(account, source, now)
             raise HTTPException(status_code=403, detail="目前的密碼或權杖不正確")
-        return user
+        return user, False
+
+    def _set_session_cookie(request: Request, response: Response, session_id: str) -> bool:
+        secure = _over_https(request.scope)
+        response.set_cookie(
+            _SECURE_SESSION_COOKIE if secure else _SESSION_COOKIE,
+            session_id,
+            max_age=LIFETIME_SECONDS,
+            path="/",
+            secure=secure,
+            httponly=True,
+            samesite="strict",
+        )
+        if secure:
+            response.delete_cookie(_SESSION_COOKIE, path="/", httponly=True, samesite="strict")
+        return secure
+
+    def _replace_session(viewer: Principal, request: Request, response: Response) -> tuple[list[str], int]:
+        current = {found for found in _session_ids(request.scope) if sessions.user(found) == viewer.id}
+        kept = []
+        if current:
+            kept.append(sessions.create(viewer.id))
+            _set_session_cookie(request, response, kept[0])
+        return kept, sessions.keep_only(viewer.id, kept) - len(current)
 
     @app.post("/api/session", status_code=204)
     def login(body: SessionLogin, request: Request) -> Response:
@@ -1254,22 +1579,11 @@ def create_app(settings: Settings) -> FastAPI:
         if not unchanged:
             store.remove(session_id)
             raise HTTPException(status_code=401, detail="帳號、密碼或權杖剛才改掉了，請重新登入")
-        for previous in _session_ids(request.scope):
-            store.remove(previous)
-        secure = _https(request)
+        store.remove(*_every_session_id(request.scope))
         response = Response(status_code=204)
-        response.set_cookie(
-            _SECURE_SESSION_COOKIE if secure else _SESSION_COOKIE,
-            session_id,
-            max_age=LIFETIME_SECONDS,
-            path="/",
-            secure=secure,
-            httponly=True,
-            samesite="strict",
-        )
-        if secure:
-            response.delete_cookie(_SESSION_COOKIE, path="/", httponly=True, samesite="strict")
-        log.info(
+        secure = _set_session_cookie(request, response, session_id)
+        audit_for(
+            user_id,
             "以%s登入：使用者 %s（%s，%s）",
             "存取權杖" if by_token else "密碼",
             user_id,
@@ -1281,13 +1595,15 @@ def create_app(settings: Settings) -> FastAPI:
     @app.delete("/api/session", status_code=204)
     def logout(request: Request) -> Response:
         store = _sessions_or_404()
-        removed = [store.remove(session_id) for session_id in _session_ids(request.scope)]
+        ended = _every_session_id(request.scope)
+        signed_out = {user_id for session_id in ended if (user_id := store.user(session_id)) is not None}
+        store.remove(*ended)
         response = Response(status_code=204, headers={"Clear-Site-Data": '"cache"'})
         response.delete_cookie(_SESSION_COOKIE, path="/", httponly=True, samesite="strict")
-        if _https(request):
+        if _over_https(request.scope):
             response.delete_cookie(_SECURE_SESSION_COOKIE, path="/", secure=True, httponly=True, samesite="strict")
-        if any(removed):
-            log.info("登出（%s）", _client_host(request.scope))
+        for user_id in signed_out:
+            audit_for(user_id, "使用者 %s 登出（%s）", user_id, _client_host(request.scope))
         return response
 
     @app.get("/api/sessions")
@@ -1295,10 +1611,13 @@ def create_app(settings: Settings) -> FastAPI:
         return {"count": _sessions_or_404().count(viewer.id)}
 
     @app.delete("/api/sessions")
-    def logout_others(request: Request, viewer: Viewer) -> dict:
+    def logout_others(request: Request, response: Response, viewer: Viewer) -> dict:
         store = _sessions_or_404()
-        removed = store.keep_only(viewer.id, _session_ids(request.scope))
-        log.info("使用者 %s 登出其他 %d 個瀏覽器（%s）", viewer.id, removed, _client_host(request.scope))
+        _, removed = _replace_session(viewer, request, response)
+        if removed:
+            audit_for(
+                viewer.id, "使用者 %s 登出其他 %d 個瀏覽器（%s）", viewer.id, removed, _client_host(request.scope)
+            )
         return {"count": store.count(viewer.id)}
 
     def _own_account(viewer: Principal) -> User:
@@ -1324,26 +1643,52 @@ def create_app(settings: Settings) -> FastAPI:
             ),
         }
 
-    @app.put("/api/account/password", status_code=204)
-    def change_password(body: NewPassword, request: Request, viewer: Viewer) -> Response:
-        user = _confirmed(viewer, body.current, request)
-        with _account_errors():
-            users.set_password(user, body.password)
-        sessions.keep_only(viewer.id, _session_ids(request.scope))
-        return Response(status_code=204)
+    def _change_credentials(
+        viewer: Principal,
+        request: Request,
+        response: Response,
+        save: Callable[[Callable[[], None]], str | None],
+    ) -> str | None:
+        kept: list[str] = []
+
+        def sign_out_the_others() -> None:
+            kept.extend(_replace_session(viewer, request, response)[0])
+
+        try:
+            with _account_errors():
+                token = save(sign_out_the_others)
+        except OSError as exc:
+            log.exception("無法儲存使用者 %s 的密碼或權杖", viewer.id)
+            raise _NotSaved(response.headers.getlist("set-cookie")) from exc
+        sessions.keep_only(viewer.id, kept)
+        return token
+
+    @app.put("/api/account/password")
+    def change_password(body: NewPassword, request: Request, response: Response, viewer: Viewer) -> dict:
+        user, by_token = _confirmed(viewer, body.current, request)
+        token = _change_credentials(
+            viewer,
+            request,
+            response,
+            lambda before_saving: users.set_password(user, body.password, by_token, before_saving),
+        )
+        return {"token": token, "shared_jobs": queue.shared_count(viewer.id)}
 
     @app.post("/api/account/token")
-    def renew_token(body: CurrentCredential, request: Request, viewer: Viewer) -> dict:
-        user = _confirmed(viewer, body.current, request)
-        sessions.keep_only(viewer.id, _session_ids(request.scope))
-        with _account_errors():
-            token = users.renew_token(user)
-        sessions.keep_only(viewer.id, _session_ids(request.scope))
-        return {"token": token}
+    def renew_token(body: CurrentCredential, request: Request, response: Response, viewer: Viewer) -> dict:
+        user, by_token = _confirmed(viewer, body.current, request)
+        token = _change_credentials(
+            viewer, request, response, lambda before_saving: users.renew_token(user, not by_token, before_saving)
+        )
+        return {
+            "token": token,
+            "password_removed": by_token and user.password is not None,
+            "shared_jobs": queue.shared_count(viewer.id),
+        }
 
     @app.post("/api/account/agent-token")
     def renew_agent_token(body: CurrentCredential, request: Request, viewer: Viewer) -> dict:
-        user = _confirmed(viewer, body.current, request)
+        user, _ = _confirmed(viewer, body.current, request)
         with _account_errors():
             return {"token": users.renew_agent_token(user)}
 
@@ -1381,12 +1726,13 @@ def create_app(settings: Settings) -> FastAPI:
     @app.post("/api/users/{user_id}/reset", dependencies=[AdminOnly])
     def reset_user(user_id: str, viewer: Viewer) -> dict:
         store = _sessions_or_404()
+        store.keep_only(user_id, [])
         try:
             user, token = users.reset(user_id)
         except UserNotFound as exc:
             raise HTTPException(status_code=404, detail=_NO_SUCH_USER) from exc
         store.keep_only(user_id, [])
-        return {"user": _listed(user, viewer), "token": token}
+        return {"user": _listed(user, viewer), "token": token, "shared_jobs": queue.shared_count(user_id)}
 
     @app.delete("/api/users/{user_id}", dependencies=[AdminOnly])
     def remove_user(user_id: str, viewer: Viewer) -> dict:
@@ -1417,7 +1763,7 @@ def create_app(settings: Settings) -> FastAPI:
         )
         return Response(status_code=204)
 
-    @app.get("/api/config")
+    @app.get(_CONFIG_PATH)
     def config(viewer: Viewer) -> dict:
         return {
             "default_model": catalog.default_model,
@@ -1436,6 +1782,7 @@ def create_app(settings: Settings) -> FastAPI:
             "watch": watcher.status() if watcher is not None and viewer.id == ADMIN_ID else None,
             "formats": list(FORMATS),
             "login": settings.access_token is not None,
+            "service": _service_identity(sessions) if sessions is not None and not viewer.agent else None,
             "user": {"id": viewer.id, "name": viewer.name, "admin": viewer.admin},
             "sharing": any(user.id != viewer.id for user in users.all()),
             "max_upload_mb": settings.max_upload_mb,
@@ -1662,29 +2009,28 @@ def create_app(settings: Settings) -> FastAPI:
             )
             if closer is not None:
                 other, own = closer
-                raise HTTPException(
+                raise _Confirmable(
                     status_code=409,
                     detail=(
                         f"這段聲音比較像語者庫裡的「{other.name}」（相似度 {other.similarity:.3f}），"
                         f"和「{name}」原有的聲音只有 {own:.3f}，還沒有記住"
                     ),
                 )
-            unlike = (
-                None
-                if body.confirm
-                else service.voices.unlike_voice(name, voiceprint, viewer.id, service.config.match_threshold)
-            )
-            if unlike is not None:
-                recorder, similarity = unlike
-                raise HTTPException(
+            threshold = None if body.confirm and viewer.admin else service.config.match_threshold
+            before = service.voices.snapshot()
+            try:
+                voice = service.voices.remember(name, voiceprint, viewer.id, threshold)
+            except VoiceUnlike as exc:
+                refusal = _Confirmable if viewer.admin else HTTPException
+                raise refusal(
                     status_code=409,
                     detail=(
-                        f"語者庫的「{name}」是「{users.name_of(recorder)}」記住的，這段聲音和它不像（相似度 {similarity:.3f}），"
-                        "還沒有記住；如果是不同的人，請換一個名字"
+                        f"語者庫的「{name}」是「{users.name_of(exc.owner)}」記住的，"
+                        f"這段聲音和它不像（相似度 {exc.similarity:.3f}），還沒有記住；請替這位說話者換一個名字"
                     ),
-                )
-            before = service.voices.snapshot()
-            voice = service.voices.remember(name, voiceprint, viewer.id)
+                ) from exc
+            except (VoiceLibraryFull, VoiceprintMismatch) as exc:
+                raise HTTPException(status_code=409, detail=str(exc)) from exc
             try:
                 job = queue.link_voice(body.job_id, body.speaker_id, voice["id"])
             except BaseException:
@@ -1714,8 +2060,12 @@ def create_app(settings: Settings) -> FastAPI:
         _finished_or_409(job)
         download_name = f"{Path(job.filename).stem or 'transcript'}.{fmt}"
         context = ExportContext(title=job.filename, font=settings.subtitle_font, video_size=job.video_size)
+        try:
+            content = render_in_turn(viewer.id, job.transcript, fmt, context)
+        except ExportBusy as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
         return Response(
-            content=render(job.transcript, fmt, context),
+            content=content,
             media_type=FORMATS[fmt],
             headers={"Content-Disposition": f"attachment; filename*=UTF-8''{quote(download_name)}"},
         )
@@ -1729,7 +2079,8 @@ def create_app(settings: Settings) -> FastAPI:
         try:
             _save_upload(file, source, settings.max_upload_bytes, settings.max_upload_mb)
             try:
-                info = probe_media(source, settings.max_frame_pixels)
+                with decodes.turn(viewer.id):
+                    info = probe_media(source, settings.max_frame_pixels)
             except AudioDecodeError as exc:
                 raise HTTPException(status_code=422, detail=str(exc)) from exc
             if info.frame_refused:
@@ -1748,7 +2099,8 @@ def create_app(settings: Settings) -> FastAPI:
                 )
             seconds = max(info.seconds, job.audio_seconds)
             try:
-                width, height, frames = count_frames(source, settings.max_frame_pixels, seconds)
+                with decodes.turn(viewer.id):
+                    width, height, frames = count_frames(source, settings.max_frame_pixels, seconds)
             except AudioDecodeError as exc:
                 raise HTTPException(status_code=422, detail=str(exc)) from exc
             rate = max(frames / seconds, MIN_COUNTED_FRAME_RATE)
@@ -1761,16 +2113,18 @@ def create_app(settings: Settings) -> FastAPI:
                         f"超過燒錄上限 {settings.max_render_pixels:,}（ASR_MAX_RENDER_PIXELS）"
                     ),
                 )
+            job = _job_or_404(job_id, viewer)
+            _finished_or_409(job)
             context = ExportContext(title=job.filename, font=settings.subtitle_font, video_size=info.video_size)
-            subtitles = render(job.transcript, "ass", context)
+            subtitles = render_in_turn(viewer.id, job.transcript, "ass", context)
             stem = Path(job.filename).stem or "video"
             created = renders.submit(
                 render_id, directory, job.id, subtitles, f"{stem}-字幕.mp4", info.seconds, viewer.id
             )
-        except RenderQueueFull as exc:
-            raise HTTPException(status_code=503, detail=str(exc)) from exc
-        except BaseException:
+        except BaseException as exc:
             remove_tree(directory, log)
+            if isinstance(exc, QueueFull | RenderQueueFull | ExportBusy):
+                raise HTTPException(status_code=503, detail=str(exc)) from exc
             raise
         _still_registered(viewer)
         return renders.describe(created)

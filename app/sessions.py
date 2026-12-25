@@ -20,6 +20,7 @@ LIFETIME_SECONDS = 30 * 24 * 60 * 60
 MAX_SESSIONS = 1000
 _ID_BYTES = 32
 _KEY_CHECK = "listenmiao-session-key"
+_SERVICE_SECRET = "listenmiao-service"
 
 
 @dataclass(frozen=True)
@@ -56,10 +57,15 @@ class SessionStore:
         self._clock = clock
         self._lock = threading.Lock()
         self._write_lock = threading.Lock()
+        self._outdated = False
         self._salt, key_check, sessions = self._load()
         self._key = derive_key(token.encode(), self._salt)
         self._key_check = self._digest(_KEY_CHECK)
         self._sessions = sessions if key_check in (None, self._key_check) else {}
+
+    @property
+    def service_secret(self) -> str:
+        return self._digest(_SERVICE_SECRET)
 
     def _digest(self, session_id: str) -> str:
         return hmac.new(self._key, session_id.encode("utf-8", "replace"), hashlib.sha256).hexdigest()
@@ -80,12 +86,18 @@ class SessionStore:
         now = self._clock()
         return salt, data.get("key_check"), {key: session for key, session in sessions.items() if session.expires > now}
 
-    def _save(self, sessions: dict[str, Session]) -> None:
+    def _save(self, sessions: dict[str, Session], revoking: bool) -> None:
         self._path.parent.mkdir(parents=True, exist_ok=True)
         saved = {key: asdict(session) for key, session in sessions.items()}
-        write_atomic(
-            self._path, json.dumps({"salt": self._salt.hex(), "key_check": self._key_check, "sessions": saved})
-        )
+        content = json.dumps({"salt": self._salt.hex(), "key_check": self._key_check, "sessions": saved})
+        self._outdated = self._outdated or revoking
+        try:
+            write_atomic(self._path, content)
+        except OSError as exc:
+            if self._outdated:
+                self._path.unlink(missing_ok=True)
+            log.error("登入紀錄存不進 %s，下次啟動時可能要重新登入：%s", self._path.name, exc)
+        self._outdated = False
 
     def create(self, user_id: str) -> str:
         session_id = secrets.token_urlsafe(_ID_BYTES)
@@ -97,7 +109,7 @@ class SessionStore:
                 live[self._digest(session_id)] = Session(user_id, now + LIFETIME_SECONDS)
                 self._sessions = live
                 snapshot = dict(live)
-            self._save(snapshot)
+            self._save(snapshot, revoking=False)
         if evicted:
             log.info("登入中的瀏覽器超過 %d 個，登入最多的使用者最早到期的 %d 個要重新登入", MAX_SESSIONS, evicted)
         return session_id
@@ -120,17 +132,14 @@ class SessionStore:
             with self._lock:
                 kept = {key: session for key, session in self._sessions.items() if not unwanted(key, session)}
                 removed = len(self._sessions) - len(kept)
-            if removed:
-                self._save(kept)
-                with self._lock:
-                    self._sessions = kept
+                self._sessions = kept
+            if removed or self._outdated:
+                self._save(kept, revoking=True)
         return removed
 
-    def remove(self, session_id: str) -> bool:
-        if not session_id:
-            return False
-        ended = self._digest(session_id)
-        return self._discard(lambda key, _: key == ended) > 0
+    def remove(self, *session_ids: str) -> bool:
+        ended = {self._digest(session_id) for session_id in session_ids if session_id}
+        return bool(ended) and self._discard(lambda key, _: key in ended) > 0
 
     def keep_only(self, user_id: str, session_ids: list[str]) -> int:
         kept = {self._digest(session_id) for session_id in session_ids if session_id}

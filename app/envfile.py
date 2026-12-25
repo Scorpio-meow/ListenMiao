@@ -28,9 +28,12 @@ def lines_for(example: Path, platform: str) -> list[str]:
     return lines
 
 
+def _owner_only(path: str, flags: int) -> int:
+    return os.open(path, flags, _OWNER_ONLY)
+
+
 def create(example: Path, target: Path, platform: str) -> None:
-    with target.open("x", encoding="utf-8", newline="") as out:
-        target.chmod(_OWNER_ONLY)
+    with open(target, "x", encoding="utf-8", newline="", opener=_owner_only) as out:
         out.write("".join(f"{line}\n" for line in lines_for(example, platform)))
 
 

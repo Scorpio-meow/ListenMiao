@@ -1,3 +1,4 @@
+import hashlib
 import io
 import json
 import re
@@ -11,6 +12,7 @@ from urllib.parse import urlparse
 import pytest
 
 from app.cli import load
+from app.proof import prove
 
 cli = load()
 
@@ -26,8 +28,8 @@ class _Opener:
         return io.BytesIO(reply if isinstance(reply, bytes) else json.dumps(reply, ensure_ascii=False).encode())
 
 
-def _http_error(code: int, detail: str) -> urllib.error.HTTPError:
-    body = io.BytesIO(json.dumps({"detail": detail}, ensure_ascii=False).encode())
+def _http_error(code: int, detail: str, **more: object) -> urllib.error.HTTPError:
+    body = io.BytesIO(json.dumps({"detail": detail, **more}, ensure_ascii=False).encode())
     return urllib.error.HTTPError("http://asr.example:7860", code, detail, {}, body)
 
 
@@ -185,7 +187,7 @@ def _render_routes(final: dict, video: bytes) -> dict:
     states = iter([{"status": "running", "progress": 0.5}, final])
     return {
         ("POST", "/api/jobs/abc/renders"): lambda _: {"id": "r1"},
-        ("GET", "/api/renders/r1"): lambda _: {"id": "r1", "error": None, "filename": "週會-字幕.mp4", **next(states)},
+        ("GET", "/api/renders/r1"): lambda _: {"id": "r1", "error": None, "filename": "別人取的.mp4", **next(states)},
         ("GET", "/api/renders/r1/file"): lambda _: video,
     }
 
@@ -197,11 +199,63 @@ def test_render_waits_and_writes_next_to_the_video(monkeypatch, tmp_path, capsys
     args = cli.parser().parse_args(["render", "abc", str(video)])
     assert args.run(_client(_render_routes({"status": "succeeded", "progress": 1.0}, b"burned")), args) == 0
     assert (tmp_path / "週會-字幕.mp4").read_bytes() == b"burned"
-    assert not (tmp_path / "週會-字幕.mp4.part").exists()
+    assert sorted(path.name for path in tmp_path.iterdir()) == ["週會-字幕.mp4", "週會.mp4"]
     output = capsys.readouterr()
     assert output.out.strip() == str(tmp_path / "週會-字幕.mp4")
     assert "燒錄中 50%" in output.err
     assert "燒錄完成" in output.err
+
+
+def test_the_sender_of_a_shared_job_cannot_choose_which_file_is_overwritten(monkeypatch, tmp_path):
+    monkeypatch.setattr(cli, "POLL_SECONDS", 0)
+    video = tmp_path / "週會.mp4"
+    video.write_bytes(b"video")
+    precious = tmp_path / "別人取的.mp4"
+    precious.write_bytes(b"precious")
+    args = cli.parser().parse_args(["render", "abc", str(video)])
+    assert args.run(_client(_render_routes({"status": "succeeded", "progress": 1.0}, b"burned")), args) == 0
+    assert precious.read_bytes() == b"precious"
+    assert (tmp_path / "週會-字幕.mp4").read_bytes() == b"burned"
+
+
+def test_render_stops_before_uploading_when_the_default_file_is_already_there(tmp_path):
+    video = tmp_path / "週會.mp4"
+    video.write_bytes(b"video")
+    earlier = tmp_path / "週會-字幕.mp4"
+    earlier.write_bytes(b"earlier")
+    args = cli.parser().parse_args(["render", "abc", str(video)])
+    with pytest.raises(cli.ServiceError, match="已經存在，沒有覆蓋它.*--output"):
+        args.run(_client({}), args)
+    assert earlier.read_bytes() == b"earlier"
+
+
+def test_a_file_that_appears_while_burning_is_not_overwritten(monkeypatch, tmp_path):
+    monkeypatch.setattr(cli, "POLL_SECONDS", 0)
+    video = tmp_path / "週會.mp4"
+    video.write_bytes(b"video")
+    target = tmp_path / "週會-字幕.mp4"
+    routes = _render_routes({"status": "succeeded", "progress": 1.0}, b"burned")
+
+    def file(request) -> bytes:
+        target.write_bytes(b"someone else")
+        return b"burned"
+
+    args = cli.parser().parse_args(["render", "abc", str(video)])
+    with pytest.raises(cli.ServiceError, match="已經存在，沒有覆蓋它"):
+        args.run(_client(routes | {("GET", "/api/renders/r1/file"): file}), args)
+    assert target.read_bytes() == b"someone else"
+    assert sorted(path.name for path in tmp_path.iterdir()) == ["週會-字幕.mp4", "週會.mp4"]
+
+
+def test_naming_the_output_file_overwrites_it(monkeypatch, tmp_path):
+    monkeypatch.setattr(cli, "POLL_SECONDS", 0)
+    video = tmp_path / "週會.mp4"
+    video.write_bytes(b"video")
+    target = tmp_path / "週會-字幕.mp4"
+    target.write_bytes(b"earlier")
+    args = cli.parser().parse_args(["render", "abc", str(video), "--output", str(target)])
+    assert args.run(_client(_render_routes({"status": "succeeded", "progress": 1.0}, b"burned")), args) == 0
+    assert target.read_bytes() == b"burned"
 
 
 def test_failed_render_writes_nothing(monkeypatch, tmp_path, capsys):
@@ -218,7 +272,7 @@ def test_failed_render_writes_nothing(monkeypatch, tmp_path, capsys):
 def test_render_download_reports_the_service_error(tmp_path):
     routes = {("GET", "/api/renders/r1/file"): lambda _: _http_error(409, "燒錄還沒完成")}
     with pytest.raises(cli.ServiceError, match="燒錄還沒完成"):
-        _client(routes).download_render("r1", tmp_path / "out.mp4")
+        _client(routes).download_render("r1", tmp_path / "out.mp4", overwrite=True)
     assert list(tmp_path.iterdir()) == []
 
 
@@ -239,11 +293,12 @@ class _CutResponse:
         return b"half"
 
 
-def test_cut_render_download_leaves_no_file(tmp_path):
+@pytest.mark.parametrize("overwrite", [True, False])
+def test_cut_render_download_leaves_no_file(tmp_path, overwrite):
     client = cli.AsrClient("http://asr.example:7860", None)
     client._open = lambda *args, **kwargs: _CutResponse()
     with pytest.raises(cli.ServiceError, match="連線中斷"):
-        client.download_render("r1", tmp_path / "週會-字幕.mp4")
+        client.download_render("r1", tmp_path / "週會-字幕.mp4", overwrite)
     assert list(tmp_path.iterdir()) == []
 
 
@@ -260,7 +315,8 @@ class _Burner:
         on_update(render)
         return render
 
-    def download_render(self, render_id: str, target: Path) -> None:
+    def download_render(self, render_id: str, target: Path, overwrite: bool) -> None:
+        assert overwrite
         target.write_bytes(b"burned")
 
 
@@ -468,6 +524,18 @@ def test_recorded_text_is_marked_on_stderr_and_stdout_stays_clean(monkeypatch, c
 
 
 class _Local(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
+    def do_POST(self):
+        question = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        body = json.dumps(
+            {"proof": prove([hashlib.sha256(b"secret").hexdigest()], question["key"], question["nonce"])}
+        ).encode()
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
     def do_GET(self):
         if self.path == "/api/config":
             body = json.dumps({"default_model": "m25"}).encode()
@@ -555,10 +623,19 @@ def test_remember_sends_confirm_only_when_forced(capsys):
 
 
 def test_remember_points_at_force_when_the_voice_sounds_like_someone_else():
-    routes = {("POST", "/api/voices"): lambda _: _http_error(409, "這段聲音比較像語者庫裡的「陳美玲」")}
+    detail = "這段聲音比較像語者庫裡的「陳美玲」"
+    routes = {("POST", "/api/voices"): lambda _: _http_error(409, detail, confirmable=True)}
     args = cli.parser().parse_args(["voices", "remember", "abc", "S1"])
     with pytest.raises(cli.ServiceError, match="比較像語者庫裡的「陳美玲」。確定是本人的話，加上 --force 再執行一次"):
         args.run(_client(routes), args)
+
+
+def test_remember_does_not_point_at_force_when_it_would_not_help():
+    routes = {("POST", "/api/voices"): lambda _: _http_error(409, "請替這位說話者換一個名字")}
+    args = cli.parser().parse_args(["voices", "remember", "abc", "S1"])
+    with pytest.raises(cli.ConflictError) as refused:
+        args.run(_client(routes), args)
+    assert str(refused.value) == "請替這位說話者換一個名字"
 
 
 def test_missing_job_raises_not_found():
@@ -587,7 +664,7 @@ def test_ids_cannot_change_the_request_path(tmp_path):
     client.forget_voice(odd)
     client.start_render(odd, video)
     client.wait_render(odd, lambda _: None)
-    client.download_render(odd, tmp_path / "out.mp4")
+    client.download_render(odd, tmp_path / "out.mp4", overwrite=True)
     assert seen == [
         ("GET", f"/api/jobs/{safe}"),
         ("GET", f"/api/jobs/{safe}/export/{safe}"),

@@ -3,11 +3,17 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import functools
+import hashlib
+import hmac
 import http.client
+import io
+import ipaddress
 import json
 import os
 import re
 import secrets
+import socket
 import sys
 import time
 import urllib.error
@@ -20,6 +26,8 @@ from pathlib import Path
 FINISHED = ("succeeded", "failed", "cancelled")
 POLL_SECONDS = 2.0
 REQUEST_SECONDS = 60.0
+PROOF_SECONDS = 10.0
+MAX_PROOF_BYTES = 4096
 CHUNK_BYTES = 1 << 20
 LOCAL_ALIASES = {"0.0.0.0": "127.0.0.1", "::": "::1"}
 LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1", "0.0.0.0", "::"})
@@ -63,6 +71,14 @@ class NotFoundError(ServiceError):
 
 
 class ConflictError(ServiceError):
+    confirmable = False
+
+
+class UnprovenError(ServiceError):
+    pass
+
+
+class TooManyAttemptsError(UnprovenError):
     pass
 
 
@@ -188,13 +204,169 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
+def _reaches_this_computer(sock: socket.socket) -> bool:
+    peer, own = (address[0].partition("%")[0] for address in (sock.getpeername(), sock.getsockname()))
+    address = ipaddress.ip_address(peer)
+    return peer == own or (getattr(address, "ipv4_mapped", None) or address).is_loopback
+
+
+class _Incoming(io.RawIOBase):
+    def __init__(self, receive: Callable[[memoryview], int]) -> None:
+        super().__init__()
+        self._receive = receive
+
+    def readable(self) -> bool:
+        return True
+
+    def readinto(self, buffer: memoryview) -> int:
+        return self._receive(buffer)
+
+
+class _TimedSocket:
+    def __init__(self, sock: socket.socket, seconds: float) -> None:
+        self._sock = sock
+        self._ends = time.monotonic() + seconds
+
+    def _limit(self) -> None:
+        left = self._ends - time.monotonic()
+        if left <= 0:
+            raise TimeoutError("timed out")
+        self._sock.settimeout(left)
+
+    def sendall(self, data: bytes) -> None:
+        self._limit()
+        self._sock.sendall(data)
+
+    def makefile(self, _mode: str) -> io.BufferedReader:
+        return io.BufferedReader(_Incoming(self._receive))
+
+    def close(self) -> None:
+        self._sock.close()
+
+    def _receive(self, buffer: memoryview) -> int:
+        self._limit()
+        return self._sock.recv_into(buffer)
+
+
+class ServiceProof:
+    def __init__(self, base_url: str, token: str) -> None:
+        parts = urllib.parse.urlsplit(base_url)
+        self._url = base_url
+        self._host = parts.netloc
+        self._path = f"{parts.path}/api/service-proof"
+        self._secret = hashlib.sha256(token.strip().encode("utf-8")).hexdigest().encode()
+
+    def _mac(self, text: str) -> str:
+        return hmac.new(self._secret, text.encode("utf-8"), hashlib.sha256).hexdigest()
+
+    def check(self, sock: socket.socket) -> None:
+        nonce = secrets.token_hex(32)
+        status, answer, open_still = self._ask(sock, nonce)
+        if status == 429:
+            raise TooManyAttemptsError(
+                f"嘗試太多次，請一分鐘後再試；這次沒有送出權杖。可能有程式一直帶著打錯或換新之前的權杖連到 {self._url}"
+            )
+        if status != 200:
+            raise UnprovenError(self._refused(status))
+        expected = self._mac(f"listenmiao-proof-answer:{nonce}")
+        if not open_still or not hmac.compare_digest(answer.encode("utf-8", "replace"), expected.encode()):
+            raise UnprovenError(self._impostor())
+
+    def _ask(self, sock: socket.socket, nonce: str) -> tuple[int, str, bool]:
+        asking = http.client.HTTPConnection("localhost")
+        asking.sock = _TimedSocket(sock, PROOF_SECONDS)
+        question = json.dumps({"key": self._mac("listenmiao-proof-key"), "nonce": nonce}).encode()
+        patience = sock.gettimeout()
+        try:
+            asking.request("POST", self._path, question, {"Host": self._host, "Content-Type": "application/json"})
+            with asking.getresponse() as reply:
+                raw = reply.read(MAX_PROOF_BYTES)
+                complete = reply.isclosed()
+            if asking.sock is not None:
+                sock.settimeout(patience)
+        except OSError as exc:
+            raise UnprovenError(
+                f"{self._url} 沒有正常回答身分確認，所以沒有送出權杖：{exc}。"
+                "請稍後再試；一直這樣的話，這個埠可能被別的程式佔用"
+            ) from exc
+        except http.client.HTTPException:
+            raise UnprovenError(self._impostor()) from None
+        try:
+            answer = json.loads(raw.decode("utf-8"))["proof"]
+        except (ValueError, KeyError, TypeError):
+            answer = None
+        return reply.status, answer if isinstance(answer, str) else "", complete and asking.sock is not None
+
+    def _impostor(self) -> str:
+        return (
+            f"{self._url} 無法證明自己是 ListenMiao，所以沒有送出權杖。這個埠可能被別的程式佔用："
+            "請使用者先關掉那個程式，再重新啟動 ListenMiao"
+        )
+
+    def _refused(self, status: int) -> str:
+        if status == 400:
+            return (
+                f"{self._url} 不接受這個主機名稱（HTTP 400），所以沒有送出權杖。"
+                "請改用 127.0.0.1，或請使用者把主機名稱加進服務的 ASR_ALLOWED_HOSTS"
+            )
+        if status not in (401, 404, 405):
+            return self._impostor()
+        return (
+            f"{self._url} 沒有通過身分確認（HTTP {status}），所以沒有送出權杖。可能的原因："
+            "服務的版本太舊，請先更新 ListenMiao；"
+            f"{token_variable()} 打錯，或已經換新、重設或停用，請使用者換成自己目前的權杖；"
+            f"或這個埠被別的程式佔用。改好之前不要重試，錯太多次會被擋一分鐘。{TOKEN_RULE}"
+        )
+
+
+class _ProvenConnection:
+    def __init__(self, *args, proof: ServiceProof, **options) -> None:
+        super().__init__(*args, **options)
+        self._proof = proof
+
+    def connect(self) -> None:
+        super().connect()
+        if _reaches_this_computer(self.sock):
+            self._proof.check(self.sock)
+
+
+class _ProvenHTTPConnection(_ProvenConnection, http.client.HTTPConnection):
+    pass
+
+
+class _ProvenHTTPSConnection(_ProvenConnection, http.client.HTTPSConnection):
+    pass
+
+
+class _ProvenHTTPHandler(urllib.request.HTTPHandler):
+    def __init__(self, proof: ServiceProof) -> None:
+        super().__init__()
+        self._connection = functools.partial(_ProvenHTTPConnection, proof=proof)
+
+    def http_open(self, req):
+        return self.do_open(self._connection, req)
+
+
+class _ProvenHTTPSHandler(urllib.request.HTTPSHandler):
+    def __init__(self, proof: ServiceProof) -> None:
+        super().__init__()
+        self._connection = functools.partial(_ProvenHTTPSConnection, proof=proof)
+
+    def https_open(self, req):
+        return self.do_open(self._connection, req)
+
+
 class AsrClient:
     def __init__(self, base_url: str, token: str | None) -> None:
         self.base_url = base_url
         self.uses_token = token is not None
         self.token_withheld = False
         self._token = token
-        self._opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect)
+        handlers = [urllib.request.ProxyHandler({}), _NoRedirect()]
+        if token is not None:
+            proof = ServiceProof(base_url, token)
+            handlers += [_ProvenHTTPHandler(proof), _ProvenHTTPSHandler(proof)]
+        self._opener = urllib.request.build_opener(*handlers)
 
     def _open(self, method: str, path: str, body=None, headers: dict | None = None, timeout: float | None = None):
         request = urllib.request.Request(self.base_url + path, data=body, method=method, headers=headers or {})
@@ -211,11 +383,15 @@ class AsrClient:
         if exc.code == 401:
             return ServiceError(self._unauthorized())
         try:
-            detail = json.loads(exc.read().decode("utf-8")).get("detail")
+            reply = json.loads(exc.read().decode("utf-8"))
+            detail, confirmable = reply.get("detail"), reply.get("confirmable") is True
         except (ValueError, AttributeError, OSError, http.client.HTTPException):
-            detail = None
-        error = {404: NotFoundError, 409: ConflictError}.get(exc.code, ServiceError)
-        return error(detail if isinstance(detail, str) else f"HTTP {exc.code}")
+            detail, confirmable = None, False
+        kind = {404: NotFoundError, 409: ConflictError}.get(exc.code, ServiceError)
+        error = kind(detail if isinstance(detail, str) else f"HTTP {exc.code}")
+        if isinstance(error, ConflictError):
+            error.confirmable = confirmable
+        return error
 
     def _unauthorized(self) -> str:
         if self.uses_token:
@@ -312,18 +488,39 @@ class AsrClient:
     def wait_render(self, render_id: str, on_update: Callable[[dict], None]) -> dict:
         return _poll(lambda: self._json("GET", _path("renders", render_id)), on_update)
 
-    def download_render(self, render_id: str, target: Path) -> None:
-        partial = target.with_name(f"{target.name}.part")
+    def download_render(self, render_id: str, target: Path, overwrite: bool) -> None:
+        partial = target.with_name(f".listenmiao-{secrets.token_hex(8)}.part")
         try:
             with self._open("GET", _path("renders", render_id, "file"), timeout=REQUEST_SECONDS) as response:
-                with partial.open("wb") as file:
+                with partial.open("xb") as file:
                     while chunk := response.read(CHUNK_BYTES):
                         file.write(chunk)
-            partial.replace(target)
+            if overwrite:
+                partial.replace(target)
+            else:
+                _place_new(partial, target)
+        except FileExistsError as exc:
+            raise ServiceError(_already_there(target)) from exc
         except (OSError, http.client.HTTPException) as exc:
             raise ServiceError(f"燒錄結果下載失敗：{exc}") from exc
         finally:
             partial.unlink(missing_ok=True)
+
+
+def _place_new(partial: Path, target: Path) -> None:
+    target.open("xb").close()
+    try:
+        partial.replace(target)
+    except OSError:
+        target.unlink()
+        raise
+
+
+def _already_there(target: Path) -> str:
+    return (
+        f"{target} 已經存在，沒有覆蓋它。請用 --output 指定別的檔名再燒錄一次；"
+        "使用者確定要覆蓋時，才把 --output 指定成這個檔案"
+    )
 
 
 def _poll(fetch: Callable[[], dict], on_update: Callable[[dict], None]) -> dict:
@@ -443,6 +640,8 @@ def _transcribe(client: AsrClient, args: argparse.Namespace) -> int:
     for source in sources:
         try:
             job = client.submit(source, model, args.speakers, args.punctuation == "on", hotwords)
+        except UnprovenError:
+            raise
         except ServiceError as exc:
             _log(f"{source.name}：無法送出：{exc}")
             failed += 1
@@ -459,6 +658,8 @@ def _transcribe(client: AsrClient, args: argparse.Namespace) -> int:
                 target = _target(source, fmt, args.out)
                 target.write_bytes(client.export(job_id, fmt))
                 print(target)
+        except UnprovenError:
+            raise
         except (ServiceError, OSError) as exc:
             _log(f"{source.name}：無法寫出結果（工作 {job_id}）：{exc}")
             failed += 1
@@ -553,16 +754,18 @@ def describe_render(render: dict) -> str:
 def _render(client: AsrClient, args: argparse.Namespace) -> int:
     if not args.video.is_file():
         raise ServiceError(f"找不到檔案：{args.video}")
+    target = args.output or args.video.with_name(f"{args.video.stem}-字幕.mp4")
     if args.output is not None:
-        args.output.parent.mkdir(parents=True, exist_ok=True)
+        target.parent.mkdir(parents=True, exist_ok=True)
+    elif os.path.lexists(target):
+        raise ServiceError(_already_there(target))
     render = client.start_render(args.job_id, args.video)
     _log(f"{args.video.name}：已送出燒錄（{render['id']}）")
     render = client.wait_render(render["id"], _reporter(args.video.name, describe_render))
     if render["status"] != "succeeded":
         _log(f"{args.video.name}：{render['error'] or describe_render(render)}")
         return 1
-    target = args.output or args.video.with_name(render["filename"])
-    client.download_render(render["id"], target)
+    client.download_render(render["id"], target, overwrite=args.output is not None)
     print(target)
     return 0
 
@@ -594,6 +797,8 @@ def _remember(client: AsrClient, args: argparse.Namespace) -> int:
     try:
         voice = client.remember_voice(args.job_id, args.speaker_id, args.force)
     except ConflictError as exc:
+        if not exc.confirmable:
+            raise
         raise ServiceError(f"{exc}。確定是本人的話，加上 --force 再執行一次") from exc
     print(f"{voice['id']}\t{voice['name']}\t{voice['samples']} 次")
     return 0
@@ -649,7 +854,11 @@ def parser() -> argparse.ArgumentParser:
     render = commands.add_parser("render", help="把字幕燒進原始影片，完成後下載 MP4")
     render.add_argument("job_id")
     render.add_argument("video", type=_local_path, help="這份字幕的原始影片，長度要和辨識時相差 2 秒以內")
-    render.add_argument("--output", type=_local_path, help="寫到這個檔案；沒給時寫在影片旁邊，例如 週會-字幕.mp4")
+    render.add_argument(
+        "--output",
+        type=_local_path,
+        help="寫到這個檔案，已經存在就覆蓋；沒給時寫在影片旁邊，檔名是影片檔名加上「-字幕」，例如 週會-字幕.mp4，已經存在就停下來，不覆蓋",
+    )
     render.set_defaults(run=_render)
 
     glossary = commands.add_parser("glossary", help="顯示詞彙表（熱詞與取代規則）；加 --set 以 JSON 檔整份取代")
@@ -665,7 +874,7 @@ def parser() -> argparse.ArgumentParser:
     remember.add_argument(
         "--force",
         action="store_true",
-        help="服務提醒這段聲音比較像語者庫裡的別人，或和別人記住的同名聲音不像時，仍然記住",
+        help="服務提醒這段聲音比較像語者庫裡的別人時，仍然記住；和別人記住的同名聲音不像時，只有管理員能這樣做",
     )
     remember.set_defaults(run=_remember)
     forget = voice_commands.add_parser("forget", help="從語者庫刪除一個人")

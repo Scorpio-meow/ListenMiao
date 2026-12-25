@@ -34,37 +34,53 @@ class RemoteError(RuntimeError):
     pass
 
 
-class _ReplyTimer:
-    def __init__(self, seconds: float) -> None:
+class _UploadOverdue(httpx.WriteTimeout):
+    pass
+
+
+class _RequestTimer:
+    def __init__(self, seconds: float, deadline: float | None) -> None:
         self.expired = False
+        self.uploading = False
         self._seconds = seconds
+        self._deadline = deadline
         self._socket: socket.socket | None = None
         self._timer: threading.Timer | None = None
 
     def _cut(self) -> None:
         self.expired = True
         with contextlib.suppress(OSError):
-            self._socket.shutdown(socket.SHUT_RDWR)
+            socket.socket.shutdown(self._socket, socket.SHUT_RDWR)
 
-    def _start(self) -> None:
-        self._timer = threading.Timer(self._seconds, self._cut)
+    def _start(self, seconds: float) -> None:
+        self.stop()
+        self._timer = threading.Timer(seconds, self._cut)
         self._timer.daemon = True
         self._timer.start()
+
+    def _upload_seconds(self) -> float:
+        return self._seconds if self._deadline is None else max(self._deadline - time.monotonic(), 0.0)
 
     def stop(self) -> None:
         if self._timer is not None:
             self._timer.cancel()
 
     def trace(self, event: str, info: dict) -> None:
-        if event in ("connection.connect_tcp.complete", "connection.start_tls.complete"):
+        if event == "connection.connect_tcp.complete" or event.endswith(".start_tls.complete"):
             self._socket = info["return_value"].get_extra_info("socket")
-        if event in ("connection.connect_tcp.complete", "http11.send_request_body.complete"):
-            self._start()
+        if event == "connection.connect_tcp.complete":
+            self._start(self._seconds)
         elif event == "http11.send_request_headers.started":
-            self.stop()
+            self.uploading = True
+            self._start(self._upload_seconds())
+        elif event == "http11.send_request_body.failed" and self.expired:
+            raise _UploadOverdue("時限內沒有送完請求")
+        elif event == "http11.send_request_body.complete" and not self.expired:
+            self.uploading = False
+            self._start(self._seconds)
 
 
-def _wav_bytes(audio: np.ndarray) -> bytes:
+def _wav_file(audio: np.ndarray) -> io.BytesIO:
     pcm = (np.clip(audio, -1.0, 1.0) * 32767).astype("<i2")
     buffer = io.BytesIO()
     with wave.open(buffer, "wb") as out:
@@ -72,7 +88,8 @@ def _wav_bytes(audio: np.ndarray) -> bytes:
         out.setsampwidth(2)
         out.setframerate(SAMPLE_RATE)
         out.writeframes(pcm.tobytes())
-    return buffer.getvalue()
+    buffer.seek(0)
+    return buffer
 
 
 def _client(remote: RemoteBackend) -> httpx.Client:
@@ -88,11 +105,21 @@ def _shown(text: str) -> str:
     return one_line(text[:_LOGGED_REPLY_CHARACTERS])
 
 
-def _request(client: httpx.Client, seconds: float, action: str, method: str, path: str, **content) -> object:
-    timer = _ReplyTimer(seconds)
+def _request(
+    client: httpx.Client,
+    seconds: float,
+    action: str,
+    method: str,
+    path: str,
+    deadline: float | None = None,
+    **content,
+) -> object:
+    timer = _RequestTimer(seconds, deadline)
+    write_seconds = seconds if deadline is None else min(seconds, max(deadline - time.monotonic(), 0.001))
+    timeout = httpx.Timeout(seconds, write=write_seconds)
     body = bytearray()
     try:
-        with client.stream(method, path, extensions={"trace": timer.trace}, **content) as response:
+        with client.stream(method, path, timeout=timeout, extensions={"trace": timer.trace}, **content) as response:
             if response.headers.get("content-encoding", "identity") != "identity":
                 log.warning("遠端服務%s的回應用了沒有要求的壓縮格式", action)
                 raise RemoteError(f"遠端服務{action}的回應用了沒有要求的壓縮格式")
@@ -104,6 +131,9 @@ def _request(client: httpx.Client, seconds: float, action: str, method: str, pat
         if timer.expired:
             raise httpx.ReadTimeout(f"超過 {seconds:g} 秒還沒收完回應")
     except httpx.TransportError as exc:
+        stalled = isinstance(exc, httpx.WriteTimeout) and write_seconds < seconds
+        if timer.uploading and (timer.expired or stalled):
+            raise _UploadOverdue("時限內沒有送完請求") from exc
         if timer.expired:
             raise httpx.ReadTimeout(f"超過 {seconds:g} 秒還沒收完回應") from exc
         raise
@@ -157,24 +187,29 @@ def transcribe(
     fields = {
         key: str(value).lower() if isinstance(value, bool) else str(value) for key, value in remote.fields.items()
     }
+    deadline = time.monotonic() + remote.job_timeout_seconds
     try:
         with _client(remote) as client:
-            created = _reply(
-                client,
-                remote.timeout_seconds,
-                "建立工作",
-                "POST",
-                "/v1/transcribe/jobs",
-                data=fields,
-                files={"file": ("audio.wav", _wav_bytes(audio), "audio/wav")},
-            )
+            try:
+                created = _reply(
+                    client,
+                    remote.timeout_seconds,
+                    "建立工作",
+                    "POST",
+                    "/v1/transcribe/jobs",
+                    deadline=deadline,
+                    data=fields,
+                    files={"file": ("audio.wav", _wav_file(audio), "audio/wav")},
+                )
+            except _UploadOverdue as exc:
+                log.warning("上傳錄音到遠端服務 %s 超過 %g 秒，已中止", remote.url, remote.job_timeout_seconds)
+                raise RemoteError(f"上傳錄音到遠端服務超過 {remote.job_timeout_seconds:g} 秒仍未完成") from exc
             job_id = created.get("job_id")
             if not str(job_id if job_id is not None else "").strip("."):
                 log.warning("遠端服務建立工作的回應沒有可用的 job_id")
                 raise RemoteError("遠端服務建立工作的回應沒有可用的 job_id")
             log.info("遠端服務 %s 建立工作 %s", remote.url, _shown(str(job_id)))
             job_path = f"/v1/transcribe/jobs/{quote(str(job_id), safe='')}"
-            deadline = time.monotonic() + remote.job_timeout_seconds
             failing_since = None
             while True:
                 try:

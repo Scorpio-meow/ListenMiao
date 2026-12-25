@@ -10,6 +10,8 @@ import secrets
 import threading
 import time
 from collections import Counter, deque
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field, replace
 from enum import StrEnum
 from pathlib import Path
@@ -64,6 +66,10 @@ _SPEAKER_ID = re.compile(r"S[1-9][0-9]{0,3}")
 _TIME_SLACK_SECONDS = 0.01
 _PROGRESS_LOG_STEPS = 10
 _HEARTBEAT_SECONDS = 300
+_MAX_SPEAKERS = 200
+_MAX_OWNER_RESULTS = 1000
+_MAX_OWNER_RESULT_BYTES = 512 * 1024**2
+_RESULT_GONE = "找不到這個工作的辨識結果，可能已過期"
 _JOB_UNEXPECTED = "辨識時發生未預期的錯誤，原因記在服務日誌"
 _SPEAKERS_UNEXPECTED = "沒辦法開始分辨說話者，原因記在服務日誌"
 
@@ -94,20 +100,38 @@ class Job:
     speakers_progress_step: int = 0
     finished_at: float | None = None
     edited_at: float | None = None
+    written_out: bool = False
     transcript: Transcript | None = None
     speaker_voiceprints: dict[str, Voiceprint] = field(default_factory=dict)
+    voiceprint_model: str | None = None
     error: str | None = None
     punctuation_error: str | None = None
     revision: int = 0
     cancel_requested: bool = False
+    stored_bytes: int = 0
+    removed: bool = False
+    lock: threading.RLock = field(default_factory=threading.RLock, init=False, repr=False, compare=False)
 
     @property
     def done(self) -> bool:
         return self.status in FINISHED_STATUSES
 
+    @property
+    def last_change(self) -> float | None:
+        return self.edited_at or self.finished_at
+
+    @property
+    def keep_order(self) -> tuple[int, float]:
+        if self.revision:
+            return 2, self.last_change
+        return 0 if self.written_out else 1, self.finished_at
+
+    @property
+    def shared(self) -> bool:
+        return self.public or bool(self.shared_with)
+
     def expired(self, cutoff: float) -> bool:
-        last_change = self.edited_at or self.finished_at
-        return self.done and last_change is not None and last_change < cutoff
+        return self.done and self.last_change is not None and self.last_change < cutoff
 
     def readable_by(self, viewer: Principal) -> bool:
         return viewer.admin or viewer.id == self.owner or self.public or viewer.id in self.shared_with
@@ -176,7 +200,7 @@ class JobQueue:
     def _result_path(self, job_id: str) -> Path:
         return self._results_dir / f"{job_id}.json"
 
-    def _persist(self, job: Job) -> None:
+    def _persist(self, job: Job) -> int:
         record = {
             "id": job.id,
             "model_id": job.model_id,
@@ -192,12 +216,62 @@ class JobQueue:
             "created_at": job.created_at,
             "finished_at": job.finished_at,
             "edited_at": job.edited_at,
+            "written_out": job.written_out,
             "punctuation_error": job.punctuation_error,
             "revision": job.revision,
             "transcript": job.transcript.to_dict(),
             "speaker_voiceprints": {sid: v.to_json() for sid, v in job.speaker_voiceprints.items()},
+            "voiceprint_model": job.voiceprint_model,
         }
-        write_atomic(self._result_path(job.id), json.dumps(record, ensure_ascii=False))
+        content = json.dumps(record, ensure_ascii=False).encode("utf-8")
+        write_atomic(self._result_path(job.id), content)
+        return len(content)
+
+    def _save(self, job: Job, **changes: object) -> bool:
+        if not self._write(job, **changes):
+            return False
+        with self._cond:
+            self._trim(job)
+        return True
+
+    def _write(self, job: Job, **changes: object) -> bool:
+        size = self._persist(replace(job, **changes))
+        with self._cond:
+            if job.removed:
+                self._delete_result(job)
+                return False
+            for name, value in changes.items():
+                setattr(job, name, value)
+            job.stored_bytes = size
+            return True
+
+    def _trim(self, latest: Job) -> None:
+        saved = latest.status is JobStatus.SUCCEEDED
+        same = [
+            j
+            for j in self._jobs.values()
+            if j.owner == latest.owner and j.done and (j.status is JobStatus.SUCCEEDED) == saved
+        ]
+        count, size = len(same), sum(j.stored_bytes for j in same)
+        if count <= _MAX_OWNER_RESULTS and size <= _MAX_OWNER_RESULT_BYTES:
+            return
+        dropped = 0
+        for job in sorted(
+            (j for j in same if j is not latest and j.finished_at is not None), key=lambda j: j.keep_order
+        ):
+            if count <= _MAX_OWNER_RESULTS and size <= _MAX_OWNER_RESULT_BYTES:
+                break
+            self._drop(job)
+            count, size, dropped = count - 1, size - job.stored_bytes, dropped + 1
+        if dropped:
+            log.warning(
+                "使用者 %s 保留的工作超過 %d 筆或 %d MB，已刪除他較舊的 %d 筆%s",
+                latest.owner,
+                _MAX_OWNER_RESULTS,
+                _MAX_OWNER_RESULT_BYTES // 1024**2,
+                dropped,
+                "辨識結果" if saved else "失敗或取消的工作",
+            )
 
     def _restore_results(self) -> None:
         cutoff = time.time() - self._ttl_seconds
@@ -205,12 +279,13 @@ class JobQueue:
         expired = 0
         for path in self._results_dir.glob("*.json"):
             try:
-                record = json.loads(path.read_text(encoding="utf-8"))
+                content = path.read_bytes()
+                record = json.loads(content.decode("utf-8"))
                 if (record.get("edited_at") or record["finished_at"]) < cutoff:
                     path.unlink(missing_ok=True)
                     expired += 1
                     continue
-                self._jobs[record["id"]] = Job(
+                job = Job(
                     id=record["id"],
                     model_id=record["model_id"],
                     filename=record["filename"],
@@ -227,13 +302,17 @@ class JobQueue:
                     status=JobStatus.SUCCEEDED,
                     finished_at=record["finished_at"],
                     edited_at=record.get("edited_at"),
+                    written_out=record.get("written_out", False),
                     punctuation_error=record.get("punctuation_error"),
                     revision=record.get("revision", 0),
                     transcript=_without_empty_speakers(Transcript.from_dict(record["transcript"])),
                     speaker_voiceprints={
                         sid: Voiceprint.from_json(data) for sid, data in record.get("speaker_voiceprints", {}).items()
                     },
+                    voiceprint_model=record.get("voiceprint_model"),
+                    stored_bytes=len(content),
                 )
+                self._jobs[job.id] = job
                 restored += 1
             except (OSError, ValueError, KeyError, TypeError):
                 bad = path.with_suffix(".bad")
@@ -247,6 +326,52 @@ class JobQueue:
             log.info("刪除 %d 筆過期的辨識結果", expired)
         if restored:
             log.info("已載入 %d 筆保存的辨識結果", restored)
+        if self._speakers is not None:
+            self._settle_voiceprint_models(self._speakers)
+
+    def _settle_voiceprint_models(self, speakers: SpeakerService) -> None:
+        lengths = {
+            job.id: next(iter(job.speaker_voiceprints.values())).length
+            for job in sorted(self._jobs.values(), key=lambda j: j.created_at, reverse=True)
+            if job.speaker_voiceprints
+        }
+        if not lengths:
+            return
+        model, voices = speakers.voiceprint_model, speakers.voices
+        known = next((length for jid, length in lengths.items() if self._jobs[jid].voiceprint_model == model), None)
+        if known is not None:
+            voices.expect_length(known)
+        settled = []
+        for job_id, length in lengths.items():
+            job = self._jobs[job_id]
+            if job.voiceprint_model is not None or voices.vector_length not in (None, length):
+                continue
+            if voices.vector_length is None:
+                voices.expect_length(length)
+            job.voiceprint_model = model
+            settled.append(job)
+        if settled:
+            log.info("%d 筆舊版留下的辨識結果補上目前的聲紋模型 %s", len(settled), model)
+            threading.Thread(target=self._write_all, args=(settled,), name="voiceprint-models", daemon=True).start()
+
+    def _write_all(self, jobs: list[Job]) -> None:
+        for job in jobs:
+            if self._stopping:
+                return
+            try:
+                with job.lock:
+                    if not job.removed:
+                        self._write(job)
+            except OSError as exc:
+                log.warning("無法更新工作 %s 保存的結果，下次啟動會再試：%s", job.id, exc)
+
+    def _usable_voiceprints(self, job: Job) -> dict[str, Voiceprint]:
+        if self._speakers is None or not job.speaker_voiceprints:
+            return job.speaker_voiceprints
+        if job.voiceprint_model not in (None, self._speakers.voiceprint_model):
+            return {}
+        length = self._speakers.voices.vector_length
+        return {sid: v for sid, v in job.speaker_voiceprints.items() if length in (None, v.length)}
 
     def reserve(self) -> None:
         with self._cond:
@@ -353,9 +478,14 @@ class JobQueue:
                     "segments": len(j.transcript.segments) if j.transcript is not None else None,
                     "owner": j.owner,
                     "mine": j.owner == viewer.id,
+                    "shared": j.shared and (viewer.admin or j.owner == viewer.id),
                 }
                 for j in jobs
             ]
+
+    def shared_count(self, owner: str) -> int:
+        with self._cond:
+            return sum(1 for j in self._jobs.values() if j.owner == owner and j.shared)
 
     def stats(self) -> JobStats:
         with self._cond:
@@ -388,6 +518,7 @@ class JobQueue:
                     job.audio_path.unlink(missing_ok=True)
                 except OSError as exc:
                     log.warning("無法刪除工作 %s 的錄音：%s", job_id, exc)
+                self._trim(job)
                 log.info("工作 %s 已取消", job_id)
                 return True
             if job.cancel_requested:
@@ -404,27 +535,37 @@ class JobQueue:
         return True
 
     def share(self, job_id: str, public: bool, shared_with: frozenset[str]) -> Job | None:
-        with self._cond:
-            job = self._jobs.get(job_id)
-            if job is None:
+        job = self.get(job_id)
+        if job is None:
+            return None
+        with job.lock:
+            with self._cond:
+                if job.removed:
+                    return None
+                saved = job.transcript is not None and job.status is JobStatus.SUCCEEDED
+                unwritten = saved and not job.stored_bytes
+                if (job.public, job.shared_with) == (public, shared_with) and not unwritten:
+                    return job
+                if not saved:
+                    job.public, job.shared_with = public, shared_with
+            if saved and not self._save(job, public=public, shared_with=shared_with):
                 return None
-            before = (job.public, job.shared_with)
-            job.public, job.shared_with = public, shared_with
-            if job.transcript is not None and job.status is JobStatus.SUCCEEDED:
-                try:
-                    self._persist(job)
-                except BaseException:
-                    job.public, job.shared_with = before
-                    raise
         log.info("工作 %s 的分享設定改成：%s，指定 %d 人", job_id, "公開" if public else "不公開", len(shared_with))
         return job
 
-    def _drop(self, job: Job) -> None:
+    def _forget(self, job: Job) -> None:
+        job.removed = True
         self._jobs.pop(job.id, None)
+
+    def _delete_result(self, job: Job) -> None:
         try:
             self._result_path(job.id).unlink(missing_ok=True)
         except OSError:
             log.exception("無法刪除工作 %s 的結果", job.id)
+
+    def _drop(self, job: Job) -> None:
+        self._forget(job)
+        self._delete_result(job)
 
     def remove_owner(self, owner: str) -> None:
         with self._cond:
@@ -438,46 +579,46 @@ class JobQueue:
                 if job.finished_at is not None:
                     job.audio_path.unlink(missing_ok=True)
                     self._result_path(job.id).unlink(missing_ok=True)
-                    self._jobs.pop(job.id, None)
+                    self._forget(job)
         if owned:
             log.info("刪除使用者 %s 的 %d 筆工作", owner, len(owned))
 
     def _finished(self, job_id: str) -> Job:
         job = self._jobs.get(job_id)
         if job is None or job.transcript is None:
-            raise SpeakerNotFound("找不到這個工作的辨識結果，可能已過期")
+            raise SpeakerNotFound(_RESULT_GONE)
         return job
 
-    def _update_speaker(self, job: Job, speaker_id: str, **changes) -> None:
+    @contextmanager
+    def _editing(self, job_id: str) -> Iterator[Job]:
+        with self._cond:
+            job = self._finished(job_id)
+        with job.lock:
+            with self._cond:
+                self._finished(job_id)
+            yield job
+
+    def _update_speaker(self, job: Job, speaker_id: str, **changes: object) -> None:
         speakers = job.transcript.speakers or []
         if not any(s.id == speaker_id for s in speakers):
             raise SpeakerNotFound(f"這個工作沒有說話者 {speaker_id}")
         updated = [replace(s, **changes) if s.id == speaker_id else s for s in speakers]
-        self._change(job, replace(job.transcript, speakers=updated), job.edited_at)
+        if updated != speakers:
+            self._change(job, replace(job.transcript, speakers=updated), job.edited_at)
 
     def _change(self, job: Job, transcript: Transcript, edited_at: float | None) -> None:
-        self._store(job, transcript, job.revision + 1, edited_at)
-
-    def _store(self, job: Job, transcript: Transcript, revision: int, edited_at: float | None) -> None:
-        before = (job.transcript, job.revision, job.edited_at)
-        job.transcript, job.revision, job.edited_at = transcript, revision, edited_at
-        try:
-            self._persist(job)
-        except BaseException:
-            job.transcript, job.revision, job.edited_at = before
-            raise
+        if not self._save(job, transcript=transcript, revision=job.revision + 1, edited_at=edited_at):
+            raise SpeakerNotFound(_RESULT_GONE)
 
     def rename_speaker(self, job_id: str, speaker_id: str, name: str) -> Job:
-        with self._cond:
-            job = self._finished(job_id)
+        with self._editing(job_id) as job:
             if job.transcript.speaker_name(speaker_id) != name:
                 self._update_speaker(job, speaker_id, name=name, voice_id=None, similarity=None)
                 log.info("工作 %s 替說話者 %s 改名（第 %d 版）", job.id, speaker_id, job.revision)
             return job
 
     def edit_segment(self, job_id: str, index: int, text: str) -> Job:
-        with self._cond:
-            job = self._finished(job_id)
+        with self._editing(job_id) as job:
             segments = job.transcript.segments
             if not 0 <= index < len(segments):
                 raise SegmentNotFound(f"這個工作沒有第 {index + 1} 段字幕")
@@ -491,8 +632,7 @@ class JobQueue:
     def replace_transcript(
         self, job_id: str, revision: int, segments: list[Segment], speakers: list[Speaker] | None
     ) -> Job:
-        with self._cond:
-            job = self._finished(job_id)
+        with self._editing(job_id) as job:
             if revision != job.revision:
                 log.info("工作 %s 的修改未儲存：送來的是第 %d 版，目前是第 %d 版", job.id, revision, job.revision)
                 raise RevisionConflict("這份字幕已經在別的地方改過，請重新載入後再編輯")
@@ -522,9 +662,11 @@ class JobQueue:
         with self._cond:
             job = self._finished(job_id)
             name = job.transcript.speaker_name(speaker_id)
-            voiceprint = job.speaker_voiceprints.get(speaker_id)
+            voiceprint = self._usable_voiceprints(job).get(speaker_id)
             if name is None:
                 raise SpeakerNotFound(f"這個工作沒有說話者 {speaker_id}")
+            if voiceprint is None and speaker_id in job.speaker_voiceprints:
+                raise SpeakerNotFound("這份結果的聲紋是別的聲紋模型產生的，無法記住聲音；請重新辨識這段錄音")
             if voiceprint is None:
                 raise SpeakerNotFound("這位說話者沒有聲紋（手動新增的說話者，或改版前產生的結果），無法記住聲音")
             return name, voiceprint
@@ -534,24 +676,34 @@ class JobQueue:
             return list(self._finished(job_id).speaker_voiceprints.values())
 
     def link_voice(self, job_id: str, speaker_id: str, voice_id: str) -> Job:
-        with self._cond:
-            job = self._finished(job_id)
+        with self._editing(job_id) as job:
             self._update_speaker(job, speaker_id, voice_id=voice_id, similarity=None)
             log.info("工作 %s 的說話者 %s 對應到語者庫的 %s", job.id, speaker_id, voice_id)
             return job
 
+    def mark_written_out(self, job_id: str) -> None:
+        try:
+            with self._editing(job_id) as job:
+                if not job.written_out:
+                    self._save(job, written_out=True)
+        except SpeakerNotFound:
+            return
+        except OSError as exc:
+            log.warning("無法記下工作 %s 已經寫出檔案：%s", job_id, exc)
+
     def forget_voice(self, voice_id: str) -> None:
         with self._cond:
-            affected = 0
-            for job in self._jobs.values():
-                speakers = (job.transcript.speakers if job.transcript is not None else None) or []
-                linked = sum(1 for speaker in speakers if speaker.voice_id == voice_id)
-                if linked:
-                    updated = [
-                        replace(s, voice_id=None, similarity=None) if s.voice_id == voice_id else s for s in speakers
-                    ]
-                    self._store(job, replace(job.transcript, speakers=updated), job.revision, job.edited_at)
-                    affected += linked
+            linked = [job for job in self._jobs.values() if _speakers_of(job, voice_id)]
+        affected = 0
+        for job in linked:
+            with job.lock:
+                count = _speakers_of(job, voice_id)
+                updated = [
+                    replace(s, voice_id=None, similarity=None) if s.voice_id == voice_id else s
+                    for s in job.transcript.speakers or []
+                ]
+                if count and self._save(job, transcript=replace(job.transcript, speakers=updated)):
+                    affected += count
         if affected:
             log.info("語者庫刪除 %s 後，%d 位說話者不再對應到它", voice_id, affected)
 
@@ -597,7 +749,7 @@ class JobQueue:
                         {"start": s.start, "end": s.end, "text": s.text, "speaker": s.speaker} for s in t.segments
                     ],
                     "speakers": [asdict(s) for s in t.speakers] if t.speakers is not None else None,
-                    "voiceprint_speakers": sorted(job.speaker_voiceprints),
+                    "voiceprint_speakers": sorted(self._usable_voiceprints(job)),
                     "speakers_error": t.speakers_error,
                     "audio_seconds": t.audio_seconds,
                     "processing_seconds": t.processing_seconds,
@@ -608,7 +760,7 @@ class JobQueue:
         cutoff = time.time() - self._ttl_seconds
         expired = [jid for jid, j in self._jobs.items() if j.expired(cutoff)]
         for jid in expired:
-            del self._jobs[jid]
+            self._forget(self._jobs[jid])
             try:
                 self._result_path(jid).unlink(missing_ok=True)
             except OSError:
@@ -727,6 +879,7 @@ class JobQueue:
                 )
         with self._cond:
             job.speaker_voiceprints = voiceprints
+            job.voiceprint_model = self._speakers.voiceprint_model
         return labelled
 
     def _apply_glossary(self, job: Job, transcript: Transcript) -> Transcript:
@@ -806,6 +959,8 @@ class JobQueue:
                     self._record_finished(job)
                     if job.discard:
                         self._drop(job)
+                    else:
+                        self._trim(job)
 
     def _process(self, job: Job) -> None:
         started = time.perf_counter()
@@ -824,6 +979,7 @@ class JobQueue:
                 job.hotwords,
                 functools.partial(self._set_stage, job),
                 functools.partial(self._set_progress, job),
+                lambda: job.cancel_requested,
             )
             transcript = self._apply_glossary(job, transcript)
             if job.punctuation and not self._stopping:
@@ -840,6 +996,7 @@ class JobQueue:
                     job.status = JobStatus.CANCELLED
                 else:
                     job.transcript = transcript
+                    job.finished_at = time.time()
                     job.status = JobStatus.SUCCEEDED
             if job.status is JobStatus.SUCCEEDED:
                 log.info(
@@ -871,18 +1028,24 @@ class JobQueue:
                 log.warning("工作 %s 的暫存音訊 %s 刪不掉：%s", job.id, job.audio_path.name, exc)
             with self._cond:
                 self._active_run = None
-                job.finished_at = time.time()
+                if job.finished_at is None:
+                    job.finished_at = time.time()
                 job.stage = None
                 job.speakers_progress = None
         if job.status is JobStatus.CANCELLED:
             log.info("工作 %s 已取消", job.id)
         if job.status is JobStatus.SUCCEEDED:
             try:
-                with self._cond:
+                with job.lock:
                     if not job.discard:
-                        self._persist(job)
+                        self._save(job)
             except Exception:
                 log.exception("工作 %s 的結果無法寫入磁碟，服務重新啟動後會遺失", job.id)
+
+
+def _speakers_of(job: Job, voice_id: str) -> int:
+    speakers = (job.transcript.speakers if job.transcript is not None else None) or []
+    return sum(1 for speaker in speakers if speaker.voice_id == voice_id)
 
 
 def _without_empty_speakers(transcript: Transcript) -> Transcript:
@@ -911,6 +1074,8 @@ def _describe_ranking(ranked: list[Match]) -> str:
 def _check_transcript(segments: list[Segment], speakers: list[Speaker] | None, audio_seconds: float) -> None:
     ids = {s.id for s in speakers or []}
     if speakers is not None:
+        if len(speakers) > _MAX_SPEAKERS:
+            raise TranscriptInvalid(f"說話者最多 {_MAX_SPEAKERS} 位")
         if len(ids) != len(speakers):
             raise TranscriptInvalid("說話者編號重複")
         bad = next((s.id for s in speakers if not _SPEAKER_ID.fullmatch(s.id)), None)

@@ -11,7 +11,7 @@ from tests.test_jobs import FakeInference, _queue, _submit, _wait
 
 
 class _FailingInference(FakeInference):
-    def transcribe(self, job_id, model_id, audio_path, hotwords, on_stage, on_progress):
+    def transcribe(self, job_id, model_id, audio_path, hotwords, on_stage, on_progress, cancelled):
         raise InferenceError("模型壞了")
 
 

@@ -164,6 +164,25 @@ svg {
   height: 100dvh;
 }
 
+.app:has(> .service-alert:not([hidden])) {
+  grid-template-rows: auto auto auto minmax(0, 1fr) auto;
+}
+
+.service-alert {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 12px;
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--error);
+  background: var(--surface);
+}
+
+.service-alert p {
+  flex: 1 1 16rem;
+  color: var(--error);
+}
+
 .toolbar {
   display: flex;
   flex-wrap: wrap;
@@ -1091,6 +1110,11 @@ th.c-num {
   font-variant-numeric: tabular-nums;
 }
 
+.job-shared {
+  color: var(--accent);
+  font-weight: 600;
+}
+
 .job-status {
   grid-area: status;
   color: var(--muted);
@@ -1128,7 +1152,7 @@ th.c-num {
 }
 
 .speaker-merge {
-  max-width: 5.5rem;
+  width: 5.5rem;
   min-height: 1.5rem;
   padding: 0 2px;
   border: 1px solid transparent;
@@ -1356,6 +1380,23 @@ body.is-dragover::after {
   font-family: var(--mono);
 }
 
+.new-token-after {
+  margin-top: 8px;
+}
+
+.new-token-hold {
+  margin-bottom: 6px;
+  color: var(--error);
+}
+
+#account-upload-note:empty {
+  display: none;
+}
+
+.new-token-after:empty {
+  display: none;
+}
+
 .user-form {
   display: flex;
   flex-wrap: wrap;
@@ -1406,11 +1447,22 @@ body.is-dragover::after {
   background: var(--backdrop);
 }
 
-body.locked > :not(#login-dialog):not(#announcer) {
+body.locked > :not(#login-dialog, #hold-dialog, #announcer) {
   visibility: hidden;
 }
 
+body.locked.token-held > #account-dialog {
+  visibility: visible;
+}
+
+.token-held > #account-dialog > .dialog-body > :not(#new-token, #account-status) {
+  display: none;
+}
+
 .logout-pending {
+  display: grid;
+  justify-items: start;
+  gap: 12px;
   max-width: 32rem;
   margin: 20vh auto 0;
   padding: 0 16px;
@@ -1460,6 +1512,36 @@ body.locked > :not(#login-dialog):not(#announcer) {
   margin-top: 16px;
   padding-top: 12px;
   border-top: 1px solid var(--line-soft);
+}
+
+.about-cat {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-top: 12px;
+}
+
+.cat-btn {
+  flex: none;
+  padding: 4px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+}
+
+.cat-btn:hover {
+  background: var(--hover);
+}
+
+.cat-btn img {
+  display: block;
+}
+
+.about-cat .dialog-note {
+  flex: 1;
+  align-content: center;
+  min-width: 0;
+  min-height: 4.35em;
 }
 
 .voice-list {
@@ -1661,6 +1743,16 @@ body.locked > :not(#login-dialog):not(#announcer) {
     height: auto;
     min-height: 100dvh;
     grid-template-rows: auto auto 1fr auto;
+  }
+
+  .app:has(> .service-alert:not([hidden])) {
+    grid-template-rows: auto auto auto 1fr auto;
+  }
+
+  .service-alert {
+    position: sticky;
+    top: 0;
+    z-index: 3;
   }
 
   .workspace {

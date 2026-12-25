@@ -20,6 +20,8 @@
 
 權杖只會送到 `ASR_HOST`、`ASR_PORT` 指定的服務。`--url` 的主機與埠和這兩個變數不同時，命令列工具不帶權杖；比對時 `127.0.0.1`、`localhost`、`::1`、`0.0.0.0` 都算同一台。這樣即使 `--url` 打錯或被換成別的主機，權杖也不會送出去。
 
+服務在這台電腦上時，命令列工具與 MCP server 先確認對方認得權杖，才把權杖送出去，免得服務沒開時送給占用同一個埠的程式。0.7.31 以前的服務沒有這項確認，會要求先更新服務。訊息說明沒有送出權杖時，照訊息更新 ListenMiao、換成目前的權杖，或關掉占用埠的程式。
+
 - 連到別台電腦上有權杖的服務：把 `ASR_HOST`、`ASR_PORT` 設成那台服務的位址與埠，`ASR_ACCESS_TOKEN`（或 `ASR_AGENT_TOKEN`）設成自己在那個服務的權杖，不要用 `--url`。
 - 服務在 HTTPS 後面（例如 `tailscale serve`）：只在那一次執行同時設定 `ASR_HOST`、`ASR_PORT`（網址裡的主機與埠，沒寫埠時是 `443`）並加上 `--url https://…`。不要把這組主機與埠寫進 shell 設定檔或 MCP 設定：沒有 `--url` 時一律用 `http://` 連線，權杖會以明文送出。MCP server 沒有 `--url`，一律用 `http://` 連線，連不了 HTTPS 後面的服務。
 - 終端機裡已經設定的變數優先於 `--env-file .env` 的值，設成空的也算。`ASR_HOST` 或 `ASR_PORT` 沒設定或是空的時，命令列工具與 MCP server 會停下來說明，不會送出任何東西。
@@ -60,9 +62,9 @@ uv run --no-sync --env-file .env python -m app.cli transcribe 週會.m4a 訪談.
 | `status` | 服務網址、版本與發布日期、硬體設定、各模型的狀態、錄音會送到哪裡（見下方）與實測速度（每秒音訊要花幾秒）、分辨說話者與自動標點是否可用、上傳上限 |
 | `cancel 工作id` | 取消自己排隊中或處理中的工作；管理員能取消任何人的 |
 | `rename 工作id S1=王小明 [S2=陳美玲…]` | 替自己工作的說話者改名，會解除這位說話者和語者庫的對應；改名不會延長工作的保留時間（只有修改逐字稿文字才會） |
-| `render 工作id 影片 [--output 檔案]` | 把目前的字幕燒進原始影片（長度要相差 2 秒以內），完成後下載 MP4；沒給 `--output` 時寫在影片旁邊，例如 `週會-字幕.mp4` |
+| `render 工作id 影片 [--output 檔案]` | 把目前的字幕燒進原始影片（長度要相差 2 秒以內），完成後下載 MP4；沒給 `--output` 時寫在影片旁邊，檔名是影片檔名加上 `-字幕`，例如 `週會-字幕.mp4`，檔案已經存在就停下來，不覆蓋。`--output` 指定的檔案已經存在時會覆蓋 |
 | `glossary [--set 檔案]` | 印出自己的詞彙表（熱詞與取代規則）的 JSON；`--set` 用 UTF-8 的 JSON 檔整份取代 |
-| `voices list`、`voices remember 工作id S1`、`voices forget 語者id` | 列出語者庫、以目前的名字記住自己工作裡說話者的聲音、從語者庫刪除（只有第一個記住的人或管理員能刪除）。這段聲音比較像語者庫裡的另一個人，或和別人記住的同名聲音不像時，`remember` 會停下來說明；確定是本人再加 `--force` |
+| `voices list`、`voices remember 工作id S1`、`voices forget 語者id` | 列出語者庫、以目前的名字記住自己工作裡說話者的聲音、從語者庫刪除（只有第一個記住的人或管理員能刪除）。這段聲音比較像語者庫裡的另一個人，或和別人記住的同名聲音不像時，`remember` 會停下來說明。前一種情況確定是本人時再加 `--force`；後一種請換一個名字，只有管理員能用 `--force` 加進去 |
 
 `transcribe` 的參數：
 
@@ -201,7 +203,7 @@ Skill 只是教 AI 怎麼操作服務，要先照 [README](../README.md#快速�
 用 [`skills`](https://github.com/vercel-labs/skills) 指令一行安裝，它會偵測你電腦上的 AI 工具並放到對應的資料夾：
 
 ```bash
-bunx skills@1.8.0 add Scorpio-meow/ListenMiao@v0.7.31 --skill listenmiao -g
+bunx skills@1.8.0 add Scorpio-meow/ListenMiao@v0.7.32 --skill listenmiao -g
 ```
 
 - 指令裡的 `@v版本` 固定裝那個發布版的 Skill，不會裝到 `main` 上還沒發布的修改（[`skills` 的說明](https://github.com/vercel-labs/skills/blob/main/docs/commands.md)：`owner/repo@v1.2.3` 釘住 tag）。`skills@1.8.0` 同時固定 `skills` 指令本身的版本：1.8.0 是第一個把 `owner/repo@v1.2.3` 當成 git tag 來 checkout 的版本，更舊的版本會忽略 tag、裝 `main` 的最新內容（[vercel-labs/skills#2527](https://github.com/vercel-labs/skills/pull/2527)，已對照 1.8.0 的原始碼確認）。要改用更新的 `skills`，先確認它仍有這個行為。
@@ -263,7 +265,7 @@ Copy-Item -Recurse -Force skills\listenmiao "$TARGET\"
 沒有專案資料夾的話，先只下載這個發布版的 Skill 資料夾（`--branch` 後面是發布版的標籤），再到 `listenmiao-skill` 資料夾執行上面的指令：
 
 ```bash
-git clone --depth 1 --branch v0.7.31 --filter=blob:none --sparse https://github.com/Scorpio-meow/ListenMiao.git listenmiao-skill
+git clone --depth 1 --branch v0.7.32 --filter=blob:none --sparse https://github.com/Scorpio-meow/ListenMiao.git listenmiao-skill
 git -C listenmiao-skill sparse-checkout set skills/listenmiao
 ```
 
@@ -276,13 +278,13 @@ git -C listenmiao-skill sparse-checkout set skills/listenmiao
 - **GitHub CLI**（2.90 以上，`gh skill` 目前是 public preview）：`--agent` 的值和上表的 `-a` 相同；`--pin` 固定裝這個發布版（[`gh skill install`](https://cli.github.com/manual/gh_skill_install)），`gh skill update` 會略過釘住的 Skill。
 
   ```bash
-  gh skill install Scorpio-meow/ListenMiao listenmiao --pin v0.7.31 --agent claude-code --scope user
+  gh skill install Scorpio-meow/ListenMiao listenmiao --pin v0.7.32 --agent claude-code --scope user
   ```
 
 - **OpenAI Codex**：在 Codex 輸入
 
   ```text
-  $skill-installer install https://github.com/Scorpio-meow/ListenMiao/tree/v0.7.31/skills/listenmiao
+  $skill-installer install https://github.com/Scorpio-meow/ListenMiao/tree/v0.7.32/skills/listenmiao
   ```
 
   Codex 預設在沙箱裡執行指令、不開網路，連到服務時會先請你核准。想一律允許，在 `~/.codex/config.toml` 加上：
@@ -299,7 +301,7 @@ git -C listenmiao-skill sparse-checkout set skills/listenmiao
   gemini skills install skills/listenmiao
   ```
 
-- **Kiro**：Kiro 面板的 **Agent Steering & Skills** → **+** → **Import a skill** → **GitHub**，網址要指到 Skill 所在的子資料夾：`https://github.com/Scorpio-meow/ListenMiao/tree/v0.7.31/skills/listenmiao`。
+- **Kiro**：Kiro 面板的 **Agent Steering & Skills** → **+** → **Import a skill** → **GitHub**，網址要指到 Skill 所在的子資料夾：`https://github.com/Scorpio-meow/ListenMiao/tree/v0.7.32/skills/listenmiao`。
 
 Claude 應用程式（網頁版、桌面版）與 ChatGPT 的 Skill 在雲端的沙箱執行，連不到你電腦上的服務，錄音也得先上傳到雲端，所以不適用；請在自己的電腦上用 Claude Code、Codex 等工具。
 

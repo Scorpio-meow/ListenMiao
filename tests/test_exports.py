@@ -1,10 +1,13 @@
 import json
+import threading
+import time
 import unicodedata
 from dataclasses import replace
 
 import pytest
 
-from app.exports import ExportContext, render, text_columns, wrap_line
+from app import exports as exports_module
+from app.exports import ExportBusy, ExportContext, render, render_in_turn, text_columns, wrap_line
 from app.transcript import Segment, Speaker, Transcript
 
 CONTEXT = ExportContext(title="會議.m4a", font="Microsoft JhengHei", video_size=None)
@@ -263,3 +266,135 @@ def test_every_format_character_is_treated_as_invisible():
     hidden = "".join(map(chr, (0x34F, 0x115F, 0x3164, 0xFFA0, 0x2800, 0x180B, 0xE0080, 0xE01F0, 0xFFFE, 0x1FFFF)))
     formats = "".join(chr(code) for code in range(0x110000) if unicodedata.category(chr(code)) in ("Cc", "Cf"))
     assert visible(f"看{hidden}{formats}得見") == "看得見"
+
+
+def test_wrapping_a_long_line_measures_it_only_a_few_times(monkeypatch):
+    fills = []
+    measure = exports_module._line_starts
+
+    def counted(sizes, limit):
+        fills.append(limit)
+        return measure(sizes, limit)
+
+    monkeypatch.setattr(exports_module, "_line_starts", counted)
+    lines = wrap_line("字" * 3000, 4000)
+    assert [len(line) for line in lines] == [1500, 1500]
+    assert len(fills) <= 14
+
+
+def test_wrapping_picks_the_narrowest_width_that_keeps_the_line_count():
+    text = "最近 KOIZUMI 他們家的無線離子夾出第二代了，用起來超滑順不會卡頭髮「真的」很好用"
+    for limit in range(14, 60):
+        atoms = exports_module._atoms(text, limit)
+        sizes = [(int(spaced), text_columns(atom)) for spaced, atom in atoms]
+        fewest = len(exports_module._line_starts(sizes, limit))
+        widest_atom = max(size for _, size in sizes)
+        narrowest = next(
+            w for w in range(widest_atom, limit + 1) if len(exports_module._line_starts(sizes, w)) == fewest
+        )
+        lines = wrap_line(text, limit)
+        assert len(lines) == fewest
+        assert max(text_columns(line) for line in lines) <= narrowest
+
+
+def _export(account: str) -> str | bytes:
+    return render_in_turn(account, _with_speakers(), "txt", CONTEXT)
+
+
+def test_one_account_runs_one_export_at_a_time_and_leaves_room_for_the_others(monkeypatch):
+    started, release = threading.Semaphore(0), threading.Event()
+
+    def slow(transcript, *_args):
+        if transcript is None:
+            started.release()
+            release.wait(5)
+        return "done"
+
+    monkeypatch.setattr(exports_module, "render", slow)
+    results = []
+    threads = [
+        threading.Thread(target=lambda: results.append(render_in_turn("alice", None, "txt", CONTEXT)), daemon=True)
+        for _ in range(exports_module._MAX_ACCOUNT_EXPORTS)
+    ]
+    for thread in threads:
+        thread.start()
+    try:
+        assert started.acquire(timeout=5)
+        deadline = time.monotonic() + 5
+        while len(exports_module._turns._waiting) < len(threads) - 1:
+            assert time.monotonic() < deadline
+            time.sleep(0.01)
+        assert not started.acquire(timeout=0.1)
+        with pytest.raises(ExportBusy, match="這個帳號同時匯出的份數太多"):
+            _export("alice")
+        bob = threading.Thread(target=lambda: results.append(_export("bob")), daemon=True)
+        bob.start()
+        bob.join(3)
+        assert results == ["done"]
+    finally:
+        release.set()
+        for thread in threads:
+            thread.join(5)
+    assert results == ["done"] * (len(threads) + 1)
+    assert not exports_module._turns._waiting
+    assert not exports_module._turns._running
+
+
+def test_a_failed_export_gives_its_place_back(monkeypatch):
+    def broken(*_args):
+        raise ValueError("壞掉的逐字稿")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(exports_module, "render", broken)
+        for _ in range(exports_module._MAX_ACCOUNT_EXPORTS + 1):
+            with pytest.raises(ValueError, match="壞掉的逐字稿"):
+                _export("alice")
+    assert _export("alice") == render(_with_speakers(), "txt", CONTEXT)
+
+
+def test_only_a_few_exports_run_and_wait_at_the_same_time(monkeypatch):
+    started, release = threading.Semaphore(0), threading.Event()
+    running, most = [], []
+
+    def slow(*_args):
+        running.append(1)
+        most.append(len(running))
+        started.release()
+        release.wait(5)
+        running.pop()
+        return "done"
+
+    monkeypatch.setattr(exports_module, "render", slow)
+    admitted = exports_module._MAX_RUNNING_EXPORTS + exports_module._MAX_WAITING_EXPORTS
+    results = []
+    threads = [
+        threading.Thread(target=lambda user=user: results.append(_export(f"user{user}")), daemon=True)
+        for user in range(admitted)
+    ]
+    for thread in threads:
+        thread.start()
+    try:
+        for _ in range(exports_module._MAX_RUNNING_EXPORTS):
+            assert started.acquire(timeout=5)
+        deadline = time.monotonic() + 5
+        while len(exports_module._turns._waiting) < exports_module._MAX_WAITING_EXPORTS:
+            assert time.monotonic() < deadline
+            time.sleep(0.01)
+        with pytest.raises(ExportBusy, match="請稍後再試"):
+            _export("another")
+    finally:
+        release.set()
+        for thread in threads:
+            thread.join(5)
+    assert results == ["done"] * admitted
+    assert max(most) == exports_module._MAX_RUNNING_EXPORTS
+    assert _export("another") == "done"
+
+
+@pytest.mark.parametrize("fmt", ["txt", "srt", "vtt", "ass", "md", "docx", "json"])
+def test_exports_look_up_each_speaker_name_once(monkeypatch, fmt):
+    def refuse(self, speaker_id):
+        raise AssertionError("逐段搜尋說話者清單")
+
+    monkeypatch.setattr(Transcript, "speaker_name", refuse)
+    assert render(_with_speakers(), fmt, CONTEXT)

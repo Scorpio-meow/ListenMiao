@@ -368,3 +368,144 @@ def test_a_failed_render_reports_no_tool_output(tmp_path, monkeypatch):
     assert render.status == "failed"
     assert "secret" not in render.error
     assert "原因記在服務日誌" in render.error
+
+
+def _burning(tmp_path, monkeypatch, script: str, seconds: float = 1.0, **options):
+    monkeypatch.setattr(renders_module, "_CHECK_SECONDS", 0.05, raising=False)
+    queue = RenderQueue(tmp_path / "renders", tmp_path, 1, 60, 10.0, FRAME_PIXELS, **options)
+    monkeypatch.setattr(queue, "_command", lambda: [sys.executable, "-c", script])
+    queue.start()
+    render_id, directory = queue.new_directory()
+    (directory / SOURCE_NAME).write_bytes(b"video")
+    return queue, queue.submit(render_id, directory, "job", "subtitles", "video.mp4", seconds, "admin")
+
+
+def _free_disk(monkeypatch, *free: int) -> None:
+    readings = list(free)
+
+    def usage(_path):
+        return SimpleNamespace(free=readings.pop(0) if len(readings) > 1 else readings[0])
+
+    monkeypatch.setattr("shutil.disk_usage", usage)
+
+
+@pytest.mark.parametrize(
+    "script",
+    [
+        "import sys; open('output.mp4', 'wb').write(b'half'); sys.exit(1)",
+        "import time; open('output.mp4', 'wb').write(b'half'); print('ready', flush=True); time.sleep(60)",
+    ],
+)
+def test_an_unfinished_video_is_deleted_when_burning_fails(tmp_path, monkeypatch, script):
+    monkeypatch.setattr(renders_module, "PROBE_TIMEOUT_SECONDS", 0)
+    _, burned = _burning(tmp_path, monkeypatch, script, seconds=0.2)
+    _wait(lambda: burned.done)
+    assert burned.status == "failed"
+    assert not burned.output.exists()
+    assert not (burned.directory / SOURCE_NAME).exists()
+
+
+def test_an_unfinished_video_is_deleted_when_burning_cannot_run(tmp_path, monkeypatch):
+    queue = RenderQueue(tmp_path / "renders", tmp_path, 1, 60, 10.0, FRAME_PIXELS)
+
+    def broken(render, *_args):
+        render.output.write_bytes(b"half")
+        raise OSError("讀不到輸出")
+
+    monkeypatch.setattr(queue, "_render", broken)
+    queue.start()
+    render_id, directory = queue.new_directory()
+    burned = queue.submit(render_id, directory, "job", "subtitles", "video.mp4", 1.0, "admin")
+    _wait(lambda: burned.done)
+    assert burned.status == "failed"
+    assert not burned.output.exists()
+    assert queue.stats().finished == {"failed": 1}
+
+
+def test_a_tool_that_is_still_running_when_burning_breaks_is_stopped(tmp_path, monkeypatch):
+    def broken(*_args):
+        raise RuntimeError("無法建立執行緒")
+
+    monkeypatch.setattr(RenderQueue, "_supervise", property(broken), raising=False)
+    started = []
+    real = subprocess.Popen
+
+    def popen(*args, **options):
+        started.append(real(*args, **options))
+        return started[-1]
+
+    monkeypatch.setattr(renders_module.subprocess, "Popen", popen)
+    _, burned = _burning(tmp_path, monkeypatch, "import time; time.sleep(60)")
+    _wait(lambda: burned.done)
+    assert burned.status == "failed"
+    assert started[0].poll() is not None
+
+
+def test_an_unfinished_video_is_deleted_when_burning_is_cancelled(tmp_path, monkeypatch):
+    script = "import time; open('output.mp4', 'wb').write(b'half'); time.sleep(60)"
+    queue, burned = _burning(tmp_path, monkeypatch, script)
+    _wait(burned.output.exists)
+    assert queue.cancel(burned.id)
+    _wait(lambda: burned.done)
+    assert burned.status == "cancelled"
+    assert not burned.directory.exists()
+
+
+def test_a_video_growing_past_the_limit_is_stopped_and_deleted(tmp_path, monkeypatch):
+    script = "import time; open('output.mp4', 'wb').write(bytes(5000)); time.sleep(60)"
+    _, burned = _burning(tmp_path, monkeypatch, script, max_upload_bytes=1000)
+    _wait(lambda: burned.done)
+    assert burned.status == "failed"
+    assert "超過上限" in burned.error
+    assert not burned.output.exists()
+
+
+def test_a_video_cut_short_by_the_size_limit_is_a_failure(tmp_path, monkeypatch):
+    script = "open('output.mp4', 'wb').write(bytes(4000))"
+    _, burned = _burning(tmp_path, monkeypatch, script, max_upload_bytes=1000)
+    _wait(lambda: burned.done)
+    assert burned.status == "failed"
+    assert "超過上限" in burned.error
+    assert not burned.output.exists()
+
+
+def test_ffmpeg_output_that_reaches_the_size_limit_is_not_offered(tmp_path):
+    source = "testsrc2=size=640x480:rate=25:duration=4"
+    queue = RenderQueue(tmp_path / "renders", tmp_path, 1, 60, 10.0, FRAME_PIXELS, max_upload_bytes=20_000)
+    command = queue._command()
+    assert int(command[command.index("-fs") + 1]) == 80_000
+    queue.start()
+    render_id, directory = queue.new_directory()
+    made = [imageio_ffmpeg.get_ffmpeg_exe(), *QUIET, "-f", "lavfi", "-i", source, "-c:v", "libx264", "-f", "mp4"]
+    subprocess.run([*made, str(directory / SOURCE_NAME)], check=True)
+    transcript = Transcript("字幕", [Segment(0.0, 1.0, "字幕", None)], 4.0, 0.1, None, None)
+    subtitles = render(transcript, "ass", ExportContext("影片.mp4", "Microsoft JhengHei", (640, 480)))
+    burned = queue.submit(render_id, directory, "job", subtitles, "video.mp4", 4.0, "admin")
+    deadline = time.monotonic() + 60
+    while not burned.done:
+        assert time.monotonic() < deadline
+        time.sleep(0.05)
+    assert burned.status == "failed"
+    assert "超過上限" in burned.error
+
+
+def test_burning_does_not_start_when_the_disk_is_almost_full(tmp_path, monkeypatch):
+    _free_disk(monkeypatch, 1000)
+    queue, burned = _burning(tmp_path, monkeypatch, "open('started', 'wb').close()")
+    _wait(lambda: burned.done)
+    assert burned.status == "failed"
+    assert "磁碟剩餘空間" in burned.error
+    assert not (burned.directory / "started").exists()
+    with pytest.raises(renders_module.RenderQueueFull, match="磁碟剩餘空間"):
+        queue.reserve()
+    assert not queue.busy()
+
+
+def test_burning_stops_when_the_disk_runs_low(tmp_path, monkeypatch):
+    _free_disk(monkeypatch, 10**12, 10**12, 1000)
+    script = "import time; open('output.mp4', 'wb').write(b'half'); time.sleep(60)"
+    _, burned = _burning(tmp_path, monkeypatch, script)
+    _wait(lambda: burned.done)
+    assert burned.status == "failed"
+    assert "磁碟剩餘空間" in burned.error
+    assert not burned.output.exists()

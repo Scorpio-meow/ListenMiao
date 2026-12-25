@@ -34,7 +34,7 @@ class SlowInference:
     def __init__(self) -> None:
         self.release = threading.Event()
 
-    def transcribe(self, job_id, model_id, audio_path, hotwords, on_stage, on_progress) -> Transcript:
+    def transcribe(self, job_id, model_id, audio_path, hotwords, on_stage, on_progress, cancelled) -> Transcript:
         on_stage("transcribing")
         self.release.wait(5)
         return Transcript("你好", [Segment(0.0, 1.0, "你好", None)], 1.0, 0.5, None, None)

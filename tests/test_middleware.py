@@ -1,8 +1,11 @@
 import asyncio
+import re
 from types import SimpleNamespace
 
+import pytest
 from starlette.requests import Request
 
+from app.identity import Principal
 from app.main import SecurityHeadersMiddleware, _log_rejection, _warn_weak_settings
 
 
@@ -107,10 +110,11 @@ def test_weak_tokens_and_plain_http_remotes_are_warned_about(caplog):
     with caplog.at_level("WARNING", logger="app.main"):
         _warn_weak_settings(settings, remotes)
     messages = [r.getMessage() for r in caplog.records]
-    assert len(messages) == 2
+    assert len(messages) == 3
     assert messages[0].startswith("ASR_ACCESS_TOKEN 只用了 2 種字元")
     assert "ab" * 12 not in messages[0]
     assert messages[1].startswith("模型 lan 用 http 連到 10.1.2.3")
+    assert messages[2].startswith("模型 local 用 http 連到這台電腦的 127.0.0.1:9001")
 
 
 def _write(origin: bytes | None, host: bytes | None, site: bytes | None = None) -> int:
@@ -198,13 +202,13 @@ def test_an_upload_that_trickles_is_stopped_but_a_slow_one_is_not(monkeypatch):
     from app import main as main_module
 
     async def pieces(size: int) -> int:
-        clock = iter(range(0, 10_000, 30))
+        clock = iter(range(0, 10_000, 15))
         monkeypatch.setattr(main_module, "time", SimpleNamespace(monotonic=lambda: next(clock)))
 
         async def receive():
             return {"type": "http.request", "body": b"x" * size, "more_body": True}
 
-        paced = main_module._until_stalled(receive)
+        paced = main_module._until_stalled(receive, 1_000_000)
         for count in range(100):
             try:
                 await paced()
@@ -230,7 +234,7 @@ def test_waiting_for_a_disconnect_after_the_body_is_not_timed(monkeypatch):
             return {"type": "http.disconnect"}
 
         seen = []
-        patient = main_module._until_stalled(receive)
+        patient = main_module._until_stalled(receive, 1_000_000)
         seen.append((await patient())["type"])
         seen.append((await patient())["type"])
         return seen
@@ -295,3 +299,165 @@ def test_repeated_and_common_phrases_count_as_weak_tokens():
 
     assert weak_token("k3Jq9V_xk3Jq9V_xk3Jq9V_xk3J") is not None
     assert weak_token("CorrectHorseBatteryStaple") is not None
+
+
+def _http(path: str, viewer: str, method: str = "GET") -> dict:
+    return {
+        "type": "http",
+        "method": method,
+        "path": path,
+        "headers": [],
+        "client": ("192.0.2.1", 1),
+        "viewer": Principal(viewer, viewer, agent=False),
+    }
+
+
+async def _nothing() -> dict:
+    return {"type": "http.request", "body": b"", "more_body": False}
+
+
+@pytest.mark.parametrize(
+    ("method", "path", "limit"),
+    [
+        ("GET", "/api/jobs/a", 4),
+        ("GET", "/api/jobs/a/export/ass", 4),
+        ("PATCH", "/api/jobs/a/segments/0", 4),
+        ("PUT", "/api/jobs/a/transcript", 1),
+        ("GET", "/api/voices", 4),
+        ("POST", "/api/jobs", 2),
+        ("POST", "/api/jobs/a/renders", 2),
+        ("GET", "/api/jobs", 9),
+        ("GET", "/api/renders/a/file", 9),
+    ],
+)
+def test_each_user_gets_a_few_large_requests_at_a_time(method, path, limit):
+    from app.main import TurnsMiddleware
+
+    async def run() -> tuple[int, int]:
+        running = {"alice": 0, "bob": 0}
+        release = asyncio.Event()
+
+        async def app(scope, receive, send):
+            running[scope["viewer"].id] += 1
+            await release.wait()
+
+        service = TurnsMiddleware(app, uploads_per_user=2)
+        alice = [asyncio.create_task(service(_http(path, "alice", method), _nothing, None)) for _ in range(9)]
+        bob = asyncio.create_task(service(_http(path, "bob", method), _nothing, None))
+        await asyncio.sleep(0.02)
+        seen = running["alice"], running["bob"]
+        release.set()
+        await asyncio.gather(*alice, bob)
+        assert running["alice"] == 9
+        assert not service.uploads._users and not service.whole_jobs._users
+        return seen
+
+    assert asyncio.run(run()) == (limit, 1)
+
+
+def test_one_user_cannot_line_up_requests_without_end(caplog):
+    from app.main import TurnsMiddleware
+
+    async def run() -> tuple[list[int], list[int]]:
+        release = asyncio.Event()
+
+        async def app(scope, receive, send):
+            await release.wait()
+            await send({"type": "http.response.start", "status": 200, "headers": []})
+            await send({"type": "http.response.body", "body": b"ok"})
+
+        service = TurnsMiddleware(app, uploads_per_user=4)
+        answers = {"alice": [], "bob": []}
+
+        def ask(viewer):
+            async def send(message):
+                if message["type"] == "http.response.start":
+                    answers[viewer].append(message["status"])
+
+            return asyncio.create_task(service(_http("/api/jobs", viewer, "POST"), _nothing, send))
+
+        tasks = [ask("alice") for _ in range(50)] + [ask("bob")]
+        await asyncio.sleep(0.02)
+        refused = list(answers["alice"])
+        release.set()
+        await asyncio.gather(*tasks)
+        return refused, answers["bob"]
+
+    refused, bob = asyncio.run(run())
+    assert refused == [503] * 38
+    assert bob == [200]
+    assert "使用者 alice 同時送出的請求太多" in caplog.text
+
+
+@pytest.mark.parametrize("path", ["/api/jobs/a/segments/0\n", "/api/jobs/a\x00", "/\x7f"])
+def test_a_path_with_control_characters_is_refused(path):
+    assert _start(path=path)["status"] == 400
+
+
+def test_a_reader_that_stops_reading_gives_its_place_back(monkeypatch, caplog):
+    from app import main as main_module
+
+    monkeypatch.setattr(main_module, "_RESPONSE_STALLED_SECONDS", 0.05)
+    whole = bytes(range(256)) * 4096
+
+    async def app(scope, receive, send):
+        await send({"type": "http.response.start", "status": 200, "headers": []})
+        await send({"type": "http.response.body", "body": whole})
+
+    async def read(stuck: bool) -> list[dict]:
+        sent = []
+
+        async def send(message):
+            if stuck and sent:
+                await asyncio.Event().wait()
+            sent.append(message)
+
+        service = main_module.TurnsMiddleware(app, uploads_per_user=1)
+        await service(_http("/api/jobs/a", "alice"), _nothing, send)
+        assert not service.whole_jobs._users
+        return sent
+
+    received = asyncio.run(read(stuck=False))
+    assert b"".join(message.get("body", b"") for message in received) == whole
+    assert [message.get("more_body") for message in received[1:]] == [True] * 3 + [False]
+    assert len(asyncio.run(read(stuck=True))) == 1
+    assert "沒有被收走" in caplog.text
+
+
+def test_the_time_for_a_body_depends_on_its_declared_length(monkeypatch):
+    from app import main as main_module
+
+    allowed = []
+    monkeypatch.setattr(main_module, "_until_stalled", lambda receive, seconds: allowed.append(seconds) or receive)
+
+    async def app(scope, receive, send):
+        return None
+
+    limit = main_module.BodyLimit(frozenset({"POST"}), re.compile(".*"), 2**40, "太大", True, 6 * 60 * 60)
+    service = main_module.BodyLimitMiddleware(app, (limit,))
+    for length in (10, 100 * 1024 * 1024, 2**39):
+        scope = _http("/api/jobs", "alice", "POST") | {"headers": [(b"content-length", str(length).encode())]}
+        asyncio.run(service(scope, _nothing, None))
+    assert allowed == [600, 3200, 21600]
+
+
+def test_a_body_that_takes_too_long_in_total_is_stopped():
+    from starlette.exceptions import HTTPException
+
+    from app import main as main_module
+
+    async def send_slowly() -> int:
+        async def receive():
+            await asyncio.sleep(0.02)
+            return {"type": "http.request", "body": b"x" * 10_000, "more_body": True}
+
+        paced = main_module._until_stalled(receive, 0.1)
+        for count in range(100):
+            try:
+                await paced()
+            except HTTPException as exc:
+                assert (exc.status_code, exc.detail) == (408, main_module._BODY_TOO_LONG)
+                return count
+        return 100
+
+    assert 1 <= asyncio.run(send_slowly()) <= 5

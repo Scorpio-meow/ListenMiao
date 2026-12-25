@@ -1,4 +1,5 @@
 import errno
+import json
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -9,6 +10,7 @@ from app.audio import AudioDecodeError
 from app.config import WatchSettings
 from app.glossary import GlossaryError
 from app.hotwords import HotwordsError
+from app.identity import ADMIN_ID
 from app.jobs import JobStatus
 from app.transcript import Segment, Transcript
 from app.watch import FolderWatcher, error_path, output_path
@@ -22,6 +24,7 @@ class FakeJob:
     video_size: tuple[int, int] | None = None
     transcript: Transcript | None = None
     error: str | None = None
+    written_out: bool = False
 
     @property
     def done(self) -> bool:
@@ -34,6 +37,9 @@ class FakeQueue:
 
     def get(self, job_id):
         return self.jobs.get(job_id)
+
+    def mark_written_out(self, job_id):
+        self.jobs[job_id].written_out = True
 
 
 def _watcher(tmp_path: Path, queue: FakeQueue, submitted: list[Path]):
@@ -298,3 +304,223 @@ def test_a_file_that_fails_unexpectedly_does_not_block_the_files_after_it(tmp_pa
         assert "secret" not in text
         assert watcher.status()["error"] is None
         assert caplog.text.count("Traceback") == 1
+
+
+def _link(link: Path, target: Path) -> None:
+    try:
+        link.symlink_to(target)
+    except OSError:
+        pytest.skip("這個帳號不能建立符號連結")
+
+
+def test_links_to_files_outside_the_folder_are_skipped_and_logged_once(tmp_path, caplog):
+    folder = tmp_path / "watched"
+    folder.mkdir()
+    secret = tmp_path / "secret.wav"
+    secret.write_bytes(b"secret")
+    _link(folder / "a.wav", secret)
+    (folder / "b.wav").write_bytes(b"abc")
+    submitted = []
+    watcher = _watcher(folder, FakeQueue(), submitted)
+    with caplog.at_level("WARNING", logger="app.watch"):
+        for _ in range(4):
+            watcher.scan()
+    assert submitted == [folder / "b.wav"]
+    assert sum("略過 a.wav" in record.getMessage() for record in caplog.records) == 1
+
+
+@pytest.mark.parametrize("trait", ["is_symlink", "is_junction"])
+def test_links_and_junctions_are_never_followed(tmp_path, monkeypatch, trait):
+    source = tmp_path / "a.wav"
+    source.write_bytes(b"abc")
+    submitted = []
+    watcher = _watcher(tmp_path, FakeQueue(), submitted)
+    followed = []
+    monkeypatch.setattr(Path, trait, lambda self: self == source)
+    for name in ("is_file", "stat", "resolve"):
+        real = getattr(Path, name)
+
+        def spied(self, *args, real=real, **options):
+            if self == source and options.get("follow_symlinks", True):
+                followed.append(self)
+            return real(self, *args, **options)
+
+        monkeypatch.setattr(Path, name, spied)
+    for _ in range(3):
+        watcher.scan()
+    assert submitted == []
+    assert followed == []
+
+
+def test_a_file_that_resolves_outside_the_folder_is_skipped(tmp_path, monkeypatch):
+    source = tmp_path / "a.wav"
+    source.write_bytes(b"abc")
+    submitted = []
+    watcher = _watcher(tmp_path, FakeQueue(), submitted)
+    real = Path.resolve
+    elsewhere = tmp_path.parent / "elsewhere" / "a.wav"
+    monkeypatch.setattr(Path, "resolve", lambda self, strict=False: elsewhere if self == source else real(self, strict))
+    for _ in range(3):
+        watcher.scan()
+    assert submitted == []
+
+
+def test_a_file_replaced_by_a_link_just_before_it_is_sent_is_not_sent(tmp_path, monkeypatch):
+    source = tmp_path / "a.wav"
+    source.write_bytes(b"abc")
+    submitted = []
+    watcher = _watcher(tmp_path, FakeQueue(), submitted)
+    watcher.scan()
+    submit = watcher._submit
+
+    def swapped(path):
+        monkeypatch.setattr(Path, "is_symlink", lambda self: self == source)
+        return submit(path)
+
+    monkeypatch.setattr(watcher, "_submit", swapped)
+    watcher.scan()
+    assert submitted == []
+
+
+def test_a_name_too_long_for_its_results_does_not_stop_the_other_files(tmp_path, monkeypatch, caplog):
+    long = tmp_path / ("a" * 60 + ".wav")
+    long.write_bytes(b"abc")
+    (tmp_path / "b.wav").write_bytes(b"abc")
+    monkeypatch.setattr(watch_module, "_MAX_NAME_UNITS", 64, raising=False)
+    real = Path.exists
+
+    def exists(self, **options):
+        if len(self.name) > 64:
+            raise OSError(errno.ENAMETOOLONG, "File name too long")
+        return real(self, **options)
+
+    monkeypatch.setattr(Path, "exists", exists)
+    submitted = []
+    watcher = _watcher(tmp_path, FakeQueue(), submitted)
+    with caplog.at_level("WARNING", logger="app.watch"):
+        for _ in range(4):
+            watcher.scan()
+    assert submitted == [tmp_path / "b.wav"]
+    assert f"{long.name}（檔名太長，請改短）" in watcher.status()["error"]
+    assert sum("檔名太長" in record.getMessage() for record in caplog.records) == 1
+
+
+def test_a_file_that_cannot_be_checked_does_not_stop_the_other_files(tmp_path, monkeypatch):
+    broken = tmp_path / "a.wav"
+    broken.write_bytes(b"abc")
+    (tmp_path / "b.wav").write_bytes(b"abc")
+    real = Path.stat
+
+    def stat(self, **options):
+        if self == broken:
+            raise PermissionError(errno.EACCES, "存取被拒", "/srv/secret/a.wav")
+        return real(self, **options)
+
+    monkeypatch.setattr(Path, "stat", stat)
+    submitted = []
+    watcher = _watcher(tmp_path, FakeQueue(), submitted)
+    for _ in range(3):
+        watcher.scan()
+    assert submitted == [tmp_path / "b.wav"]
+    assert "a.wav（存取被拒）" in watcher.status()["error"]
+    assert "secret" not in watcher.status()["error"]
+
+
+def test_a_result_that_fails_unexpectedly_does_not_stop_the_other_files(tmp_path, monkeypatch, caplog):
+    queue, submitted = FakeQueue(), []
+    watcher = _watcher(tmp_path, queue, submitted)
+    (tmp_path / "a.wav").write_bytes(b"abc")
+    watcher.scan()
+    watcher.scan()
+    queue.jobs["job0"].status = JobStatus.SUCCEEDED
+    queue.jobs["job0"].transcript = Transcript("你好", [], 1.0, 0.1, None, None)
+    (tmp_path / "b.wav").write_bytes(b"abc")
+
+    def broken(*_args):
+        raise ValueError("secret detail")
+
+    monkeypatch.setattr(watch_module, "render_in_turn", broken)
+    for _ in range(3):
+        watcher.scan()
+    assert submitted == [tmp_path / "a.wav", tmp_path / "b.wav"]
+    assert "a.wav（處理這個檔案時發生未預期的錯誤" in watcher.status()["error"]
+    assert "secret" not in watcher.status()["error"]
+    assert caplog.text.count("Traceback") == 1
+
+
+def test_results_wait_for_the_next_check_while_exports_are_busy(tmp_path, monkeypatch):
+    from app.exports import ExportBusy
+
+    queue, submitted = FakeQueue(), []
+    watcher = _watcher(tmp_path, queue, submitted)
+    source = tmp_path / "a.wav"
+    source.write_bytes(b"abc")
+    watcher.scan()
+    watcher.scan()
+    queue.jobs["job0"].status = JobStatus.SUCCEEDED
+    queue.jobs["job0"].transcript = Transcript("你好", [Segment(0.0, 1.0, "你好", None)], 1.0, 0.1, None, None)
+
+    def busy(*_args):
+        raise ExportBusy("同時匯出的工作太多，請稍後再試")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(watch_module, "render_in_turn", busy)
+        watcher.scan()
+    assert watcher.status()["error"] is None
+    assert not output_path(source, "srt").exists()
+    assert not queue.jobs["job0"].written_out
+    watcher.scan()
+    assert output_path(source, "srt").exists()
+    assert queue.jobs["job0"].written_out
+
+
+def test_exports_of_watched_files_take_the_place_of_the_administrator(tmp_path, monkeypatch):
+    queue = FakeQueue()
+    watcher = _watcher(tmp_path, queue, [])
+    (tmp_path / "a.wav").write_bytes(b"abc")
+    watcher.scan()
+    watcher.scan()
+    queue.jobs["job0"].status = JobStatus.SUCCEEDED
+    queue.jobs["job0"].transcript = Transcript("你好", [], 1.0, 0.1, None, None)
+    accounts = []
+
+    def exported(account, *_args):
+        accounts.append(account)
+        return "x"
+
+    monkeypatch.setattr(watch_module, "render_in_turn", exported)
+    watcher.scan()
+    assert accounts == [ADMIN_ID, ADMIN_ID]
+
+
+@pytest.mark.parametrize("failure", [OSError(errno.EACCES, "存取被拒"), AudioDecodeError("無法解析")])
+def test_a_name_with_invalid_characters_can_be_shown_and_logged(tmp_path, monkeypatch, caplog, failure):
+    source = tmp_path / "壞\udcff檔.wav"
+    try:
+        source.write_bytes(b"abc")
+    except (OSError, UnicodeError):
+        pytest.skip("這個檔案系統不接受無效的檔名")
+
+    def enqueue(_source):
+        raise failure
+
+    def refuse(path, content):
+        content.encode("utf-8")
+        raise OSError(errno.EROFS, "資料夾唯讀")
+
+    monkeypatch.setattr(watch_module, "write_atomic", refuse)
+    folder = tmp_path.with_name(tmp_path.name)
+    watcher = FolderWatcher(WatchSettings(folder, "org/model", "auto", True, ("srt",), 1), FakeQueue(), enqueue, "Font")
+    with caplog.at_level("INFO", logger="app.watch"):
+        for _ in range(4):
+            watcher.scan()
+    assert "壞檔.wav" in watcher.status()["error"]
+    json.dumps(watcher.status(), ensure_ascii=False).encode("utf-8")
+    for record in caplog.records:
+        record.getMessage().encode("utf-8")
+
+
+def test_a_folder_name_with_invalid_characters_can_be_shown(tmp_path):
+    settings = WatchSettings(tmp_path / "錄\udcff音", "org/model", "auto", True, ("srt",), 1)
+    watcher = FolderWatcher(settings, FakeQueue(), lambda _source: None, "Font")
+    assert watcher.status()["directory"] == "錄音"

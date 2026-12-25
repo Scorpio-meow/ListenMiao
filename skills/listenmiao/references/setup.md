@@ -1,6 +1,6 @@
 # Setup and troubleshooting
 
-Install, start, update and fix a ListenMiao service. Full documentation for the release this skill came with lives in the repository: <https://github.com/Scorpio-meow/ListenMiao/tree/v0.7.31/docs> (`deployment.md`, `configuration.md`, `api.md`, `cli.md`; `troubleshooting.md` is the Chinese troubleshooting page for the user, with the on-screen messages verbatim). The service may run a different version; `<asr> status` shows which, and its install folder has the matching `docs/`.
+Install, start, update and fix a ListenMiao service. Full documentation for the release this skill came with lives in the repository: <https://github.com/Scorpio-meow/ListenMiao/tree/v0.7.32/docs> (`deployment.md`, `configuration.md`, `api.md`, `cli.md`; `troubleshooting.md` is the Chinese troubleshooting page for the user, with the on-screen messages verbatim). The service may run a different version; `<asr> status` shows which, and its install folder has the matching `docs/`.
 
 Contents: [Requirements](#requirements) · [Install](#install) · [Agent token](#agent-token) · [Start and stop](#start-and-stop) · [First start](#first-start) · [Update](#update) · [Errors](#errors) · [Logs](#logs) · [Other devices](#other-devices) · [Watched folder](#watched-folder)
 
@@ -100,6 +100,10 @@ The service answers errors as `{"detail": "<reason in Chinese>"}`; the CLI print
 | 400 unsupported model / option | Model id not in `models.json`, or diarization/punctuation not provided by this install | Check `status` |
 | 401 `需要存取權杖` / `拒絕這個存取權杖` | Token missing, wrong, or no longer valid because the user renewed it or the administrator reset or deleted the account | Ask the user to set `ASR_AGENT_TOKEN` to their current agent token; see [Agent token](#agent-token). Don't look for a token yourself, open `.env` or switch to the full token |
 | 401 `權杖只會送到 ASR_HOST、ASR_PORT 指定的服務` | `--url` points somewhere other than `ASR_HOST`/`ASR_PORT`, so no token was sent | Set `ASR_HOST` and `ASR_PORT` to the service instead of `--url` |
+| `沒有送出權杖` | The service on this computer could not prove that it knows the token: it is too old, the token is wrong or was renewed, or another program holds the port | Tell the user which cause the message names: update ListenMiao, set the current token, or close the other program and start ListenMiao again. Don't retry before that |
+| `嘗試太多次，請一分鐘後再試` | Wrong tokens were sent too often from this address in the last minute, possibly by another program that still uses an old token | Wait a minute, then try once. If it comes back, ask the user which program still has the old token |
+| Start script: `已經被另一個程式佔用` | Another program answers on `ASR_PORT`, so the page was not opened | The user closes that program (or an old ListenMiao that is still running) and starts again |
+| `已經存在，沒有覆蓋它` (render) | The default output file is already there | Pass a new name with `--output` |
 | 403 `代理專用權杖不能做這件事` | The agent token can't do this | Stop and tell the user; see [Agent token](#agent-token) |
 | 403 `只有送出這個工作的人能修改它` | Someone else submitted the job; shared jobs are read-only, for the administrator too | Export it or burn it in, or have the sender make the change |
 | 403 `只有管理員能做這件事` | Updates, hardware settings and accounts belong to the administrator | Tell the user to ask the administrator |
@@ -119,7 +123,7 @@ The service answers errors as `{"detail": "<reason in Chinese>"}`; the CLI print
 
 ## Logs
 
-In `<ASR_DATA_DIR>/logs/` (`data/logs/` by default): `listenmiao.log` (web process: requests, jobs, stages, rejected requests), `inference.log` (model download, tuning, transcription), `*-crash.log` and `inference-native.log` for crashes. A Windows service in tray mode (`ASR_TRAY=on`, the default, or `-Tray`) has no terminal: what it would print (both processes' log lines, plus errors from before logging starts, such as a missing `.env` variable or a package that fails to import) goes to `console.log` in the same folder, cleared on every start; read it first when such a service fails to start. Logs record file names, job ids and user ids, not transcript text, hotwords, speaker names or account names. Docker: `docker compose logs`.
+In `<ASR_DATA_DIR>/logs/` (`data/logs/` by default): `listenmiao.log` (web process: requests, jobs, stages, rejected requests), `security.log` (logins, accounts and other security records only, so ordinary rejected requests can't push them out; they are in `listenmiao.log` too), `inference.log` (model download, tuning, transcription), `*-crash.log` and `inference-native.log` for crashes. A Windows service in tray mode (`ASR_TRAY=on`, the default, or `-Tray`) has no terminal: errors from before logging starts, such as a missing `.env` variable or a package that fails to import, and the reason the service refused to start go to `console.log` in the same folder, cleared on every start; read it first when such a service fails to start. Once logging has started, everything else is only in the other files, so for a service that stopped later read the end of `listenmiao.log` and the crash logs. Logs record file names, job ids and user ids, not transcript text, hotwords, speaker names or account names. Docker: `docker compose logs`.
 
 ## Other devices
 

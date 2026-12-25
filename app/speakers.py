@@ -146,6 +146,10 @@ class SpeakerService:
     def config(self) -> SpeakerConfig:
         return self._config
 
+    @property
+    def voiceprint_model(self) -> str:
+        return self._config.embedding.slug
+
     def start(self) -> None:
         def prepare() -> None:
             with contextlib.suppress(DiarizationError):
@@ -206,6 +210,7 @@ class SpeakerService:
         for owner in owners:
             numbering.setdefault(owner, f"S{len(numbering) + 1}")
         voiceprints = {sid: raw[k].voiceprint for k, sid in numbering.items()}
+        self.voices.expect_length(raw[0].voiceprint.length)
         ranking = self.voices.ranking(voiceprints)
         matches = self.voices.match(ranking, self._config.match_threshold)
         speakers = []

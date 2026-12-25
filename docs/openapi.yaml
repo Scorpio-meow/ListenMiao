@@ -3,7 +3,7 @@ $self: https://raw.githubusercontent.com/Scorpio-meow/ListenMiao/main/docs/opena
 info:
   title: ListenMiao
   summary: 本機語音辨識服務的 HTTP API：上傳錄音、取得逐字稿、編輯字幕、匯出檔案與燒錄字幕。
-  version: 0.7.31
+  version: 0.7.32
   license:
     name: MIT
     identifier: MIT
@@ -22,7 +22,7 @@ info:
 
     同時帶了有效的登入 cookie 與 `Authorization` 時，以 cookie 的帳號為準。
 
-    同一個來源位址（IPv6 以 /64 網段計算）一分鐘內權杖或密碼錯了 10 次之後（`POST /api/session`、`Authorization: Bearer` 與 `/api/account` 底下要確認的 `current` 合計），這一分鐘內這個位址的登入、帶 `Authorization: Bearer` 的請求與需要 `current` 的操作一律回 429 與 `{"detail": "嘗試太多次，請一分鐘後再試"}`，連正確的權杖與密碼也一樣；其他位址不受影響，已經用 cookie 登入的瀏覽器做其他事也不受影響。服務在反向代理或 Docker 的連接埠轉送後面時，看到的來源位址可能都一樣，這時等於所有人一起計算；在 `.env` 設 `FORWARDED_ALLOW_IPS` 後才採用反向代理送來的位址。
+    同一個來源位址（IPv6 以 /64 網段計算，用 127.0.0.1、::1 這類本機位址連進來的都算同一個）一分鐘內權杖或密碼錯了 10 次之後（`POST /api/session`、`Authorization: Bearer` 與 `/api/account` 底下要確認的 `current` 合計），這一分鐘內這個位址的登入、帶 `Authorization: Bearer` 的請求與需要 `current` 的操作一律回 429 與 `{"detail": "嘗試太多次，請一分鐘後再試"}`，連正確的權杖與密碼也一樣；其他位址不受影響，已經用 cookie 登入的瀏覽器做其他事也不受影響。服務在反向代理或 Docker 的連接埠轉送後面時，看到的來源位址可能都一樣，這時等於所有人一起計算；在 `.env` 設 `FORWARDED_ALLOW_IPS` 後才採用反向代理送來的位址。
 
     同一個帳號一小時內密碼錯了 50 次之後（不分來源位址，`current` 填錯也算），這個帳號暫時不能用密碼登入，`current` 也不能填密碼，回 429 與 `{"detail": "這個帳號的密碼錯太多次，請一小時後再試，或改用權杖"}`；用權杖登入、`current` 填權杖都不受影響。服務同時最多檢查 2 個密碼、再讓 4 個排隊；排隊滿了，或等了 10 秒還沒輪到的請求回 503 與 `{"detail": "同時登入的人太多，請稍後再試"}`。
 
@@ -87,7 +87,9 @@ info:
     - 音訊長度超過 `ASR_MAX_AUDIO_SECONDS` 回 422；排隊中的工作達到 `ASR_MAX_QUEUE` 回 503。
     - 其他 `POST`、`PUT`、`PATCH`、`DELETE` 的內容有固定上限，依欄位的字數上限換算：`PUT /api/jobs/{job_id}/transcript` 約 20 MB（20000 段，平均每段 1 KB），其餘約 1.3 MB（詞彙表 500 條取代規則與 1000 字熱詞）。`Content-Length` 超過時還沒讀內容就回 413；用了分段傳送（`Transfer-Encoding`）時一律回 411，就算同時帶了 `Content-Length` 也一樣。
     - 解碼音訊超過 `ASR_MAX_AUDIO_SECONDS` 再加 60 秒還沒完成，或讀取檔案資訊超過 60 秒時，當成無法解析的檔案回 422。
-    - 請求內容傳到一半，超過 60 秒沒有收到任何資料，或 60 秒後平均每秒仍不到 1 KB 時，停止接收、關閉連線並回 408，佔用的排隊名額也會還回來。
+    - 請求內容傳到一半，超過 60 秒沒有收到任何資料，或 60 秒後平均每秒仍不到 1 KB，或超過總時限（一般請求 10 分鐘，上傳檔案依大小 10 分鐘到 6 小時）時，停止接收、關閉連線並回 408，佔用的排隊名額也會還回來。
+    - 同一個帳號同時最多處理 4 個上傳（`ASR_MAX_QUEUE` 不到 8 時是它的一半，至少 1 個）、1 個 `PUT /api/jobs/{job_id}/transcript`，以及 4 個會讀寫整份逐字稿或語者庫清單的其他請求；三類各自最多再讓 8 個排隊，更多的回 503 與 `{"detail": "這個帳號同時送出的請求太多，請等前面的處理完再試"}`。
+    - 路徑裡有控制字元（例如 `%0A`）時回 400。
 
     目前的上限值可從 `GET /api/config` 的 `max_upload_mb`、`max_audio_seconds` 取得。
 
@@ -232,7 +234,7 @@ paths:
                   serializedValue: |
                     # HELP listenmiao_info Version of the running service.
                     # TYPE listenmiao_info gauge
-                    listenmiao_info{version="0.7.31"} 1
+                    listenmiao_info{version="0.7.32"} 1
                     # HELP listenmiao_jobs Transcription jobs waiting in the queue or being processed.
                     # TYPE listenmiao_jobs gauge
                     listenmiao_jobs{status="queued"} 0
@@ -258,7 +260,7 @@ paths:
       description: |
         只在 `.env` 設定了 `ASR_ACCESS_TOKEN` 時使用。請求內容有兩種，只能擇一：`token`（管理員是 `ASR_ACCESS_TOKEN` 的值，其他人是自己的權杖），或 `name` 與 `password`（用 `PUT /api/account/password` 設定過密碼的使用者；管理員沒有密碼）。正確就設定登入 cookie，之後同一個瀏覽器的請求不必再帶權杖。每次登入都發一個新的隨機值，不是權杖本身，也不是由權杖導出；同一個瀏覽器原本的登入同時失效。服務只在 `ASR_DATA_DIR/sessions.json` 存它的雜湊、使用者編號與到期時間，重新啟動後仍然有效。
 
-        cookie 是 `HttpOnly`、`SameSite=Strict`、保留 30 天，到期後要重新登入。網頁以 HTTP 開啟時 cookie 叫 `breeze_asr_session`；以 HTTPS 開啟時叫 `__Host-breeze_asr_session` 並加上 `Secure`，同時清掉 HTTP 用的那一個。改掉 `ASR_ACCESS_TOKEN` 後所有瀏覽器都要重新登入。
+        cookie 是 `HttpOnly`、`SameSite=Strict`、保留 30 天，到期後要重新登入。網頁以 HTTP 開啟時 cookie 叫 `breeze_asr_session`；以 HTTPS 開啟時叫 `__Host-breeze_asr_session` 並加上 `Secure`，同時清掉 HTTP 用的那一個；服務看得出是 HTTPS 的請求（`Origin` 是 `https://`，或 `FORWARDED_ALLOW_IPS` 列出的代理說是 HTTPS）只認有前綴的 cookie。同名的 cookie 帶了兩個不同的值時，兩個都不採用。改掉 `ASR_ACCESS_TOKEN` 後所有瀏覽器都要重新登入。
 
         權杖前後的空白與換行會先去掉；密碼分大小寫，前後的空白也算，全形與半形英數視為相同；帳號不分大小寫，連續空白視為一個。同一個來源位址一分鐘內權杖或密碼錯了 10 次之後（和 `Authorization: Bearer` 的錯誤合計），這一分鐘內這個位址的登入一律回 429，連正確的也一樣；同一個帳號一小時內密碼錯了 50 次之後，暫時只能用權杖登入。代理專用權杖回 403。
 
@@ -367,6 +369,92 @@ paths:
         "404":
           $ref: "#/components/responses/LoginOff"
 
+  /api/service-proof:
+    post:
+      operationId: proveService
+      tags: [service]
+      summary: 確認這個服務認得某組權杖
+      description: |
+        讓程式在送出權杖之前，先確認這個埠上的程式真的是自己的 ListenMiao，而不是同一台電腦的其他帳號占用了埠。不需要權杖，也不用把權杖送出來。
+
+        1. 算出 `secret`：權杖去掉前後空白後的 SHA-256，寫成小寫十六進位字串。
+        2. 送出 `key`（以 `secret` 為金鑰，對文字 `listenmiao-proof-key` 算 HMAC-SHA256）與每次都重新產生的隨機 `nonce`。
+        3. 自己用 `secret` 對文字 `listenmiao-proof-answer:<nonce>` 算 HMAC-SHA256，和回應的 `proof` 相同才送出權杖。
+
+        網頁把 `GET /api/config` 的 `service`（還沒登入時在 401 的回應裡）的 `key` 與 `nonce` 原樣送出，回應的 `proof` 相同就是同一個服務；下一次改用回應裡的 `next`。
+
+        不認得的 `key` 也算輸錯一次權杖，和登入合計；網頁用的 `key`（`page:` 開頭）不計入，也不受限制。
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ProofQuestion"
+            examples:
+              question:
+                dataValue:
+                  key: 1b0f7c1a2f7f3f0f6a5b5c3f0f9f1d2e8c7a6b5d4e3f2a1b0c9d8e7f6a5b4c3d
+                  nonce: 5m0n3bYtq0V9sZc1xk7uQw2rT8yLpXaJ4eGdHfKiNvE
+      responses:
+        "200":
+          summary: 這個服務認得這組權杖
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProofAnswer"
+              examples:
+                answer:
+                  dataValue:
+                    proof: 9c1e4a7b0d3f6a9c2e5b8d1f4a7c0e3b6d9f2a5c8e1b4d7f0a3c6e9b2d5f8a1c
+        "404":
+          summary: 不認得這組權杖，或服務沒有設定存取權杖
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+              examples:
+                unknown:
+                  dataValue:
+                    detail: 這個服務不認得這組權杖
+                off:
+                  dataValue:
+                    detail: 這個服務沒有設定存取權杖
+        "411":
+          $ref: "#/components/responses/LengthRequired"
+        "413":
+          summary: 請求超過 4 KB
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+              examples:
+                tooLarge:
+                  dataValue:
+                    detail: 登入資料太大
+        "422":
+          $ref: "#/components/responses/ValidationFailed"
+        "429":
+          summary: 這個來源位址一分鐘內權杖或密碼錯了 10 次
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+              examples:
+                locked:
+                  dataValue:
+                    detail: 嘗試太多次，請一分鐘後再試
+        "503":
+          summary: 服務正在關閉
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+              examples:
+                stopping:
+                  dataValue:
+                    detail: 服務正在關閉，請稍後再試
+
   /api/sessions:
     parameters:
       - $ref: "#/components/parameters/ExpectedUser"
@@ -460,9 +548,9 @@ paths:
       tags: [accounts]
       summary: 設定或更改自己的密碼
       description: |
-        設定後可以用帳號與密碼登入網頁，權杖仍然有效。密碼 12 到 128 個字元，不能包含自己的帳號（帳號不到 3 個字時不檢查），也不能很容易被猜到（字元種類太少、含有常見密碼或鍵盤上連續的字、同一小段重複或同一個字元連續出現）。
+        設定後可以用帳號與密碼登入網頁。密碼 12 到 128 個字元，不能包含自己的帳號（帳號不到 3 個字時不檢查），也不能很容易被猜到（字元種類太少、含有常見密碼或鍵盤上連續的字、同一小段重複或同一個字元連續出現）。
 
-        成功後，這個帳號在其他瀏覽器的登入全部失效。服務只存密碼的 scrypt 雜湊。
+        成功後，這個帳號在其他瀏覽器的登入全部失效，送出請求的瀏覽器換發新的登入 cookie。第一次設定密碼時，權杖都不變。更改原有的密碼時，代理專用權杖失效；`current` 填的是舊密碼時，個人權杖也換成新的，放在回應的 `token`，填的是權杖時個人權杖不變。服務只存密碼的 scrypt 雜湊。
       requestBody:
         required: true
         content:
@@ -476,8 +564,23 @@ paths:
                   current: Vn4rT8yLq2XcW6mZ0pKs9DfGh3JbA5uEo7iRtYwQx1M
                   password: 藍鯨在窗邊慢慢喝三杯冰紅茶
       responses:
-        "204":
+        "200":
           summary: 已儲存
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PasswordChanged"
+              examples:
+                first:
+                  summary: 第一次設定，權杖不變
+                  dataValue:
+                    token: null
+                    shared_jobs: 0
+                changed:
+                  summary: 用舊密碼確認，個人權杖換新
+                  dataValue:
+                    token: Hc2Xv7QmB9sKe4TzLp0RyWn6UdJf8GaN1oViE3bMq5Y
+                    shared_jobs: 2
         "401":
           $ref: "#/components/responses/Unauthorized"
         "403":
@@ -507,6 +610,8 @@ paths:
                     detail: 這個密碼含有產品名稱、常見密碼或鍵盤上連續的字，很容易被猜到，請換一個
         "429":
           $ref: "#/components/responses/TooManyAttempts"
+        "500":
+          $ref: "#/components/responses/CredentialsNotSaved"
         "503":
           $ref: "#/components/responses/PasswordChecksBusy"
 
@@ -518,12 +623,22 @@ paths:
       tags: [accounts]
       summary: 換新自己的權杖
       description: |
-        產生新的個人權杖，只在這個回應裡出現一次，服務只存它的 SHA-256 雜湊。原本的權杖立即失效，這個帳號在其他瀏覽器的登入也全部失效；密碼與代理專用權杖不變。
+        產生新的個人權杖，只在這個回應裡出現一次，服務只存它的 SHA-256 雜湊。原本的權杖與代理專用權杖立即失效，這個帳號在其他瀏覽器的登入也全部失效，送出請求的瀏覽器換發新的登入 cookie。`current` 填的是權杖時，原本的密碼也會移除（`password_removed` 是 `true`），要用密碼登入請重新設定；填的是密碼時密碼不變。
       requestBody:
         $ref: "#/components/requestBodies/CurrentCredential"
       responses:
         "200":
-          $ref: "#/components/responses/NewToken"
+          summary: 新的權杖
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RenewedToken"
+              examples:
+                renewed:
+                  dataValue:
+                    token: Hc2Xv7QmB9sKe4TzLp0RyWn6UdJf8GaN1oViE3bMq5Y
+                    password_removed: true
+                    shared_jobs: 2
         "401":
           $ref: "#/components/responses/Unauthorized"
         "403":
@@ -536,6 +651,8 @@ paths:
           $ref: "#/components/responses/ValidationFailed"
         "429":
           $ref: "#/components/responses/TooManyAttempts"
+        "500":
+          $ref: "#/components/responses/CredentialsNotSaved"
         "503":
           $ref: "#/components/responses/PasswordChecksBusy"
 
@@ -690,17 +807,25 @@ paths:
       operationId: resetUser
       tags: [accounts]
       summary: 重設使用者的登入
-      description: 只有管理員能用。產生新的個人權杖；原本的權杖、密碼與代理專用權杖都失效，這位使用者的所有瀏覽器都要重新登入。工作、詞彙表與分享設定不變。
+      description: 只有管理員能用。產生新的個人權杖；原本的權杖、密碼與代理專用權杖都失效，這位使用者的所有瀏覽器都要重新登入。工作、詞彙表與分享設定不變，`shared_jobs` 是還公開或分享給別人的工作數，帳號被別人用過時請本人檢查。
       responses:
         "200":
           summary: 新的權杖
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/IssuedUser"
+                $ref: "#/components/schemas/ResetUser"
               examples:
                 reset:
-                  $ref: "#/components/examples/IssuedUser"
+                  dataValue:
+                    user:
+                      id: a17f3c5e9b20d864
+                      name: 陳美玲
+                      created_at: 1793486400.2
+                      has_password: false
+                      has_agent_token: false
+                    token: Vn4rT8yLq2XcW6mZ0pKs9DfGh3JbA5uEo7iRtYwQx1M
+                    shared_jobs: 1
         "401":
           $ref: "#/components/responses/Unauthorized"
         "403":
@@ -797,7 +922,23 @@ paths:
                 ready:
                   $ref: "#/components/examples/ConfigReady"
         "401":
-          $ref: "#/components/responses/Unauthorized"
+          summary: 沒有登入或帶正確的權杖，或登入的帳號已經不是同一個
+          description: 只在 `.env` 設定了 `ASR_ACCESS_TOKEN` 時出現。完全沒有帶權杖時另有 `service`，讓登入畫面先確認服務再送出權杖。
+          headers:
+            WWW-Authenticate:
+              description: 只在 `detail` 是「需要存取權杖」時出現
+              schema:
+                type: string
+                const: Bearer
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Error"
+                  - type: object
+                    properties:
+                      service:
+                        $ref: "#/components/schemas/ServiceIdentity"
 
   /api/update:
     parameters:
@@ -1207,6 +1348,7 @@ paths:
                           id: 4c8e1f7a2b9d0e63
                           name: 王小明
                         mine: true
+                        shared: true
                       - id: 3f9a1c0b7d2e4a6f8b1c9d0e5a7b2c4d
                         model: MediaTek-Research/Breeze-ASR-25
                         filename: lecture.mp4
@@ -1220,6 +1362,7 @@ paths:
                           id: admin
                           name: 管理員
                         mine: false
+                        shared: false
         "401":
           $ref: "#/components/responses/Unauthorized"
     post:
@@ -1941,6 +2084,20 @@ paths:
                     detail: 不支援的格式：pdf
         "409":
           $ref: "#/components/responses/NoResult"
+        "503":
+          summary: 同時匯出的工作太多
+          description: 服務一次產生 2 份、每個帳號 1 份，再讓 8 份排隊，所有使用者合計。同一個帳號連同排隊最多 4 份。
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+              examples:
+                busy:
+                  dataValue:
+                    detail: 同時匯出的工作太多，請稍後再試
+                account:
+                  dataValue:
+                    detail: 這個帳號同時匯出的份數太多，請等前面的完成再試
 
   /api/jobs/{job_id}/renders:
     parameters:
@@ -2030,7 +2187,7 @@ paths:
                   dataValue:
                     detail: 影片長度 1830.2 秒和這份字幕的 1824.5 秒不符，請選擇原始影片
         "503":
-          summary: 排隊的燒錄工作已達上限
+          summary: 排隊的燒錄工作已達上限，或磁碟快滿了
           content:
             application/json:
               schema:
@@ -2038,7 +2195,10 @@ paths:
               examples:
                 full:
                   dataValue:
-                    detail: 排隊中的燒錄工作已達上限 20 筆，請稍後再試
+                    detail: 排隊中與上傳中的燒錄工作已達上限 20 筆，請稍後再試
+                diskLow:
+                  dataValue:
+                    detail: 磁碟剩餘空間不到 2 GB，請先清出空間再燒錄
 
   /api/renders/{render_id}:
     parameters:
@@ -2207,7 +2367,7 @@ paths:
 
         說話者必須先改掉預設名字（「說話者 1」這類），而且要有聲紋（見 `result.voiceprint_speakers`；手動新增的說話者沒有）。成功後這位說話者的 `voice_id` 會指向語者庫的這個人，`result.revision` 加一。
 
-        語者庫已有同名的人、而這段聲音卻比較像語者庫裡的另一個人時，回 409 而不寫入，避免把別人的聲音混進去；確定是本人就帶 `confirm: true` 再送一次。比較時不算同一場錄音裡其他說話者記下的聲紋。同名的聲音是別人記住的、而且和這段聲音的相似度不到 `speakers.match_threshold` 時也一樣先回 409：可能是同名的另一個人。
+        語者庫已有同名的人、而這段聲音卻比較像語者庫裡的另一個人時，回 409 而不寫入，避免把別人的聲音混進去；確定是本人就帶 `confirm: true` 再送一次。比較時不算同一場錄音裡其他說話者記下的聲紋。同名的聲音是別人記住的、而且和這段聲音的相似度不到 `speakers.match_threshold` 時也回 409：可能是同名的另一個人。這種情況只有第一個記住這個名字的人不受限制、管理員能用 `confirm: true` 加進去，其他人帶了仍然回 409。能帶 `confirm: true` 再送一次的 409 多了 `confirmable: true`。
       requestBody:
         required: true
         content:
@@ -2265,18 +2425,35 @@ paths:
                   dataValue:
                     detail: 這位說話者沒有聲紋（手動新增的說話者，或改版前產生的結果），無法記住聲音
         "409":
-          summary: 這段聲音比較像語者庫裡的另一個人，或和別人記住的同名聲音不像，沒有寫入
+          summary: 這段聲音比較像語者庫裡的另一個人，或和別人記住的同名聲音不像，或語者庫滿了，或聲紋是別的模型產生的；沒有寫入
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/Error"
+                allOf:
+                  - $ref: "#/components/schemas/Error"
+                  - type: object
+                    properties:
+                      confirmable:
+                        type: boolean
+                        const: true
+                        description: 只在帶 `confirm` 再送一次就會記住時出現
               examples:
                 closerVoice:
                   dataValue:
                     detail: 這段聲音比較像語者庫裡的「陳美玲」（相似度 0.306），和「王小明」原有的聲音只有 0.270，還沒有記住
+                    confirmable: true
                 unlikeVoice:
                   dataValue:
-                    detail: 語者庫的「王小明」是「管理員」記住的，這段聲音和它不像（相似度 0.081），還沒有記住；如果是不同的人，請換一個名字
+                    detail: 語者庫的「王小明」是「管理員」記住的，這段聲音和它不像（相似度 0.081），還沒有記住；請替這位說話者換一個名字
+                full:
+                  dataValue:
+                    detail: 你記住的人已達上限 200 位，請先刪除不需要的人
+                samples:
+                  dataValue:
+                    detail: 你記住的聲音樣本已達上限 8192 個，請先刪除不需要的人
+                otherModel:
+                  dataValue:
+                    detail: 這段聲紋是別的聲紋模型產生的，不能記進目前的語者庫；請重新辨識這段錄音再記住聲音
         "422":
           summary: 欄位缺少，或說話者還是預設名字
           content:
@@ -2582,6 +2759,16 @@ components:
             account:
               dataValue:
                 detail: 這個帳號的密碼錯太多次，請一小時後再試，或改用權杖
+    CredentialsNotSaved:
+      summary: 存不進磁碟；密碼與權杖都沒有變，但這個帳號在其他瀏覽器的登入已經失效，送出請求的瀏覽器一樣換發新的登入 cookie
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+          examples:
+            full:
+              dataValue:
+                detail: 存不進磁碟，密碼與權杖都沒有變，但其他瀏覽器已經登出；請先清出磁碟空間再試一次
     PasswordChecksBusy:
       summary: 同時檢查的密碼太多：排隊滿了，或等了 10 秒還沒輪到
       content:
@@ -2696,7 +2883,7 @@ components:
               dataValue:
                 detail: 這個服務沒有設定存取權杖
     Stalled:
-      summary: 上傳中斷，超過 60 秒沒有收到資料，或 60 秒後平均每秒仍不到 1 KB
+      summary: 上傳中斷，超過 60 秒沒有收到資料、60 秒後平均每秒仍不到 1 KB，或超過總時限
       content:
         application/json:
           schema:
@@ -2708,6 +2895,9 @@ components:
             slow:
               dataValue:
                 detail: 資料傳得太慢（平均每秒不到 1 KB），已停止接收，請換網路後重新送出
+            tooLong:
+              dataValue:
+                detail: 資料傳送超過時限，已停止接收，請換網路後重新送出
     LengthRequired:
       summary: 請求用了分段傳送或缺少 Content-Length
       content:
@@ -2992,6 +3182,10 @@ components:
         watch: null
         formats: [txt, srt, vtt, ass, md, docx, json]
         login: true
+        service:
+          key: page:1b0f7c1a2f7f3f0f6a5b5c3f0f9f1d2e8c7a6b5d4e3f2a1b0c9d8e7f6a5b4c3d
+          nonce: 5m0n3bYtq0V9sZc1xk7uQw2rT8yLpXaJ4eGdHfKiNvE
+          proof: 9c1e4a7b0d3f6a9c2e5b8d1f4a7c0e3b6d9f2a5c8e1b4d7f0a3c6e9b2d5f8a1c
         user:
           id: admin
           name: 管理員
@@ -3214,6 +3408,80 @@ components:
           type: string
           description: 登入用的帳號，整理空白後最多 32 個字
           examples: [陳美玲]
+    ProofQuestion:
+      type: object
+      required: [key, nonce]
+      properties:
+        key:
+          type: string
+          description: 由權杖算出的代號；權杖是隨機字串時，沒辦法從它推回權杖
+        nonce:
+          type: string
+          description: 每次都要重新產生的隨機字串
+    ProofAnswer:
+      type: object
+      required: [proof]
+      properties:
+        proof:
+          type: string
+          description: 只有知道這組權杖雜湊的服務算得出來的答案（HMAC-SHA256，十六進位）
+        next:
+          type: object
+          description: 網頁下一次確認要用的 `nonce` 與 `proof`；只在 `key` 是 `page:` 開頭時出現
+          required: [nonce, proof]
+          properties:
+            nonce:
+              type: string
+            proof:
+              type: string
+    ServiceIdentity:
+      type: object
+      required: [key, nonce, proof]
+      properties:
+        key:
+          type: string
+          description: 送給 `POST /api/service-proof` 的 `key`；重新啟動服務後不變，改掉 `ASR_ACCESS_TOKEN` 後會變
+        nonce:
+          type: string
+          description: 這次產生的隨機字串，每次讀取都不同
+        proof:
+          type: string
+          description: 同一個服務對這組 `key` 與 `nonce` 會回的 `proof`
+    SharedJobs:
+      type: integer
+      description: 自己還公開或分享給別人的工作數；這些動作不會取消分享，帳號被別人用過時請檢查
+    PasswordChanged:
+      type: object
+      required: [token, shared_jobs]
+      properties:
+        token:
+          type: [string, "null"]
+          description: 用舊密碼確認而換新的個人權杖，只出現這一次；權杖沒有變時是 `null`
+        shared_jobs:
+          $ref: "#/components/schemas/SharedJobs"
+    RenewedToken:
+      type: object
+      required: [token, password_removed, shared_jobs]
+      properties:
+        token:
+          type: string
+          description: 新的權杖，43 個字元的 URL-safe Base64；只出現這一次
+        password_removed:
+          type: boolean
+          description: 原本的密碼是否已經移除
+        shared_jobs:
+          $ref: "#/components/schemas/SharedJobs"
+    ResetUser:
+      type: object
+      required: [user, token, shared_jobs]
+      properties:
+        user:
+          $ref: "#/components/schemas/User"
+        token:
+          type: string
+          description: 這位使用者新的個人權杖，43 個字元的 URL-safe Base64；只出現這一次
+        shared_jobs:
+          $ref: "#/components/schemas/SharedJobs"
     IssuedUser:
       type: object
       required: [user, token]
@@ -3250,6 +3518,7 @@ components:
         - watch
         - formats
         - login
+        - service
         - user
         - sharing
         - max_upload_mb
@@ -3291,6 +3560,11 @@ components:
         login:
           type: boolean
           description: 服務是否要求存取權杖（`ASR_ACCESS_TOKEN` 不是 `off`）；網頁依此決定要不要顯示帳號
+        service:
+          description: 網頁送出登入 cookie 之前用來確認服務的資料，見 `POST /api/service-proof`；不要求存取權杖，或請求用的是代理專用權杖時是 `null`
+          anyOf:
+            - $ref: "#/components/schemas/ServiceIdentity"
+            - type: "null"
         user:
           type: object
           description: 送出請求的帳號；不要求存取權杖時一律是管理員
@@ -3861,7 +4135,7 @@ components:
 
     JobSummary:
       type: object
-      required: [id, model, filename, audio_seconds, status, stage, created_at, finished_at, segments, owner, mine]
+      required: [id, model, filename, audio_seconds, status, stage, created_at, finished_at, segments, owner, mine, shared]
       properties:
         id:
           type: string
@@ -3888,6 +4162,9 @@ components:
         mine:
           type: boolean
           description: 是否是送出請求的帳號自己的工作
+        shared:
+          type: boolean
+          description: 工作是不是公開或分享給別人；別人的工作只有管理員看得到，其他人一律是 `false`
     JobList:
       type: object
       required: [jobs]
@@ -4146,6 +4423,7 @@ components:
           description: 說話者清單；`null` 表示不標說話者，此時每段的 `speaker` 都必須是 `null`
           anyOf:
             - type: array
+              maxItems: 200
               items:
                 $ref: "#/components/schemas/SpeakerInput"
             - type: "null"
@@ -4353,7 +4631,7 @@ components:
         confirm:
           type: boolean
           default: false
-          description: 這段聲音比較像語者庫裡的另一個人，或和別人記住的同名聲音不像時，仍然記住。
+          description: 這段聲音比較像語者庫裡的另一個人時，仍然記住。和別人記住的同名聲音不像時，只有管理員帶了有用。
     RememberVoiceResult:
       type: object
       required: [voice, job]

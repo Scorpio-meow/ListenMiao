@@ -12,12 +12,24 @@ function Show-Box([string]$message, [string]$icon) {
     [System.Windows.Forms.MessageBox]::Show($message, "ListenMiao", "OK", $icon) | Out-Null
 }
 
+function Read-LastLines([string]$path) {
+    Get-Content -LiteralPath $path -Encoding UTF8 -Tail 50 | Where-Object { $_.Trim() } | Select-Object -Last 5
+}
+
 function Show-Warning([string]$message) {
     if ($Tray) {
         Show-Box $message "Warning"
         return
     }
     Write-Warning $message
+}
+
+function Show-Note([string]$message) {
+    Start-Job -ArgumentList $message -ScriptBlock {
+        param($message)
+        Add-Type -AssemblyName System.Windows.Forms
+        [System.Windows.Forms.MessageBox]::Show($message, "ListenMiao", "OK", "Information") | Out-Null
+    } | Out-Null
 }
 
 function Wait-BeforeClose([string]$message) {
@@ -284,13 +296,30 @@ function Test-Service {
     }
 }
 
+function Get-ServiceState {
+    $state = uv run --no-sync --env-file .env python -c "from app.cli import service_state; print(service_state())"
+    if ($LASTEXITCODE -ne 0) {
+        throw "無法確認 $url 是不是 ListenMiao"
+    }
+    return $state
+}
+
 if ($Tray) {
     $instance = New-Object System.Threading.Mutex($false, "ListenMiao-$($url -replace '[^A-Za-z0-9]', '-')")
     $owned = $false
     while (-not $owned) {
         if (Test-Service) {
-            Start-Process $url
-            exit 0
+            $state = Get-ServiceState
+            if ($state -eq "ready") {
+                Start-Process $url
+                exit 0
+            }
+            if ($state -eq "limited") {
+                throw "嘗試太多次，所以沒有開啟網頁；請一分鐘後再試（可能有程式一直帶著打錯或換新之前的權杖連到 $url）"
+            }
+            if ($state -eq "other") {
+                throw "$url 已經被另一個程式佔用，所以沒有開啟網頁；請先關掉那個程式再啟動（也可能是還沒關掉的舊版 ListenMiao，或換 ASR_ACCESS_TOKEN 之前就在執行的 ListenMiao）"
+            }
         }
         try {
             $owned = $instance.WaitOne(1000)
@@ -301,16 +330,27 @@ if ($Tray) {
 }
 
 if (-not $NoBrowser) {
-    Start-Job -ArgumentList $url -ScriptBlock {
-        param($url)
+    Start-Job -ArgumentList $root, $url -ScriptBlock {
+        param($root, $url)
+        Set-Location -LiteralPath $root
         while ($true) {
             try {
                 Invoke-WebRequest "$url/api/health" -UseBasicParsing -TimeoutSec 2 | Out-Null
-                Start-Process $url
-                return
+                $state = uv run --no-sync --env-file .env python -c "from app.cli import service_state; print(service_state())"
+                if ($state -eq "ready") {
+                    Start-Process $url
+                }
+                if ($state -eq "limited") {
+                    $message = "嘗試太多次，無法確認 $url 是不是 ListenMiao，所以沒有開啟網頁；請一分鐘後再重新啟動 ListenMiao，不要自己開啟這個網址（可能有程式一直帶著打錯或換新之前的權杖連線，也可能是別的程式佔用了這個埠）"
+                    Add-Type -AssemblyName System.Windows.Forms
+                    [System.Windows.Forms.MessageBox]::Show($message, "ListenMiao", "OK", "Information") | Out-Null
+                }
+                if ($state -and $state -ne "none") {
+                    return
+                }
             } catch {
-                Start-Sleep -Seconds 1
             }
+            Start-Sleep -Seconds 1
         }
     } | Out-Null
 }
@@ -319,6 +359,8 @@ $request = Join-Path $root ".update\request.json"
 $pending = Join-Path $root ".update\packages-pending"
 $undone = Join-Path $root ".update\rollback-pending"
 $console = Join-Path $logs "console.log"
+$service = Join-Path $logs "listenmiao.log"
+$updating = Join-Path $logs "update.log"
 while ($true) {
     if (Test-Path $undone) {
         Write-Host "上次的更新或還原沒有做完，先還原成更新前的檔案…"
@@ -368,15 +410,31 @@ while ($true) {
     }
     Write-Host ""
     Write-Host "下載並套用新版…"
-    uv run --no-sync python -m app.update --root . apply --yes
-    if ($LASTEXITCODE -ne 0) {
-        Show-Warning "更新沒有完成，繼續用原本的版本"
+    if ($Tray) {
+        cmd /c "uv run --no-sync python -m app.update --root . apply --yes > `"$updating`" 2>&1"
+        if ($LASTEXITCODE -ne 0) {
+            Show-Warning "更新沒有完成，繼續用原本的版本。最後的輸出：`n`n$((Read-LastLines $updating) -join "`n")"
+        }
+        $notes = @(Get-Content -LiteralPath $updating -Encoding UTF8 | Where-Object { $_ -like "注意：*" })
+        if ($notes) {
+            Show-Note "$($notes -join "`n")`n`n完整內容在 $updating。"
+        }
+    } else {
+        uv run --no-sync python -m app.update --root . apply --yes
+        if ($LASTEXITCODE -ne 0) {
+            Show-Warning "更新沒有完成，繼續用原本的版本"
+        }
     }
     Write-Host ""
 }
 if ($code -ne 0 -and $Tray) {
-    $last = (Get-Content $console -Encoding UTF8 | Where-Object { $_.Trim() } | Select-Object -Last 5) -join "`n"
-    Wait-BeforeClose "服務異常結束（結束代碼 $code）。最後的輸出：`n`n$last`n`n完整內容在 $console，其他日誌在 $logs。"
+    $output = $console
+    $last = @(Read-LastLines $console)
+    if ($last -and $last[-1] -like "*listenmiao.log*") {
+        $output = $service
+        $last = @(Read-LastLines $service)
+    }
+    Wait-BeforeClose "服務異常結束（結束代碼 $code）。最後的輸出：`n`n$($last -join "`n")`n`n完整內容在 $output，其他日誌在 $logs。"
     exit $code
 }
 if ($code -ne 0) {

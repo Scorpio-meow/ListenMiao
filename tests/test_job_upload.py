@@ -351,6 +351,9 @@ def test_a_watched_file_waits_while_an_upload_holds_the_last_place(tmp_path, job
         def __init__(self, _settings, queue, enqueue, _font) -> None:
             captured.update(queue=queue, enqueue=enqueue)
 
+        def require_inside(self, _source) -> None:
+            pass
+
     monkeypatch.setattr(main_module, "FolderWatcher", Watcher)
     watch = WatchSettings(tmp_path, MODEL, "off", False, ("txt",), 5)
     create_app(dataclasses.replace(_settings(tmp_path), watch=watch))

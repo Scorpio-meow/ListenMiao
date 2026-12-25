@@ -3,6 +3,7 @@ from __future__ import annotations
 import logging
 import re
 import secrets
+import shutil
 import subprocess
 import threading
 import time
@@ -25,10 +26,18 @@ _OUTPUT_NAME = "output.mp4"
 _VIDEO_PRESET = "veryfast"
 _VIDEO_CRF = "20"
 _AUDIO_BITRATE = "192k"
+_OUTPUT_SIZE_RATIO = 4
+_DISK_RESERVE_BYTES = 2 * 1024**3
+_CHECK_SECONDS = 1.0
+_DISK_LOW = f"磁碟剩餘空間不到 {_DISK_RESERVE_BYTES // 1024**3} GB"
 _MISSING_GLYPH = re.compile(r"(glyph )0x[0-9a-f]+", re.IGNORECASE)
 
 
 class RenderQueueFull(RuntimeError):
+    pass
+
+
+class DiskLow(RenderQueueFull):
     pass
 
 
@@ -76,6 +85,7 @@ class RenderQueue:
         ttl_seconds: int,
         timeout_ratio: float,
         max_frame_pixels: int,
+        max_upload_bytes: int | None = None,
     ) -> None:
         self._work_dir = work_dir
         self._fonts_dir = fonts_dir
@@ -83,6 +93,7 @@ class RenderQueue:
         self._ttl_seconds = ttl_seconds
         self._timeout_ratio = timeout_ratio
         self._max_frame_pixels = max_frame_pixels
+        self._max_output_bytes = max_upload_bytes * _OUTPUT_SIZE_RATIO if max_upload_bytes is not None else None
         self._renders: dict[str, Render] = {}
         self._pending: deque[str] = deque()
         self._reserved = 0
@@ -111,9 +122,16 @@ class RenderQueue:
             if process.poll() is None:
                 process.kill()
 
+    def _disk_low(self) -> bool:
+        existing = next(path for path in (self._work_dir, *self._work_dir.absolute().parents) if path.exists())
+        return shutil.disk_usage(existing).free < _DISK_RESERVE_BYTES
+
     def reserve(self) -> None:
         with self._cond:
             self._purge_expired()
+        if self._disk_low():
+            raise DiskLow(f"{_DISK_LOW}，請先清出空間再燒錄")
+        with self._cond:
             if len(self._pending) + self._reserved >= self._max_queue:
                 raise RenderQueueFull(f"排隊中與上傳中的燒錄工作已達上限 {self._max_queue} 筆，請稍後再試")
             self._reserved += 1
@@ -289,13 +307,55 @@ class RenderQueue:
             "-progress",
             "pipe:1",
             "-nostats",
+            *(("-fs", str(self._max_output_bytes)) if self._max_output_bytes is not None else ()),
             "-y",
             _OUTPUT_NAME,
         ]
 
-    def _render(self, render: Render) -> None:
-        log.info("燒錄字幕 %s 開始，已排隊 %.1f 秒", render.id, time.time() - render.created_at)
+    def _output_too_large(self, render: Render) -> bool:
+        if self._max_output_bytes is None:
+            return False
+        try:
+            return render.output.stat().st_size >= self._max_output_bytes
+        except FileNotFoundError:
+            return False
+
+    def _overrun(self, render: Render, elapsed: float, limit: float) -> str | None:
+        if elapsed > limit:
+            return (
+                f"燒錄超過 {limit:.0f} 秒還沒完成，已中止（上限是影片長度的 {self._timeout_ratio:g} 倍，"
+                "見 ASR_RENDER_TIMEOUT_RATIO）"
+            )
+        if self._output_too_large(render):
+            return self._too_large()
+        if self._disk_low():
+            return f"{_DISK_LOW}，已中止燒錄"
+        return None
+
+    def _too_large(self) -> str:
+        return f"燒好的影片超過上限 {self._max_output_bytes / 1024**2:,.0f} MB，已中止並刪除"
+
+    def _supervise(
+        self,
+        render: Render,
+        process: subprocess.Popen,
+        ended: threading.Event,
+        limit: float,
+        overruns: list[str],
+    ) -> None:
         started = time.perf_counter()
+        while not ended.wait(_CHECK_SECONDS):
+            try:
+                overrun = self._overrun(render, time.perf_counter() - started, limit)
+            except OSError as exc:
+                log.warning("燒錄字幕 %s 時查不到檔案大小或磁碟空間：%s", render.id, exc)
+                continue
+            if overrun is not None:
+                overruns.append(overrun)
+                process.kill()
+                return
+
+    def _burn(self, render: Render, limit: float, overruns: list[str]) -> tuple[int, str]:
         process = subprocess.Popen(
             self._command(),
             cwd=render.directory,
@@ -303,61 +363,77 @@ class RenderQueue:
             stderr=subprocess.PIPE,
             env=environment_without_secrets(),
         )
-        with self._cond:
-            render.process = process
-            cancelled = render.status == "cancelling"
-            render.status = "cancelling" if cancelled else "running"
-        if cancelled:
-            process.kill()
-        limit = PROBE_TIMEOUT_SECONDS + render.seconds * self._timeout_ratio
-        timed_out = threading.Event()
+        ended = threading.Event()
+        try:
+            with self._cond:
+                render.process = process
+                cancelled = render.status == "cancelling"
+                render.status = "cancelling" if cancelled else "running"
+            if cancelled:
+                process.kill()
+            threading.Thread(
+                target=self._supervise,
+                args=(render, process, ended, limit, overruns),
+                name="render-limits",
+                daemon=True,
+            ).start()
+            errors: list[bytes] = []
+            reader = threading.Thread(
+                target=lambda: errors.append(read_tail(process.stderr, ERROR_OUTPUT_BYTES)),
+                name="render-stderr",
+                daemon=True,
+            )
+            reader.start()
+            for line in process.stdout:
+                key, _, value = line.strip().partition(b"=")
+                if key == b"out_time_us" and value.isdigit() and render.seconds > 0:
+                    with self._cond:
+                        render.progress = min(int(value) / 1_000_000 / render.seconds, 1.0)
+            code = process.wait()
+            reader.join()
+        finally:
+            ended.set()
+            if process.poll() is None:
+                process.kill()
+                process.wait()
+        return code, _MISSING_GLYPH.sub(r"\1（字元不記錄）", b"".join(errors).decode("utf-8", errors="replace"))
 
-        def stop_overdue() -> None:
-            timed_out.set()
-            process.kill()
-
-        timer = threading.Timer(limit, stop_overdue)
-        timer.daemon = True
-        timer.start()
-        errors: list[bytes] = []
-        reader = threading.Thread(
-            target=lambda: errors.append(read_tail(process.stderr, ERROR_OUTPUT_BYTES)),
-            name="render-stderr",
-            daemon=True,
-        )
-        reader.start()
-        for line in process.stdout:
-            key, _, value = line.strip().partition(b"=")
-            if key == b"out_time_us" and value.isdigit() and render.seconds > 0:
-                with self._cond:
-                    render.progress = min(int(value) / 1_000_000 / render.seconds, 1.0)
-        code = process.wait()
-        timer.cancel()
-        reader.join()
-        stderr = _MISSING_GLYPH.sub(r"\1（字元不記錄）", b"".join(errors).decode("utf-8", errors="replace"))
-        (render.directory / SOURCE_NAME).unlink(missing_ok=True)
+    def _render(self, render: Render) -> None:
+        log.info("燒錄字幕 %s 開始，已排隊 %.1f 秒", render.id, time.time() - render.created_at)
+        started = time.perf_counter()
+        overruns: list[str] = []
+        code, stderr = 0, ""
+        if self._disk_low():
+            overruns.append(f"{_DISK_LOW}，沒有開始燒錄")
+        else:
+            limit = PROBE_TIMEOUT_SECONDS + render.seconds * self._timeout_ratio
+            code, stderr = self._burn(render, limit, overruns)
+        if not overruns and code == 0 and self._output_too_large(render):
+            overruns.append(self._too_large())
+        try:
+            (render.directory / SOURCE_NAME).unlink(missing_ok=True)
+        except OSError as exc:
+            log.warning("燒錄字幕 %s 的原始影片刪不掉，影片過期時會再試：%s", render.id, exc)
         with self._cond:
             if render.status == "cancelling":
-                self._finish(render, "cancelled", None)
-                render.output.unlink(missing_ok=True)
+                self._abandon(render, "cancelled", None)
                 log.info("燒錄字幕 %s 已取消", render.id)
-            elif timed_out.is_set():
-                self._finish(
-                    render,
-                    "failed",
-                    f"燒錄超過 {limit:.0f} 秒還沒完成，已中止（上限是影片長度的 {self._timeout_ratio:g} 倍，"
-                    "見 ASR_RENDER_TIMEOUT_RATIO）",
-                )
-                render.output.unlink(missing_ok=True)
-                log.error("燒錄字幕 %s 超過 %.0f 秒還沒完成，已中止", render.id, limit)
+            elif overruns:
+                self._abandon(render, "failed", overruns[0])
+                log.error("燒錄字幕 %s 中止：%s", render.id, overruns[0])
             elif code != 0:
-                self._finish(render, "failed", f"燒錄字幕失敗（結束碼 {code}），原因記在服務日誌")
+                self._abandon(render, "failed", f"燒錄字幕失敗（結束碼 {code}），原因記在服務日誌")
                 log.error("燒錄字幕 %s 失敗（結束代碼 %d），錯誤輸出：\n%s", render.id, code, stderr.strip())
             else:
                 render.progress = 1.0
                 self._finish(render, "succeeded", None)
                 log.info("燒錄字幕 %s 完成，耗時 %.1f 秒", render.id, time.perf_counter() - started)
                 log_stderr(log, f"燒錄字幕 {render.id} 的 ffmpeg", stderr)
+
+    def _abandon(self, render: Render, status: str, error: str | None) -> None:
+        with self._cond:
+            self._discard(render.directory)
+            self._finish(render, status, error)
 
     def _run(self) -> None:
         while True:
@@ -374,7 +450,8 @@ class RenderQueue:
             except Exception:
                 log.exception("燒錄字幕 %s 無法執行", render.id)
                 with self._cond:
-                    self._finish(render, "failed", "燒錄字幕無法執行，原因記在服務日誌")
+                    if not render.done:
+                        self._abandon(render, "failed", "燒錄字幕無法執行，原因記在服務日誌")
             with self._cond:
                 if render.id not in self._renders:
                     self._discard(render.directory)

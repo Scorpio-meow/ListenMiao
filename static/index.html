@@ -16,6 +16,10 @@
 
 <body>
   <div class="app">
+    <div class="service-alert" id="service-alert" hidden>
+      <p id="service-alert-text" role="alert"></p>
+      <button type="button" class="tb-btn" id="service-reload">重新整理</button>
+    </div>
     <header class="toolbar">
       <span class="app-name"><img src="mark.svg" alt="" width="31" height="24">ListenMiao</span>
       <div class="tb-group">
@@ -368,6 +372,10 @@
           <button type="button" class="tb-btn primary" id="update-apply" hidden>立即更新</button>
         </div>
       </div>
+      <div class="about-cat">
+        <button type="button" class="cat-btn" id="about-cat" aria-label="摸摸聽喵"><img src="mark.svg" alt="" width="77" height="60"></button>
+        <p class="dialog-note" id="about-cat-line" role="status"></p>
+      </div>
     </div>
   </dialog>
   <dialog class="dialog" id="account-dialog" aria-labelledby="account-title">
@@ -384,12 +392,15 @@
         <button type="button" class="tb-btn" id="logout-others" hidden>登出其他瀏覽器</button>
         <button type="button" class="tb-btn" id="logout-btn">登出</button>
       </div>
+      <p class="dialog-note" id="account-upload-note" role="status"></p>
       <div class="new-token" id="new-token" hidden>
+        <p class="new-token-hold" id="new-token-hold" role="alert" hidden></p>
         <p class="dialog-note" id="new-token-note" role="status"></p>
         <div class="new-token-row">
-          <input type="text" class="tb-input" id="new-token-value" aria-labelledby="new-token-note" autocomplete="off" spellcheck="false" readonly>
+          <input type="text" class="tb-input" id="new-token-value" aria-labelledby="new-token-note" aria-describedby="new-token-after" autocomplete="off" spellcheck="false" readonly>
           <button type="button" class="tb-btn" id="new-token-copy">複製</button>
         </div>
+        <ul class="plain-list new-token-after" id="new-token-after"></ul>
       </div>
       <form class="account-form" id="account-form" hidden novalidate>
         <h3 class="dialog-section">密碼與權杖</h3>
@@ -398,10 +409,11 @@
         <input type="password" class="tb-input" id="account-current" autocomplete="current-password" autocapitalize="off" spellcheck="false">
         <label class="cue-field" for="account-password">新密碼</label>
         <input type="password" class="tb-input" id="account-password" autocomplete="new-password" autocapitalize="off" spellcheck="false" aria-describedby="account-password-note">
-        <p class="dialog-note" id="account-password-note">至少 12 個字元。設定後可以用帳號與密碼登入，權杖仍然有效。</p>
+        <p class="dialog-note" id="account-password-note">至少 12 個字元。設定後可以用帳號與密碼登入。更改原有的密碼時，代理專用權杖會失效；上面填的是舊密碼時，個人權杖也會一起換新。</p>
+        <p class="dialog-note" id="account-token-note">換新權杖後，原本的權杖與代理專用權杖都會失效，其他瀏覽器要重新登入。上面填權杖來換時，密碼也會清掉；填密碼時，密碼會保留。</p>
         <div class="account-actions">
           <button type="submit" class="tb-btn" id="account-password-save">設定密碼</button>
-          <button type="button" class="tb-btn" id="account-token-renew" title="原本的權杖會失效，其他瀏覽器要重新登入">換新權杖</button>
+          <button type="button" class="tb-btn" id="account-token-renew" aria-describedby="account-token-note">換新權杖</button>
           <button type="button" class="tb-btn" id="account-agent-renew" title="給 AI 代理用的權杖，只能送出與查看工作；原本的代理專用權杖會失效">產生代理專用權杖</button>
           <button type="button" class="tb-btn" id="account-agent-revoke" hidden>停用代理專用權杖</button>
         </div>
@@ -441,6 +453,19 @@
         <button type="submit" class="tb-btn primary" id="login-submit">登入</button>
       </div>
     </form>
+  </dialog>
+  <dialog class="dialog narrow" id="hold-dialog" aria-labelledby="hold-title" aria-describedby="hold-note">
+    <div class="dialog-head">
+      <h2 id="hold-title"></h2>
+    </div>
+    <div class="dialog-body">
+      <p id="hold-note" role="alert"></p>
+      <div class="dialog-foot" id="hold-reload-row">
+        <span class="tb-spacer"></span>
+        <button type="button" class="tb-btn" id="hold-show">顯示內容</button>
+        <button type="button" class="tb-btn" id="hold-reload">重新整理</button>
+      </div>
+    </div>
   </dialog>
   <div class="visually-hidden" aria-live="polite" id="announcer"></div>
 </body>

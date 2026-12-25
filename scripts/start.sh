@@ -21,7 +21,7 @@ if ! data="$(uv run --no-sync --env-file .env python -c "import os; print(os.env
   echo "無法從 .env 讀出 ASR_DATA_DIR" >&2
   exit 1
 fi
-mkdir -p "$data"
+(umask 077 && mkdir -p "$data")
 is_private() {
   case "$(ls -ldL "$1")" in
     ????--[-S]--[-T]*) return 0 ;;
@@ -55,12 +55,28 @@ if [ "$(uname -s)" = Darwin ]; then
     echo "無法從 .env 的 ASR_HOST、ASR_PORT 組出服務網址" >&2
     exit 1
   fi
+  service_state() {
+    curl -fs --noproxy '*' --max-time 2 -o /dev/null "$url/api/health" || return 0
+    uv run --no-sync --env-file .env python -c "from app.cli import service_state; print(service_state())"
+  }
   echo "ListenMiao：${url}（服務就緒後會自動開啟網頁；關閉這個視窗即停止服務）"
   (
-    until curl -fs --noproxy '*' --max-time 2 -o /dev/null "$url/api/health"; do
+    while true; do
+      state="$(service_state)" || state=""
+      if [ "$state" = ready ]; then
+        open "$url"
+        exit 0
+      fi
+      if [ "$state" = limited ]; then
+        echo "嘗試太多次，無法確認 ${url} 是不是 ListenMiao，所以沒有開啟網頁；請一分鐘後再重新啟動 ListenMiao，不要自己開啟這個網址（可能有程式一直帶著打錯或換新之前的權杖連線，也可能是別的程式佔用了這個埠）" >&2
+        exit 0
+      fi
+      if [ "$state" = other ]; then
+        echo "${url} 已經被另一個程式佔用，所以沒有開啟網頁；請先關掉那個程式再啟動（也可能是還沒關掉的舊版 ListenMiao，或換 ASR_ACCESS_TOKEN 之前就在執行的 ListenMiao）" >&2
+        exit 0
+      fi
       sleep 1
     done
-    open "$url"
   ) &
   opener=$!
   trap 'kill "$opener" 2>/dev/null || true' EXIT

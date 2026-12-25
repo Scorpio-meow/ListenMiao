@@ -4,6 +4,7 @@ import queue
 import sys
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -14,14 +15,16 @@ import pytest
 from fastapi.routing import APIRoute
 from fastapi.testclient import TestClient
 
+from app import exports as exports_module
 from app import main as main_module
 from app import sessions as sessions_module
 from app import users as users_module
 from app.audio import MediaInfo
 from app.config import ConfigError, WatchSettings
+from app.exports import ExportBusy
 from app.glossary import GlossaryStore
 from app.identity import ADMIN_ID
-from app.jobs import Job, JobQueue, JobStatus
+from app.jobs import Job, JobQueue, JobStatus, QueueFull
 from app.main import create_app
 from app.renders import RenderQueue
 from app.sessions import SessionStore
@@ -160,7 +163,7 @@ def _password_login(http: TestClient, name: str, password: str) -> httpx.Respons
 
 def _set_password(person: _Person, password: str) -> None:
     changed = person.http.put("/api/account/password", json={"current": person.token, "password": password})
-    assert changed.status_code == 204
+    assert (changed.status_code, changed.json()) == (200, {"token": None, "shared_jobs": 0})
 
 
 def _share(person: _Person, job: Job, *users: _Person, public: bool = False) -> None:
@@ -914,7 +917,7 @@ def _remember_unconfirmed(http: TestClient, job: Job, name: str, voiceprint: Voi
     return http.post("/api/voices", json={"job_id": job.id, "speaker_id": "S1"})
 
 
-def test_a_different_person_with_a_name_somebody_else_stored_needs_a_confirmation(service):
+def test_only_the_person_who_stored_a_name_or_the_administrator_can_add_a_voice_unlike_it(service):
     alice, bob = service.add("Alice"), service.add("Bob")
     first, second = service.finished(alice.id), service.finished(bob.id)
     assert _remember_unconfirmed(alice.http, first, "小陳", _voiceprint(1, 0)).status_code == 201
@@ -922,11 +925,19 @@ def test_a_different_person_with_a_name_somebody_else_stored_needs_a_confirmatio
     assert refused.status_code == 409
     assert "是「Alice」記住的" in refused.json()["detail"]
     assert "0.600" in refused.json()["detail"]
+    assert "請替這位說話者換一個名字" in refused.json()["detail"]
+    confirmed = {"job_id": second.id, "speaker_id": "S1", "confirm": True}
+    insisted = bob.http.post("/api/voices", json=confirmed)
+    assert (insisted.status_code, insisted.json()) == (409, refused.json())
+    assert "confirmable" not in refused.json()
     [stored] = bob.http.get("/api/voices").json()["voices"]
     assert stored["samples"] == 1
     assert _remember_unconfirmed(alice.http, first, "小陳", _voiceprint(0, 1)).status_code == 201
-    confirmed = {"job_id": second.id, "speaker_id": "S1", "confirm": True}
-    assert bob.http.post("/api/voices", json=confirmed).status_code == 201
+    managed = service.finished(ADMIN_ID)
+    asked = _remember_unconfirmed(service.admin, managed, "小陳", _voiceprint(-1, 0.1))
+    assert (asked.status_code, asked.json()["confirmable"]) == (409, True)
+    accepted = service.admin.post("/api/voices", json=confirmed | {"job_id": managed.id})
+    assert (accepted.status_code, accepted.json()["voice"]["samples"]) == (201, 3)
 
 
 def test_the_same_person_stored_by_somebody_else_is_added_without_a_question(service):
@@ -1032,6 +1043,60 @@ def test_uploads_that_end_after_the_sender_is_deleted_leave_nothing(service, mon
     assert list((service.data / "renders").iterdir()) == []
 
 
+def test_a_slow_export_does_not_hold_up_the_exports_of_other_people(service, monkeypatch):
+    alice, bob = service.add("Alice"), service.add("Bob")
+    jobs = {person.id: service.finished(person.id) for person in (alice, bob)}
+    started, release = threading.Semaphore(0), threading.Event()
+
+    def slow(*_args):
+        started.release()
+        release.wait(10)
+        return "slow"
+
+    monkeypatch.setattr(exports_module, "_md", slow)
+    with ThreadPoolExecutor(3) as pool:
+        try:
+            waiting = [
+                pool.submit(alice.http.get, f"/api/jobs/{jobs[alice.id].id}/export/md"),
+                pool.submit(alice.http.get, f"/api/jobs/{jobs[alice.id].id}/export/md"),
+            ]
+            assert started.acquire(timeout=5)
+            assert not started.acquire(timeout=0.3)
+            quick = pool.submit(bob.http.get, f"/api/jobs/{jobs[bob.id].id}/export/txt")
+            assert quick.result(timeout=3).status_code == 200
+            assert not any(request.done() for request in waiting)
+        finally:
+            release.set()
+        assert [request.result(timeout=5).text for request in waiting] == ["slow", "slow"]
+
+
+def test_a_burn_refused_for_lack_of_disk_space_says_so(service, monkeypatch):
+    job = service.finished(ADMIN_ID)
+    monkeypatch.setattr("shutil.disk_usage", lambda _path: SimpleNamespace(free=1000))
+    refused = service.admin.post(f"/api/jobs/{job.id}/renders", files=VIDEO)
+    assert refused.status_code == 503
+    assert "磁碟剩餘空間不到 2 GB" in refused.json()["detail"]
+    assert "已達上限" not in refused.json()["detail"]
+
+
+def test_too_many_exports_are_refused_without_leaving_files_behind(service, monkeypatch):
+    alice = service.add("Alice")
+    job = service.submit(alice.id)
+    _wait(lambda: job.done)
+
+    def busy(*_):
+        raise ExportBusy("同時匯出的工作太多，請稍後再試")
+
+    monkeypatch.setattr(main_module, "render_in_turn", busy)
+    refused = [
+        alice.http.get(f"/api/jobs/{job.id}/export/ass"),
+        alice.http.post(f"/api/jobs/{job.id}/renders", files=VIDEO),
+    ]
+    for response in refused:
+        assert (response.status_code, response.json()["detail"]) == (503, "同時匯出的工作太多，請稍後再試")
+    assert list((service.data / "renders").iterdir()) == []
+
+
 @pytest.mark.parametrize("stuck", ["sessions", "result", "glossary"])
 def test_a_deletion_that_fails_can_be_repeated(service, monkeypatch, stuck):
     alice = service.add("Alice")
@@ -1040,7 +1105,8 @@ def test_a_deletion_that_fails_can_be_repeated(service, monkeypatch, stuck):
     assert alice.http.put("/api/glossary", json={"hotwords": "王小明", "replacements": []}).status_code == 200
     glossary = service.data / "glossaries" / f"{alice.id}.json"
     unlink, write = Path.unlink, sessions_module.write_atomic
-    blocked = {"result": service.result(job), "glossary": glossary}.get(stuck)
+    sessions = service.data / "sessions.json"
+    blocked = {"result": service.result(job), "glossary": glossary, "sessions": sessions}[stuck]
 
     def refuse_unlink(path, missing_ok=False):
         if path == blocked:
@@ -1194,18 +1260,19 @@ def test_renewing_the_own_token_signs_out_the_other_browsers(service):
     assert alice.http.get("/api/jobs").status_code == 401
     assert service.client(token).get("/api/account").json()["id"] == alice.id
     assert [http.get("/api/jobs").status_code for http in (laptop, phone, other)] == [200, 401, 200]
-    assert alice.agent.get("/api/jobs").status_code == 200
+    assert alice.agent.get("/api/jobs").status_code == 401
 
 
 def test_a_token_is_not_renewed_when_the_other_browsers_cannot_be_signed_out(service, monkeypatch):
     alice = service.add("Alice")
     service.browser(alice.token)
 
-    def refuse(*_args):
+    def refuse(*_args, **_options):
         raise PermissionError("檔案使用中")
 
     with monkeypatch.context() as patched:
         patched.setattr(sessions_module, "write_atomic", refuse)
+        patched.setattr(Path, "unlink", refuse)
         failing = TestClient(
             service.app, raise_server_exceptions=False, headers={"Authorization": f"Bearer {alice.token}"}
         )
@@ -1222,12 +1289,288 @@ def test_changing_the_password_needs_the_current_secret_and_signs_out_the_other_
     weak = laptop.put(path, json={"current": alice.token, "password": "alice-tram-73"})
     assert (weak.status_code, weak.json()["detail"]) == (422, "密碼不能包含自己的帳號")
     assert phone.get("/api/account").json()["has_password"] is False
-    assert laptop.put(path, json={"current": alice.token, "password": PASSWORD}).status_code == 204
+    assert laptop.put(path, json={"current": alice.token, "password": PASSWORD}).json()["token"] is None
     assert [http.get("/api/jobs").status_code for http in (laptop, phone)] == [200, 401]
-    assert laptop.put(path, json={"current": PASSWORD, "password": OTHER_PASSWORD}).status_code == 204
+    assert alice.agent.get("/api/jobs").status_code == 200
+    token = laptop.put(path, json={"current": PASSWORD, "password": OTHER_PASSWORD}).json()["token"]
     assert _password_login(service.client(None), "Alice", PASSWORD).status_code == 401
     assert _password_login(service.client(None), "Alice", OTHER_PASSWORD).status_code == 204
+    assert [http.get("/api/jobs").status_code for http in (alice.http, alice.agent, service.client(token))] == [
+        401,
+        401,
+        200,
+    ]
+
+
+@pytest.mark.parametrize("action", ["password", "token", "others"])
+def test_a_copied_login_does_not_survive_the_recovery(service, action):
+    alice = service.add("Alice")
+    browser = service.browser(alice.token)
+    copied = browser.cookies["breeze_asr_session"]
+    thief = service.client(None)
+    thief.cookies.set("breeze_asr_session", copied)
+    assert thief.get("/api/jobs").status_code == 200
+    answer = {
+        "password": lambda: browser.put("/api/account/password", json={"current": alice.token, "password": PASSWORD}),
+        "token": lambda: browser.post("/api/account/token", json={"current": alice.token}),
+        "others": lambda: browser.delete("/api/sessions"),
+    }[action]()
+    assert answer.status_code == 200
+    assert browser.cookies["breeze_asr_session"] != copied
+    assert [http.get("/api/jobs").status_code for http in (browser, thief)] == [200, 401]
+    assert browser.get("/api/sessions").json() == {"count": 1}
+
+
+def test_what_a_thief_added_ends_when_the_owner_recovers(service):
+    alice = service.add("Alice")
+    planted = alice.http.put("/api/account/password", json={"current": alice.token, "password": PASSWORD})
+    assert planted.status_code == 200
+    renewed = service.browser(alice.token).post("/api/account/token", json={"current": alice.token}).json()
+    assert renewed["password_removed"] is True
+    assert _password_login(service.client(None), "Alice", PASSWORD).status_code == 401
+    assert alice.agent.get("/api/jobs").status_code == 401
+
+    owner = service.client(renewed["token"])
+    owner.put("/api/account/password", json={"current": renewed["token"], "password": PASSWORD})
+    kept = owner.post("/api/account/token", json={"current": PASSWORD}).json()
+    assert kept["password_removed"] is False
+    assert _password_login(service.client(None), "Alice", PASSWORD).status_code == 204
+
+
+def test_recovery_says_how_many_jobs_are_still_shared(service):
+    alice, bob = service.add("Alice"), service.add("Bob")
+    job, public = service.finished(alice.id), service.finished(alice.id)
+    service.finished(alice.id)
+    _share(alice, job, bob)
+    _share(alice, public, public=True)
+    assert {listed["id"] for listed in alice.http.get("/api/jobs").json()["jobs"] if listed["shared"]} == {
+        job.id,
+        public.id,
+    }
+    assert not any(listed["shared"] for listed in bob.http.get("/api/jobs").json()["jobs"])
+    changed = alice.http.put("/api/account/password", json={"current": alice.token, "password": PASSWORD})
+    assert changed.json()["shared_jobs"] == 2
+    assert alice.http.post("/api/account/token", json={"current": PASSWORD}).json()["shared_jobs"] == 2
+    assert service.admin.post(f"/api/users/{alice.id}/reset").json()["shared_jobs"] == 2
+
+
+def test_a_password_change_on_a_full_disk_still_signs_the_other_browsers_out(service, monkeypatch):
+    alice = service.add("Alice")
+    stolen = service.browser(alice.token)
+
+    def full(*_args):
+        raise OSError("No space left on device")
+
+    failing = TestClient(service.app, raise_server_exceptions=False, headers=alice.http.headers)
+    failing.cookies = service.browser(alice.token).cookies
+    copied = service.client(None)
+    copied.cookies = failing.cookies
+    with monkeypatch.context() as patched:
+        patched.setattr(sessions_module, "write_atomic", full)
+        patched.setattr(users_module, "write_atomic", full)
+        change = {"current": alice.token, "password": PASSWORD}
+        refused = failing.put("/api/account/password", json=change)
+        assert (refused.status_code, "密碼與權杖都沒有變" in refused.json()["detail"]) == (500, True)
+        renewed = failing.post("/api/account/token", json={"current": alice.token})
+        assert renewed.status_code == 500
+    assert stolen.get("/api/jobs").status_code == 401
+    assert copied.get("/api/jobs").status_code == 401
+    signed_in = service.client(None)
+    signed_in.cookies = failing.cookies
+    assert signed_in.get("/api/jobs").status_code == 200
     assert alice.http.get("/api/jobs").status_code == 200
+
+
+def test_a_refused_password_change_keeps_every_browser_signed_in(service, monkeypatch):
+    alice = service.add("Alice")
+    browser, other = service.browser(alice.token), service.browser(alice.token)
+    seen = []
+
+    def busy(*_args):
+        seen.append(other.get("/api/jobs").status_code)
+        raise users_module.PasswordChecksBusy("同時登入的人太多，請稍後再試")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(users_module.UserStore, "_derive", busy)
+        change = {"current": alice.token, "password": PASSWORD}
+        assert browser.put("/api/account/password", json=change).status_code == 503
+    assert seen == [200]
+    assert [client.get("/api/jobs").status_code for client in (browser, other)] == [200, 200]
+
+
+def test_a_reset_on_a_full_disk_still_signs_the_user_out(service, monkeypatch):
+    alice = service.add("Alice")
+    browser = service.browser(alice.token)
+
+    def full(*_args):
+        raise OSError("No space left on device")
+
+    failing = TestClient(service.app, raise_server_exceptions=False, headers={"Authorization": f"Bearer {TOKEN}"})
+    with monkeypatch.context() as patched:
+        patched.setattr(sessions_module, "write_atomic", full)
+        patched.setattr(users_module, "write_atomic", full)
+        assert failing.post(f"/api/users/{alice.id}/reset").status_code == 500
+        assert browser.get("/api/jobs").status_code == 401
+        assert service.admin.get("/api/jobs").status_code == 200
+
+
+def test_a_request_that_was_still_arriving_when_the_login_ended_is_refused(service):
+    alice = service.add("Alice")
+    browser = service.browser(alice.token)
+    other_administrator = service.browser(TOKEN)
+    job = service.finished(alice.id)
+    path = f"/api/jobs/{job.id}/speakers/S1"
+    name = '{"name": "小偷"}'.encode()
+
+    for http, end in (
+        (browser, lambda: service.admin.post(f"/api/users/{alice.id}/reset")),
+        (service.browser(TOKEN), lambda: other_administrator.delete("/api/sessions")),
+    ):
+
+        def slowly(end=end):
+            yield name[:4]
+            end()
+            yield name[4:]
+
+        headers = {"Content-Type": "application/json", "Content-Length": str(len(name))}
+        answer = http.patch(path, content=slowly(), headers=headers)
+        assert answer.status_code == 401
+    assert job.transcript.speakers[0].name == "說話者 1"
+
+
+def test_a_malformed_transcript_is_refused_at_its_first_error(service):
+    alice = service.add("Alice")
+    path = f"/api/jobs/{service.finished(alice.id).id}/transcript"
+    many = {"revision": 0, "segments": [{}] * 1000, "speakers": [{}] * 1000}
+    refused = alice.http.put(path, json=many)
+    assert refused.status_code == 422
+    assert len(refused.json()["detail"]) < 10
+    endless = '{"revision": 0, "segments": [{"start": NaN, "end": 1, "text": "a", "speaker": null}], "speakers": null}'
+    refused = alice.http.put(path, content=endless, headers={"content-type": "application/json"})
+    assert refused.status_code == 422
+
+
+def test_a_large_body_is_not_read_for_a_job_the_sender_cannot_use(service):
+    alice, bob = service.add("Alice"), service.add("Bob")
+    done, shared, unfinished = service.finished(alice.id), service.finished(alice.id), service.running(alice.id)
+    _share(alice, shared, bob)
+    read = []
+
+    def body():
+        read.append(1)
+        yield b"{}"
+
+    for http, method, path, status in (
+        (bob.http, "PUT", f"/api/jobs/{done.id}/transcript", 404),
+        (bob.http, "PUT", f"/api/jobs/{shared.id}/transcript", 403),
+        (bob.http, "POST", f"/api/jobs/{done.id}/renders", 404),
+        (alice.http, "POST", f"/api/jobs/{unfinished.id}/renders", 409),
+        (alice.http, "PUT", "/api/jobs/missing/transcript", 404),
+    ):
+        refused = http.request(method, path, content=body(), headers={"Content-Length": "2"})
+        assert (refused.status_code, read) == (status, []), path
+    assert alice.http.put(f"/api/jobs/{done.id}/transcript", content=body(), headers={"Content-Length": "2"})
+    assert read == [1]
+
+
+def test_wrong_logins_for_unknown_accounts_do_not_lock_real_ones(service, monkeypatch):
+    alice = service.add("Alice")
+    _set_password(alice, PASSWORD)
+    monkeypatch.setattr(main_module, "_LOGIN_FAILURES_PER_MINUTE", 10_000)
+    monkeypatch.setattr(main_module, "_PASSWORD_FAILURES_PER_HOUR", 2)
+    monkeypatch.setattr(main_module, "_MAX_LOGIN_SOURCES", 3)
+    crowded = TestClient(_app(service.data, TOKEN, AGENT))
+    for name in range(20):
+        assert _password_login(crowded, f"nobody{name}", OTHER_PASSWORD).status_code == 401
+    assert _password_login(crowded, "Alice", PASSWORD).status_code == 204
+    for _ in range(2):
+        assert _password_login(crowded, "Alice", OTHER_PASSWORD).status_code == 401
+    assert _password_login(crowded, "Alice", PASSWORD).status_code == 429
+
+
+def test_a_burn_uses_the_transcript_only_while_the_job_is_shared(service, monkeypatch):
+    alice, bob = service.add("Alice"), service.add("Bob")
+    job = service.finished(alice.id)
+    _share(alice, job, bob)
+    count = main_module.count_frames
+
+    def unshare(*args):
+        assert alice.http.put(f"/api/jobs/{job.id}/sharing", json={"public": False, "users": []}).status_code == 200
+        return count(*args)
+
+    monkeypatch.setattr(main_module, "count_frames", unshare)
+    assert bob.http.post(f"/api/jobs/{job.id}/renders", files=VIDEO).status_code == 404
+    assert list((service.data / "renders").iterdir()) == []
+
+
+def _most_at_once(run, users: list[str]) -> tuple[int, int]:
+    running, seen = [], []
+    lock = threading.Lock()
+
+    def work(user):
+        with lock:
+            running.append(user)
+            seen.append((len(running), running.count(user)))
+        time.sleep(0.05)
+        with lock:
+            running.remove(user)
+
+    with ThreadPoolExecutor(len(users)) as pool:
+        list(pool.map(lambda user: run(user, work), users))
+    return max(total for total, _ in seen), max(own for _, own in seen)
+
+
+def test_uploads_are_decoded_a_few_at_a_time(service, monkeypatch):
+    people = {f"User{number}": service.add(f"User{number}") for number in range(8)}
+
+    def upload(name, work):
+        def decode(_source, _seconds, _pixels, target):
+            work(name)
+            target.write_bytes(bytes(64))
+            return 1.0, []
+
+        monkeypatch.setattr(main_module, "decode_to_file", decode)
+        assert people[name].http.post("/api/jobs", data=JOB_FORM, files=RECORDING).status_code == 202
+
+    assert _most_at_once(upload, list(people))[0] == main_module._DECODES
+
+
+def test_one_user_does_not_take_every_place_for_decoding():
+    decodes = main_module._Decodes(4, 2, 10)
+
+    def decode(user, work):
+        with decodes.turn(user):
+            work(user)
+
+    assert _most_at_once(decode, ["alice"] * 6) == (2, 2)
+    assert _most_at_once(decode, ["alice"] * 6 + ["bob"] * 3 + ["carol"] * 3) == (4, 2)
+    assert not decodes._running
+
+
+def test_nobody_waits_forever_for_a_place_to_decode(service, monkeypatch):
+    decodes = main_module._Decodes(2, 1, 0.05)
+    with decodes.turn("alice"):
+        with pytest.raises(QueueFull), decodes.turn("alice"):
+            pass
+        with decodes.turn("bob"), pytest.raises(QueueFull), decodes.turn("carol"):
+            pass
+    assert not decodes._running
+
+    alice = service.add("Alice")
+    job = service.finished(alice.id)
+
+    def busy(*_args):
+        raise QueueFull(main_module._DECODES_BUSY)
+
+    monkeypatch.setattr(main_module._Decodes, "turn", busy)
+    refused = [
+        alice.http.post("/api/jobs", data=JOB_FORM, files=RECORDING),
+        alice.http.post(f"/api/jobs/{job.id}/renders", files=VIDEO),
+    ]
+    assert [(answer.status_code, answer.json()["detail"]) for answer in refused] == [
+        (503, main_module._DECODES_BUSY)
+    ] * 2
+    assert list((service.data / "renders").iterdir()) == []
 
 
 def test_an_agent_token_is_replaced_and_revoked_by_its_user(service):
@@ -1313,7 +1656,7 @@ def _watching_service(tmp_path, monkeypatch) -> tuple[TestClient, dict]:
     class RecordingWatcher(main_module.FolderWatcher):
         def __init__(self, settings, queue, enqueue, font) -> None:
             super().__init__(settings, queue, enqueue, font)
-            watched["enqueue"] = enqueue
+            watched.update(watcher=self, enqueue=enqueue)
 
     monkeypatch.setattr(main_module, "FolderWatcher", RecordingWatcher)
     folder = tmp_path / "收件匣"
@@ -1360,6 +1703,30 @@ def test_watched_recordings_belong_to_the_administrator_and_use_that_glossary(tm
     assert (job.owner, job.hotwords) == (ADMIN_ID, "王小明")
     assert http.get(f"/api/jobs/{job.id}", headers=administrator).json()["mine"] is True
     assert http.get(f"/api/jobs/{job.id}", headers=alice).status_code == 404
+
+
+def test_a_watched_file_that_became_a_link_while_it_waited_is_not_opened(tmp_path, monkeypatch):
+    replaced, opened = [], []
+    inside, turn = main_module.FolderWatcher._inside, main_module._Decodes.turn
+
+    def waited(decodes, owner):
+        replaced.append(owner)
+        return turn(decodes, owner)
+
+    monkeypatch.setattr(main_module._Decodes, "turn", waited)
+    monkeypatch.setattr(main_module.FolderWatcher, "_inside", lambda self, path: inside(self, path) and not replaced)
+    monkeypatch.setattr(main_module.HotwordsCounter, "check", lambda *_: None)
+    monkeypatch.setattr(main_module, "decode_to_file", lambda source, *_: opened.append(source))
+    watcher = _watching_service(tmp_path, monkeypatch)[1]["watcher"]
+    folder = tmp_path / "收件匣"
+    folder.mkdir(exist_ok=True)
+    (tmp_path / "jobs").mkdir()
+    (folder / "週會.m4a").write_bytes(b"abc")
+    for _ in range(3):
+        watcher.scan()
+    assert replaced == [ADMIN_ID]
+    assert opened == []
+    assert [path.name for path in folder.iterdir()] == ["週會.m4a"]
 
 
 def test_turning_the_token_off_with_existing_users_stops_the_service(tmp_path):
