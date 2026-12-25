@@ -402,6 +402,7 @@ def test_an_encrypted_upload_is_never_continued_without_encryption():
     ours, theirs = socket.socketpair()
     with ours, theirs:
         context = ssl.create_default_context()
+        context.minimum_version = ssl.TLSVersion.TLSv1_2
         encrypted = context.wrap_socket(ours, server_hostname="asr-service", do_handshake_on_connect=False)
         with encrypted:
             timer = backend_remote._RequestTimer(60.0, None)

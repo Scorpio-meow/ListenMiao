@@ -67,7 +67,7 @@ from .metrics import MEDIA_TYPE, exposition, service_families
 from .performance import PerformanceLog, memory_now
 from .proof import answer, key_id, prove
 from .punctuation import PunctuationService
-from .renders import SOURCE_NAME, Render, RenderQueue, RenderQueueFull
+from .renders import DISK_LOW_REFUSAL, SOURCE_NAME, DiskLow, Render, RenderQueue, RenderQueueFull
 from .sessions import LIFETIME_SECONDS, SessionStore
 from .speakers import SpeakerService, default_speaker_name
 from .transcript import Segment, Speaker, plain_line
@@ -283,6 +283,7 @@ class UploadSlot:
     path: re.Pattern[str]
     reserve: Callable[[], None]
     release: Callable[[], None]
+    busy: str
 
 
 class UploadSlotsMiddleware:
@@ -303,7 +304,8 @@ class UploadSlotsMiddleware:
             log.warning(
                 "%s %s 被拒絕（503）：%s（%s）", scope["method"], _one_line(scope["path"]), exc, _client_host(scope)
             )
-            await JSONResponse({"detail": str(exc)}, status_code=503)(scope, receive, send)
+            detail = DISK_LOW_REFUSAL if isinstance(exc, DiskLow) else slot.busy
+            await JSONResponse({"detail": detail}, status_code=503)(scope, receive, send)
             return
         try:
             await self.app(scope, receive, send)
@@ -1305,8 +1307,18 @@ def create_app(settings: Settings) -> FastAPI:
     app.add_middleware(
         UploadSlotsMiddleware,
         slots=(
-            UploadSlot(_JOB_UPLOAD_PATH, queue.reserve, queue.release),
-            UploadSlot(_RENDER_UPLOAD_PATH, renders.reserve, renders.release),
+            UploadSlot(
+                _JOB_UPLOAD_PATH,
+                queue.reserve,
+                queue.release,
+                f"目前排隊中與上傳中的工作已達上限 {settings.max_queue} 筆，請稍後再試",
+            ),
+            UploadSlot(
+                _RENDER_UPLOAD_PATH,
+                renders.reserve,
+                renders.release,
+                f"排隊中與上傳中的燒錄工作已達上限 {settings.max_queue} 筆，請稍後再試",
+            ),
         ),
     )
     app.add_middleware(

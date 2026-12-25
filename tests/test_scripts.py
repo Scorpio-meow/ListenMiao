@@ -55,6 +55,7 @@ def test_mac_install_creates_the_env_and_a_desktop_shortcut_that_starts_the_serv
         f'echo "uv $*" >> "{calls}"\n'
         'case "$*" in\n'
         "  *service_url*) echo http://127.0.0.1:7999 ;;\n"
+        "  *service_state*) echo ready ;;\n"
         "  *ASR_DATA_DIR*) echo data ;;\n"
         "  *app.envfile*) touch .env ;;\n"
         '  *"-m app --updatable"*) sleep 2 ;;\n'

@@ -30,6 +30,7 @@ _OUTPUT_SIZE_RATIO = 4
 _DISK_RESERVE_BYTES = 2 * 1024**3
 _CHECK_SECONDS = 1.0
 _DISK_LOW = f"磁碟剩餘空間不到 {_DISK_RESERVE_BYTES // 1024**3} GB"
+DISK_LOW_REFUSAL = f"{_DISK_LOW}，請先清出空間再燒錄"
 _MISSING_GLYPH = re.compile(r"(glyph )0x[0-9a-f]+", re.IGNORECASE)
 
 
@@ -130,7 +131,7 @@ class RenderQueue:
         with self._cond:
             self._purge_expired()
         if self._disk_low():
-            raise DiskLow(f"{_DISK_LOW}，請先清出空間再燒錄")
+            raise DiskLow(DISK_LOW_REFUSAL)
         with self._cond:
             if len(self._pending) + self._reserved >= self._max_queue:
                 raise RenderQueueFull(f"排隊中與上傳中的燒錄工作已達上限 {self._max_queue} 筆，請稍後再試")

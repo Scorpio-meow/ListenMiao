@@ -268,13 +268,14 @@ def test_start_sh_opens_the_page_only_after_the_service_proves_itself(machine, p
 
 
 @POSIX
-@pytest.mark.parametrize(("status", "told"), [(429, "嘗試太多次，所以沒有開啟網頁"), (404, "已經被另一個程式佔用")])
+@pytest.mark.parametrize(("status", "told"), [(429, "嘗試太多次，無法確認"), (404, "已經被另一個程式佔用")])
 def test_start_sh_does_not_repeat_a_refused_proof(machine, status, told):
     prepared = machine(refusing(status), ends="refused")
     started = _start_mac(prepared)
     assert started.opened == []
     assert told in started.output
-    assert ("佔用" in started.output) is (status == 404)
+    assert ("已經被另一個程式佔用" in started.output) is (status == 404)
+    assert "所以沒有開啟網頁" in started.output
     _asked_once(prepared)
 
 
