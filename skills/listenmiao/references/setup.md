@@ -1,6 +1,6 @@
 # Setup and troubleshooting
 
-Install, start, update and fix a ListenMiao service. Full documentation for the release this skill came with lives in the repository: <https://github.com/Scorpio-meow/ListenMiao/tree/v0.7.32/docs> (`deployment.md`, `configuration.md`, `api.md`, `cli.md`; `troubleshooting.md` is the Chinese troubleshooting page for the user, with the on-screen messages verbatim). The service may run a different version; `<asr> status` shows which, and its install folder has the matching `docs/`.
+Install, start, update and fix a ListenMiao service. Full documentation for the release this skill came with: <https://github.com/Scorpio-meow/ListenMiao/tree/v0.7.32/docs> (`deployment.md`, `configuration.md`, `api.md`, `cli.md`; `troubleshooting.md` lists the on-screen messages verbatim, for the user). `<asr> status` shows the version the service runs, and its install folder has the matching `docs/`.
 
 Contents: [Requirements](#requirements) · [Install](#install) · [Agent token](#agent-token) · [Start and stop](#start-and-stop) · [First start](#first-start) · [Update](#update) · [Errors](#errors) · [Logs](#logs) · [Other devices](#other-devices) · [Watched folder](#watched-folder)
 
@@ -18,26 +18,29 @@ Installing, updating and reconfiguring change the user's machine. Explain what y
 
 ## Install
 
-Download `listenmiao-<version>.zip` from <https://github.com/Scorpio-meow/ListenMiao/releases/latest> and unzip it (no git needed; use a git clone only for development), then in its root:
+Download `listenmiao-<version>.zip` from <https://github.com/Scorpio-meow/ListenMiao/releases/latest> and unzip it (use a git clone only for development), then in its root:
 
 | Platform | Command | Notes |
 | --- | --- | --- |
-| Windows | `powershell -ExecutionPolicy Bypass -File scripts\install.ps1` | Installs uv, the Python environment and `.env`, and a desktop shortcut "ListenMiao". Picks CUDA when `nvidia-smi` exists. Options: `-Device cpu`/`cuda`, `-NoShortcut`, `-Tray` (this run only; the lasting switch is `ASR_TRAY` in `.env`). With `ASR_TRAY=on`, the default, the shortcut starts the service hidden, with a tray icon instead of a terminal window; `off` keeps a terminal window. After changing it, run the script again to rebuild the shortcut. |
-| Linux | `bash scripts/install.sh` | Picks CUDA or ROCm automatically; force with `cpu`, `cuda` or `rocm` as the argument. A new `.env` gets the font `ASR_SUBTITLE_FONT="Noto Sans CJK TC"`; if the system lacks it (Debian/Ubuntu package `fonts-noto-cjk`), burned subtitles fall back to another font, so install it or set a Chinese font the system has. |
-| macOS (Apple Silicon) | `bash scripts/install.sh` | CPU only (OpenVINO). Also puts a desktop shortcut `ListenMiao.command`. A new `.env` gets the built-in font `ASR_SUBTITLE_FONT="PingFang TC"`. A `.env` created by 0.7.16 or earlier points `ASR_SUBTITLE_FONTS_DIR` at the Windows font folder, and the service refuses to start until it is set to `fonts` and the font to one the Mac has; see `docs/deployment.md#字幕字型`. |
-| Docker | `cp .env.example .env`, set `ASR_ACCESS_TOKEN`, then `docker compose up -d --build` | The container always listens on `0.0.0.0`, so Docker needs an access token. NVIDIA: also layer `compose.cuda.yaml`; AMD: `compose.rocm.yaml`. See `docs/deployment.md#docker`. |
+| Windows | `powershell -ExecutionPolicy Bypass -File scripts\install.ps1` | Installs uv, the Python environment and `.env`, and a desktop shortcut "ListenMiao". Picks CUDA when `nvidia-smi` exists. Options: `-Device cpu`/`cuda`, `-NoShortcut`, `-Tray` (this run only). `ASR_TRAY=on` in `.env`, the default, makes the shortcut start the service hidden, with a tray icon; `off` keeps a terminal window. After changing it, run the script again to rebuild the shortcut. |
+| Linux | `bash scripts/install.sh` | Picks CUDA or ROCm automatically; force with `cpu`, `cuda` or `rocm` as the argument. A new `.env` gets `ASR_SUBTITLE_FONT="Noto Sans CJK TC"`; if the system lacks it (Debian/Ubuntu package `fonts-noto-cjk`), burned subtitles fall back to another font, so install it or set a Chinese font the system has. |
+| macOS (Apple Silicon) | `bash scripts/install.sh` | CPU only (OpenVINO). Also puts a desktop shortcut `ListenMiao.command`. A new `.env` gets the built-in font `ASR_SUBTITLE_FONT="PingFang TC"`. With a `.env` created by 0.7.16 or earlier, the service refuses to start until `ASR_SUBTITLE_FONTS_DIR` is `fonts` and the font is one the Mac has; see `docs/deployment.md#字幕字型`. |
+| Docker | `install -m 600 .env.example .env`, set `ASR_ACCESS_TOKEN`, then `docker compose up -d --build` | Without the 600 mode other accounts on the host may read the token; on Windows use `Copy-Item .env.example .env`, then the `icacls` command in `docs/deployment.md#檔案權限`. The container always listens on `0.0.0.0`, so Docker needs an access token. NVIDIA: also layer `compose.cuda.yaml`; AMD: `compose.rocm.yaml`. See `docs/deployment.md#docker`. |
 
-At the end, the native install scripts ask whether to copy this skill into `~/.claude/skills/` and `~/.agents/skills/` (Enter means yes; without a terminal the answer is no; an existing `listenmiao` folder is skipped). Updates through the web app or update script refresh a skill installed that way. One installed with `bunx skills@1.8.0 add Scorpio-meow/ListenMiao@v<version>` stays on that release, even through `bunx skills update`; to move to a newer one, the user runs `bunx skills remove listenmiao -g` and adds it again with the new tag.
+At the end, the native install scripts ask whether to copy this skill into `~/.claude/skills/` and `~/.agents/skills/` (Enter means yes; without a terminal the answer is no; an existing `listenmiao` folder is skipped). Updating ListenMiao through the web app or update script also refreshes a copy in those folders that is identical to the one the old release shipped, however it was installed. `bunx skills update` never moves a copy added with `bunx skills@1.8.0 add Scorpio-meow/ListenMiao@v<version>`: the user runs `bunx skills remove listenmiao -g` and adds it again with the new tag.
 
-When a token is needed, ask the user to generate it in their own terminal with `uv run --no-sync python -c "import secrets; print(secrets.token_urlsafe(32))"` (or `openssl rand -base64 32`) and paste it into `.env` themselves. Don't run these commands yourself: their output is the token, and it would land in this conversation.
+When a token is needed, ask the user to generate it in their own terminal with `uv run --no-sync python -c "import secrets; print(secrets.token_urlsafe(32))"` (or `openssl rand -base64 32`) and paste it into `.env` themselves. Don't run these commands yourself: the token would land in this conversation.
 
 ## Agent token
 
-An agent token is an optional second token meant for AI tools, and every user has their own. The administrator, whoever holds the service's `ASR_ACCESS_TOKEN`, sets theirs as `ASR_AGENT_TOKEN` in the service's `.env`: at least 24 characters and different from `ASR_ACCESS_TOKEN`. Every other user creates theirs in the web app: click their account name in the toolbar, then 產生代理專用權杖.
+An agent token is an optional second token for AI tools; every user has their own:
 
-When `ASR_AGENT_TOKEN` is set and not `off` where you run the tools, the CLI, the bundled script and the MCP server send it instead of `ASR_ACCESS_TOKEN`, and the service only lets it do this: every `GET` except `/api/update`, `/api/users` and `/api/account`, submit a job, count hotword tokens, rename a speaker in the user's own jobs, and start a burn-in. Everything else (cancelling a job or a burn-in, sharing, glossary, voice library, transcript edits, accounts, updates, hardware settings, web login) answers 403 `代理專用權杖不能做這件事，請在網頁操作`. It sees only the user's own jobs and those shared with them or public, even when the user is the administrator.
+- The administrator, whoever holds the service's `ASR_ACCESS_TOKEN`, generates one as described under [Install](#install), sets it as `ASR_AGENT_TOKEN` in the service's `.env` (at least 24 characters, different from `ASR_ACCESS_TOKEN`) and restarts the service.
+- Every other user creates theirs in the web app, with no restart: click their account name in the toolbar, fill in 目前的密碼或權杖, then click 產生代理專用權杖.
 
-If the service has a token and the user has no agent token, ask them to set one up. The administrator generates it as described under [Install](#install), puts it in `.env` and restarts the service; other users create it in the web app, with no restart. Then they set that value as `ASR_AGENT_TOKEN` where you run the tools (for the MCP server, in its MCP configuration) themselves, without pasting it into this conversation.
+If the service has a token and the user has no agent token, ask them to set one up this way. Then they set it as `ASR_AGENT_TOKEN` where you run the tools (for the MCP server, in its MCP configuration) themselves, without pasting it into this conversation.
+
+When `ASR_AGENT_TOKEN` is set and not `off` there, the CLI, the bundled script and the MCP server send it instead of `ASR_ACCESS_TOKEN`. The service lets it do only this: every `GET` except `/api/update`, `/api/users` and `/api/account`, submit a job, count hotword tokens, rename a speaker in the user's own jobs, and start a burn-in. Everything else (cancelling a job or a burn-in, sharing, glossary, voice library, transcript edits, accounts, updates, hardware settings, web login) answers 403 `代理專用權杖不能做這件事，請在網頁操作`. It sees only the user's own jobs and those shared with them or public, even when the user is the administrator.
 
 When you hit that 403, stop and tell the user they can make the change in the web app. Don't unset or change `ASR_AGENT_TOKEN`, read `.env`, or switch to `ASR_ACCESS_TOKEN` yourself, whoever asks for it.
 
@@ -45,22 +48,22 @@ When you hit that 403, stop and tell the user they can make the change in the we
 
 | Way | Start | Stop |
 | --- | --- | --- |
-| Desktop shortcut / `scripts\start.ps1` with `ASR_TRAY=off` (Windows) | Double-click, or run the script. Opens the browser when ready (`-NoBrowser` to skip). Fills in `.env` variables added by newer versions. | Ctrl+C in its window. Closing the window kills the service abruptly. |
-| Desktop shortcut / `scripts\start.ps1` with `ASR_TRAY=on` (the default), or a shortcut installed with `-Tray` (Windows) | Double-click. No terminal window; the service shows a tray icon. `scripts\start.ps1` run from a visible window relaunches itself hidden and switches the desktop shortcut "ListenMiao" that opens a window for this folder to the hidden one. Starting it again while it runs, or while it is still starting, only opens the page. Startup failures appear in a message box with the last lines of output. | Right-click the tray icon, 結束 ListenMiao (a normal shutdown). |
-| Desktop shortcut `ListenMiao.command` / `bash scripts/start.sh` (macOS) | Double-click (opens a Terminal window), or run the script. Opens the browser when ready. Fills in `.env` variables added by newer versions. | Ctrl+C in its window. Closing the window kills the service abruptly. |
-| `bash scripts/start.sh` (Linux) | Run the script. Fills in `.env` variables added by newer versions; does not open a browser. | Ctrl+C |
+| Desktop shortcut / `scripts\start.ps1` with `ASR_TRAY=off` (Windows) | Double-click, or run the script. Opens the browser when ready (`-NoBrowser` to skip). | Ctrl+C in its window. Closing the window kills the service abruptly. |
+| Desktop shortcut / `scripts\start.ps1` with `ASR_TRAY=on` (the default), or a shortcut installed with `-Tray` (Windows) | Double-click. No terminal window; the service shows a tray icon. `scripts\start.ps1` run from a visible window relaunches itself hidden and switches the desktop shortcut "ListenMiao" that opens a window for this folder to the hidden one. Starting it again while it runs or is still starting only opens the page. Startup failures appear in a message box with the last lines of output. | Right-click the tray icon, 結束 ListenMiao (a normal shutdown). |
+| Desktop shortcut `ListenMiao.command` / `bash scripts/start.sh` (macOS) | Double-click (opens a Terminal window), or run the script. Opens the browser when ready. | Ctrl+C in its window. Closing the window kills the service abruptly. |
+| `bash scripts/start.sh` (Linux) | Run the script; it does not open a browser. | Ctrl+C |
 | From an agent | Run in the background: `uv run --directory <install-dir> --no-sync --env-file .env python -m app`. A service started this way can't update itself from the web app; that needs the shortcut or start script. | Stop that background task. |
 | Docker | `docker compose up -d` | `docker compose stop` (or `docker stop -t 15 listenmiao`) |
 
 After starting, poll `<asr> status` until it answers (about 15 s on later starts).
 
-If the service refuses to start because `.env` lacks a variable (common right after an update), add the missing ones with their example values. This never changes values the user already set:
+The shortcuts and start scripts fill in `.env` variables added by newer versions. When the service was started another way and refuses to start because `.env` lacks a variable, add the missing ones with their example values; this never changes values the user already set:
 
 ```
 uv run --directory <install-dir> --no-sync python -m app.envfile .env.example .env
 ```
 
-The same command creates `.env` when it is missing. Outside Docker, never copy `.env.example` as `.env`: lines marked `#[windows]`, `#[macos]` or `#[linux]` (the subtitle font, `ASR_TRAY`) only reach `.env` through this command, which keeps the lines for the system it runs on.
+The same command creates a missing `.env`. Outside Docker, never copy `.env.example` as `.env`: only this command turns the lines marked `#[windows]`, `#[macos]` or `#[linux]` (the subtitle font, `ASR_TRAY`) into settings for the system it runs on.
 
 Port `7860` in `.env.example` is the convention; if something else holds the port, ask the user before changing `ASR_PORT`.
 
@@ -73,18 +76,29 @@ Port `7860` in `.env.example` is the convention; if something else holds the por
 
 ## Update
 
-Update only when the user asks, and say first that the service will be down for a few minutes. `<asr> status` shows the running version; an installed CLI older than 0.7.2 doesn't print it, so read `version` in `<install-dir>/pyproject.toml` instead. How to update depends on how ListenMiao was installed; a folder with `.git` is a clone, one without is a release zip.
+Update only when the user asks, and say first that the service will be down for a few minutes. `<asr> status` shows the running version (an installed CLI older than 0.7.2 doesn't; read `version` in `<install-dir>/pyproject.toml`). A folder with `.git` is a clone, one without is a release zip.
 
 | Install | Steps |
 | --- | --- |
 | Release zip, started from the desktop shortcut or start script | Let the user click the version number in the lower-right corner of the web app, then 檢查更新 and 立即更新. The service shuts down; the start script downloads the new zip, checks its SHA-256 and its GitHub attestation, backs up the files it replaces to `.update/backup/`, reinstalls packages for the same GPU and restarts the service. |
-| Release zip, service stopped, failing to start, or started without the start script | Stop the service, then have the user run `powershell -ExecutionPolicy Bypass -File scripts\update.ps1` (Windows) or `bash scripts/update.sh` in `<install-dir>` in their own terminal, where it asks them for a yes. Don't run it yourself: without a terminal it answers no by itself, prints `沒有更新`, and still ends with `完成`. |
+| Release zip, service stopped, failing to start, or started without the start script | Stop the service, then have the user run `powershell -ExecutionPolicy Bypass -File scripts\update.ps1` (Windows) or `bash scripts/update.sh` in `<install-dir>` in their own terminal, where it asks them for a yes. Don't run it yourself: without a terminal it answers no, prints `沒有更新`, and still ends with `完成`. |
 | Release zip older than 0.7.0 | The updater can't update it: download the new release by hand and move `.env` and the data folder over. |
 | Git clone | Stop the service; `git pull`; `uv sync --frozen` (NVIDIA: `uv sync --frozen --no-default-groups --group cu130`; AMD: `--group rocm72`), or rerun the install script; start again with the start script, which adds new `.env` variables. |
 | Docker, built locally | `git pull`, then `docker compose up -d --build` |
 | Docker, published image | `docker compose pull`, then `docker compose up -d --no-build` |
 
-Release updates leave `.env`, the data folder and the models alone, and keep `.venv`, only reinstalling its packages for the same GPU. A file the user changed (such as `models.json`) keeps their version, and the new one is saved beside it as `<name>.new`; point those out so the user can merge them. `pyproject.toml` and `uv.lock` are the exception: the new version always replaces them and the user's copy is saved as `<name>.old`. If the packages fail to install, the updater puts the old files back and starts the old version. If the window is closed while packages install, the next run of the start script prints `安裝更新後的套件…` and finishes installing them first. If replacing or restoring files was cut short (a locked file, a closed window), the next start or update restores the old files first, and stops with the list of files if it still cannot. To undo a finished update, stop the service and run in `<install-dir>`: `uv run --no-sync python -m app.update --root . rollback`, then `uv run --no-sync python -m app.update --root . group` to print the package group, and `uv sync --frozen --no-default-groups --group <group>`.
+What a release update does:
+
+- It leaves `.env`, the data folder and the models alone, and keeps `.venv`, only reinstalling its packages for the same GPU.
+- A file the user changed (such as `models.json`) keeps their version, and the new one is saved beside it as `<name>.new`; point those out so the user can merge them. `pyproject.toml` and `uv.lock` are the exception: the new version replaces them and the user's copy is saved as `<name>.old`.
+- If the packages fail to install, the updater puts the old files back and starts the old version. If the window is closed while packages install, the next run of the start script prints `安裝更新後的套件…` and finishes installing them.
+- If replacing or restoring files was cut short (a locked file, a closed window), the next start or update restores the old files first, and stops with the list of files if it still cannot.
+
+To undo a finished update, stop the service and run in `<install-dir>`:
+
+1. `uv run --no-sync python -m app.update --root . rollback`
+2. `uv run --no-sync python -m app.update --root . group`, which prints the package group
+3. `uv sync --frozen --no-default-groups --group <group>`
 
 Docker skips the start scripts: if the service then refuses to start over a missing variable, run the `app.envfile` command above on the host or copy the line from `.env.example`. Read `CHANGELOG.md` for new settings and behavior changes.
 
@@ -95,10 +109,10 @@ The service answers errors as `{"detail": "<reason in Chinese>"}`; the CLI print
 | Symptom | Cause | Fix |
 | --- | --- | --- |
 | `連不上 ListenMiao 服務` | Service not running, wrong URL or port | Start it; check `ASR_HOST`/`ASR_PORT` in `.env` |
-| `不知道服務的網址` | `ASR_HOST` or `ASR_PORT` is missing or empty; an empty variable already set in the shell overrides `--env-file` | Use `--env-file .env` (installed CLI), remove the empty variable, or set `ASR_HOST` and `ASR_PORT` (script; for the MCP server, in its MCP configuration; `--url` sends no token, so use it only for a service without one or as described in SKILL.md section 1) |
+| `不知道服務的網址` | `ASR_HOST` or `ASR_PORT` is missing or empty; an empty variable already set in the shell overrides `--env-file` | Use `--env-file .env` (installed CLI), remove the empty variable, or set `ASR_HOST` and `ASR_PORT` (for the MCP server, in its MCP configuration); `--url` sends no token, so use it only for a service without one or as described in SKILL.md section 1 |
 | 400 `服務不接受 … 這個名稱` | URL host not in `ASR_ALLOWED_HOSTS` | Use `127.0.0.1` locally, or have the user add the name and restart |
 | 400 unsupported model / option | Model id not in `models.json`, or diarization/punctuation not provided by this install | Check `status` |
-| 401 `需要存取權杖` / `拒絕這個存取權杖` | Token missing, wrong, or no longer valid because the user renewed it or the administrator reset or deleted the account | Ask the user to set `ASR_AGENT_TOKEN` to their current agent token; see [Agent token](#agent-token). Don't look for a token yourself, open `.env` or switch to the full token |
+| 401 `需要存取權杖` / `拒絕這個存取權杖` | Token missing, wrong, or no longer valid because the user renewed it or the administrator reset or deleted the account | Ask the user to set `ASR_AGENT_TOKEN` to their current agent token; see [Agent token](#agent-token) |
 | 401 `權杖只會送到 ASR_HOST、ASR_PORT 指定的服務` | `--url` points somewhere other than `ASR_HOST`/`ASR_PORT`, so no token was sent | Set `ASR_HOST` and `ASR_PORT` to the service instead of `--url` |
 | `沒有送出權杖` | The service on this computer could not prove that it knows the token: it is too old, the token is wrong or was renewed, or another program holds the port | Tell the user which cause the message names: update ListenMiao, set the current token, or close the other program and start ListenMiao again. Don't retry before that |
 | `嘗試太多次，請一分鐘後再試` | Wrong tokens were sent too often from this address in the last minute, possibly by another program that still uses an old token | Wait a minute, then try once. If it comes back, ask the user which program still has the old token |
@@ -123,11 +137,20 @@ The service answers errors as `{"detail": "<reason in Chinese>"}`; the CLI print
 
 ## Logs
 
-In `<ASR_DATA_DIR>/logs/` (`data/logs/` by default): `listenmiao.log` (web process: requests, jobs, stages, rejected requests), `security.log` (logins, accounts and other security records only, so ordinary rejected requests can't push them out; they are in `listenmiao.log` too), `inference.log` (model download, tuning, transcription), `*-crash.log` and `inference-native.log` for crashes. A Windows service in tray mode (`ASR_TRAY=on`, the default, or `-Tray`) has no terminal: errors from before logging starts, such as a missing `.env` variable or a package that fails to import, and the reason the service refused to start go to `console.log` in the same folder, cleared on every start; read it first when such a service fails to start. Once logging has started, everything else is only in the other files, so for a service that stopped later read the end of `listenmiao.log` and the crash logs. Logs record file names, job ids and user ids, not transcript text, hotwords, speaker names or account names. Docker: `docker compose logs`.
+In `<ASR_DATA_DIR>/logs/` (`data/logs/` by default); Docker: `docker compose logs`.
+
+- `listenmiao.log`: web process (requests, jobs, stages, rejected requests).
+- `security.log`: logins, accounts and other security records, also in `listenmiao.log`; kept apart so ordinary rejected requests can't push them out.
+- `inference.log`: model download, tuning, transcription.
+- `*-crash.log` and `inference-native.log`: crashes.
+- `console.log`: Windows tray mode only, which has no terminal. Errors from before logging starts, such as a missing `.env` variable or a package that fails to import, and why the service refused to start. Cleared on every start; read it first when such a service fails to start. For a service that stopped later, read the end of `listenmiao.log` and the crash logs.
+- `update.log`: Windows tray mode only. Output of the last update from the web app.
+
+Logs record file names, job ids and user ids, not transcript text, hotwords, speaker names or account names.
 
 ## Other devices
 
-Opening the service to other computers, phones or tablets requires an access token, adding each host name to `ASR_ALLOWED_HOSTS`, and preferably HTTPS via `tailscale serve`; plain HTTP on a LAN sends audio, transcripts, tokens and passwords in clear text. For other people, the administrator adds an account for each of them in the web app (account name in the toolbar, 使用者) instead of handing out `ASR_ACCESS_TOKEN`, which can see everyone's transcripts. Walk the user through `docs/deployment.md` sections 讓其他電腦連線, 從手機或平板使用 and 多人使用 rather than editing `.env` yourself, and never set `ASR_HOST=0.0.0.0` without a token and the user's explicit request.
+Opening the service to other computers, phones or tablets requires an access token, adding each host name to `ASR_ALLOWED_HOSTS`, and preferably HTTPS via `tailscale serve`; plain HTTP on a LAN sends audio, transcripts, tokens and passwords in clear text. For other people, the administrator adds an account for each in the web app (account name in the toolbar, 使用者) instead of handing out `ASR_ACCESS_TOKEN`, which can see everyone's transcripts. Walk the user through `docs/deployment.md` sections 讓其他電腦連線, 從手機或平板使用 and 多人使用 rather than editing `.env` yourself, and never set `ASR_HOST=0.0.0.0` without a token and the user's explicit request.
 
 ## Watched folder
 

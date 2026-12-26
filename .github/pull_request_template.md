@@ -11,8 +11,8 @@
 
 ## 檢查
 
-- [ ] `uv run --frozen ruff format app tests` 與 `uv run --frozen ruff check app tests` 通過
-- [ ] `uv run --frozen pytest` 通過，新行為有對應的測試
+- [ ] `uv run --no-sync ruff format app tests skills tools` 與 `uv run --no-sync ruff check app tests skills tools` 通過
+- [ ] `uv run --no-sync pytest` 通過，新行為有對應的測試
 - [ ] 沒有寫死數值或加上預設值，設定都來自 `.env` 或 `models.json`
 - [ ] 文件與 `CHANGELOG.md` 已更新（使用者看得到的變更）
 - [ ] 沒有提交含個人資料的錄音、逐字稿、聲紋或 `.env`

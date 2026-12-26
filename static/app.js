@@ -74,6 +74,7 @@ const SERVICE_PROOF_TIMEOUT_MS = 8000;
 const UNREACHABLE = "無法連線到服務";
 const UNVERIFIED = "無法確認這是原本的服務";
 const RELOAD_HELP = "請確認 ListenMiao 已啟動，再重新整理這一頁";
+const UPDATE_HELP = "請看啟動服務的視窗；用系統匣啟動時，看跳出的訊息視窗與 logs 資料夾的 update.log";
 const RESTART_TIMEOUT_MS = 15 * 60_000;
 const WAVEFORM_MAX_BYTES = 512 * 1024 * 1024;
 const WAVEFORM_SAMPLE_RATE = 8000;
@@ -1326,9 +1327,9 @@ async function applyUpdate() {
   }
   result.textContent =
     restarted === null
-      ? `服務超過 ${RESTART_TIMEOUT_MS / 60_000} 分鐘還沒重新啟動，可能還在下載套件，或啟動失敗；請看啟動服務的視窗，啟動後重新整理這個頁面。`
-      : `更新沒有完成，服務已用原本的 v${before} 重新啟動；原因在啟動服務的視窗裡。`;
-  setStatus("更新沒有完成", "原因在啟動服務的視窗裡", "error");
+      ? `服務超過 ${RESTART_TIMEOUT_MS / 60_000} 分鐘還沒重新啟動，可能還在下載套件，或啟動失敗。${UPDATE_HELP}。啟動後重新整理這個頁面。`
+      : `更新沒有完成，服務已用原本的 v${before} 重新啟動。要知道原因，${UPDATE_HELP}。`;
+  setStatus("更新沒有完成", `要知道原因，${UPDATE_HELP}`, "error");
   button.disabled = false;
 }
 function renderSpeakersOption(info) {
@@ -1381,7 +1382,7 @@ function renderNotice(config) {
   if (hardware.state === "tuning") {
     const count = hardware.total ? `（${hardware.done}／${hardware.total}）` : "";
     text = `自動調校：${hardware.step ?? ""}${count}`;
-    title = "正在為這台電腦挑選最快的設定，約 1–3 分鐘；第一次還要下載模型";
+    title = "正在為這台電腦挑選最快的設定，約 2–10 分鐘，記憶體少的電腦更久；第一次還要下載模型";
     tone = "busy";
   } else if (hardware.state === "failed") {
     text = hardware.error;

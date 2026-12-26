@@ -34,7 +34,7 @@ https://github.com/user-attachments/assets/21ef72a4-efcb-4d96-98b9-fec20fdd01df
 > [!NOTE]
 > 這是使用 MediaTek Research 釋出的 [Breeze ASR](https://huggingface.co/MediaTek-Research/Breeze-ASR-25) 模型的非官方專案，與 MediaTek 無關。
 
-A local web app for transcribing speech with the Breeze ASR 25/26 models: waveform timeline, subtitle editor with undo, hotwords, automatic punctuation, speaker diarization with a voice library, video preview and subtitle burn-in, a watched folder, a CLI, an MCP server and an Agent Skill, and SRT/VTT/ASS/TXT/Markdown/DOCX/JSON export. Unofficial; not affiliated with MediaTek.
+A local web app for transcribing speech with the Breeze ASR 25/26 models: waveform timeline, subtitle editor with undo, hotwords, automatic punctuation, speaker diarization with a voice library, video preview and subtitle burn-in, a watched folder, optional multi-user accounts, a CLI, an MCP server and an Agent Skill, and SRT/VTT/ASS/TXT/Markdown/DOCX/JSON export. Unofficial; not affiliated with MediaTek.
 
 ![工具列、波形時間軸與說話者軌道、加了標點的字幕列表，右側是工作清單、字幕編輯、說話者與匯出面板](docs/screenshot.png)
 
@@ -44,49 +44,54 @@ A local web app for transcribing speech with the Breeze ASR 25/26 models: wavefo
 
 ### 1. 下載
 
-從 [Releases](https://github.com/Scorpio-meow/ListenMiao/releases/latest) 下載 `listenmiao-<版本>.zip` 並解壓縮，不需要 git。之後按網頁右下角的版本號就能檢查與套用更新，見[更新版本](docs/deployment.md#更新版本)。
+從 [Releases](https://github.com/Scorpio-meow/ListenMiao/releases/latest) 下載 `listenmiao-<版本>.zip` 並解壓縮，不需要 git。日後按網頁右下角的版本號更新，見[更新版本](docs/deployment.md#更新版本)。
 
 ### 2. 安裝並啟動
 
-安裝腳本會自動安裝 [uv](https://docs.astral.sh/uv/) 與符合顯示卡的 PyTorch（CPU、CUDA 或 ROCm），並從 `.env.example` 建立 `.env`。預設只有這台電腦連得到、不用權杖；電腦有別人的帳號時，請在啟動前設定[存取權杖](docs/configuration.md#存取權杖)，否則其他帳號開網頁就能讀你的逐字稿。
+安裝腳本會安裝 [uv](https://docs.astral.sh/uv/) 與符合顯示卡的 PyTorch（CPU、CUDA 或 ROCm），並從 `.env.example` 建立 `.env`。預設只有這台電腦連得到、不用權杖。電腦有別人的帳號時，請在啟動前設定[存取權杖](docs/configuration.md#存取權杖)，否則對方開網頁就能讀你的逐字稿。
 
-**Windows**：在專案根目錄開 PowerShell 執行下面的指令，裝好後點桌面的「ListenMiao」捷徑啟動。
+**Windows**：在專案根目錄開 PowerShell 執行，裝好後點桌面的「ListenMiao」捷徑啟動。
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File scripts\install.ps1
 ```
 
-服務預設在背景執行，不開終端機視窗，圖示放在工作列右下角的系統匣。想開著終端機視窗看輸出，把 `.env` 的 `ASR_TRAY` 改成 `off`，再執行一次上面的指令，見[部署](docs/deployment.md#windows-安裝腳本)。
+服務在背景執行，圖示在工作列右下角的系統匣。想看終端機輸出，把 `.env` 的 `ASR_TRAY` 改成 `off` 後重跑上面的指令，見[部署](docs/deployment.md#windows-安裝腳本)。
 
-**Linux、macOS（Apple Silicon）**：在專案根目錄執行安裝腳本。
+**Linux、macOS（Apple Silicon）**：在專案根目錄執行。
 
 ```bash
 bash scripts/install.sh
 ```
 
-安裝腳本依系統設定字幕字型：macOS 是內建的蘋方，裝好就能啟動；Linux 是 Noto Sans CJK TC，系統裡沒有的話燒錄字幕會改用其他字型，先安裝它（Debian、Ubuntu 是 `fonts-noto-cjk`），或把 `.env` 的 `ASR_SUBTITLE_FONT` 改成系統裡有的中文字型（見[字幕字型](docs/deployment.md#字幕字型)），再啟動：
+Linux 的字幕字型預設是 Noto Sans CJK TC，系統沒有時先安裝它（Debian、Ubuntu 是 `fonts-noto-cjk`），或把 `.env` 的 `ASR_SUBTITLE_FONT` 改成現有的中文字型，見[字幕字型](docs/deployment.md#字幕字型)。接著啟動：
 
 ```bash
 bash scripts/start.sh
 ```
 
-macOS 的安裝腳本還會在桌面建立「ListenMiao」捷徑，點兩下也能啟動。
+macOS 也可以點兩下桌面的「ListenMiao」捷徑啟動。
 
-**Docker**：容器內一律監聽 `0.0.0.0`，所以複製 `.env` 後要先把 `ASR_ACCESS_TOKEN` 設成一組權杖（見[存取權杖](docs/configuration.md#存取權杖)），否則服務會拒絕啟動。
+**Docker**：先建立 `.env`，把 `ASR_ACCESS_TOKEN` 設成一組[存取權杖](docs/configuration.md#存取權杖)，沒設時服務會拒絕啟動。
 
 ```bash
 install -m 600 .env.example .env
+```
+
+再建置並啟動：
+
+```bash
 docker compose up -d --build
 ```
 
 NVIDIA、AMD 顯示卡與 GitHub 發布的映像檔，見[部署](docs/deployment.md#docker)。
 
 > [!IMPORTANT]
-> 第一次啟動會下載約 9 GB 的模型並[自動調校](docs/how-it-works.md#自動調校)，約需數分鐘到十幾分鐘，進度顯示在底部狀態列；之後啟動約 15 秒就緒。見[第一次啟動](docs/deployment.md#第一次啟動)。
+> 第一次啟動會下載約 9 GB 的模型並[自動調校](docs/how-it-works.md#自動調校)，需要數分鐘到十幾分鐘，進度在底部狀態列；之後啟動約 15 秒。見[第一次啟動](docs/deployment.md#第一次啟動)。
 
 ### 3. 開始辨識
 
-開啟 <http://127.0.0.1:7860>（Windows 與 macOS 會在服務就緒後自動開啟），把音訊或影片拖進視窗（或按「開啟…」），再按「辨識」。完成後在網頁上校對，從「匯出」下載字幕或逐字稿。
+開啟 <http://127.0.0.1:7860>（Windows 與 macOS 會自動開啟），把音訊或影片拖進視窗，按「辨識」。完成後在網頁上校對，再從「匯出」下載字幕或逐字稿。
 
 ### 4. 讓 AI 工具使用（選用）
 
@@ -96,7 +101,7 @@ NVIDIA、AMD 顯示卡與 GitHub 發布的映像檔，見[部署](docs/deploymen
 bunx skills@1.8.0 add Scorpio-meow/ListenMiao@v0.7.32 --skill listenmiao -g
 ```
 
-指令裡的 `@v版本` 固定裝那個發布版的 Skill，`skills@1.8.0` 固定 `skills` 指令本身的版本（1.8.0 是第一個把 `@v版本` 當成 git tag 的版本）。沒有 [Bun](https://bun.sh) 的話，把 `bunx` 換成 `npx`。各工具的資料夾、手動安裝與更新方式見[安裝 Skill](docs/cli.md#安裝-skill)。服務設了存取權杖時，可以另外設一組只給 AI 用的[代理專用權杖](docs/configuration.md#代理專用權杖)，AI 就不能改詞彙表、語者庫或服務設定。
+沒有 [Bun](https://bun.sh) 時把 `bunx` 換成 `npx`；手動安裝與更新見[安裝 Skill](docs/cli.md#安裝-skill)。服務設了存取權杖時，可以另設一組[代理專用權杖](docs/configuration.md#代理專用權杖)給 AI，它就不能改詞彙表、語者庫或服務設定。
 
 ## 功能
 
@@ -154,7 +159,7 @@ bunx skills@1.8.0 add Scorpio-meow/ListenMiao@v0.7.32 --skill listenmiao -g
 
 ## 常用設定
 
-服務的設定都在 `.env`，每個變數都必須填寫，缺少或格式錯誤時服務會拒絕啟動並說明原因。最常改的幾個如下，完整清單、`models.json` 與硬體設定檔見[設定](docs/configuration.md)。
+設定都在 `.env`，每個變數都要填，缺少或格式錯誤時服務會說明原因並拒絕啟動。最常改的如下，其他見[設定](docs/configuration.md)。
 
 | 變數 | 用途 | `.env.example` |
 | --- | --- | --- |
@@ -187,7 +192,7 @@ bunx skills@1.8.0 add Scorpio-meow/ListenMiao@v0.7.32 --skill listenmiao -g
 ## 安全性與隱私
 
 > [!WARNING]
-> `.env.example` 只監聽 `127.0.0.1`、不需要存取權杖。讓手機、平板或其他電腦連線前，必須設定存取權杖並把網址裡的名稱加進 `ASR_ALLOWED_HOSTS`（見[從手機或平板使用](docs/deployment.md#從手機或平板使用)），也請先看 [SECURITY.md](SECURITY.md)。
+> 讓手機、平板或其他電腦連線前，必須設定存取權杖，並把網址裡的名稱加進 `ASR_ALLOWED_HOSTS`，見[從手機或平板使用](docs/deployment.md#從手機或平板使用)；也請先看 [SECURITY.md](SECURITY.md)。
 
 錄音、逐字稿、詞彙表與語者庫都只存在本機的資料目錄；聲紋屬於個人生物特徵，記住別人的聲音前請先取得對方同意。多人使用時，管理員與讀得到資料目錄的人看得到所有人的逐字稿。資料存在哪裡、保留多久、會送到哪裡，見[隱私權政策](PRIVACY.md)。
 
@@ -198,6 +203,10 @@ bunx skills@1.8.0 add Scorpio-meow/ListenMiao@v0.7.32 --skill listenmiao -g
 ## 參與開發
 
 歡迎回報問題、提出建議與送 Pull Request。開發環境、提交前檢查與 issue 範本見 [CONTRIBUTING.md](CONTRIBUTING.md)，行為準則見 [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md)。
+
+## 致謝
+
+感謝 [TW Apps 台灣 App 圖鑑](https://twapps.tw/product/listenmiao/)收錄 ListenMiao。
 
 ## 授權
 

@@ -118,6 +118,19 @@ def test_nothing_is_published_until_ci_passed_on_main_and_the_release_archive_lo
     assert any("import app.main" in run for run in runs)
 
 
+def test_the_site_is_tested_before_it_goes_live_because_ci_skips_it():
+    assert _workflow("ci.yml")[True]["push"]["paths"] == ["**", "!site/**", "site/tools/**"]
+    runs = [step["run"] for step in _workflow("pages.yml")["jobs"]["build"]["steps"] if "run" in step]
+    assert "pytest tests/test_site_tools.py" in runs[0]
+
+
+def test_a_failed_release_does_not_deploy_the_site_again():
+    jobs = _workflow("pages.yml")["jobs"]
+    succeeded = "github.event.workflow_run.conclusion == 'success'"
+    assert jobs["build"]["if"] == f"github.event_name != 'workflow_run' || {succeeded}"
+    assert jobs["deploy"]["needs"] == "build"
+
+
 def test_script_syntax_is_checked_on_every_system_that_runs_the_tests():
     steps = {step["if"]: step["run"] for step in _workflow("ci.yml")["jobs"]["test"]["steps"] if "if" in step}
     assert "scripts/*.sh" in steps["runner.os != 'Windows'"]

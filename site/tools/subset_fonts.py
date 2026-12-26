@@ -4,6 +4,10 @@ from pathlib import Path
 
 from fontTools import subset
 from fontTools.ttLib import TTFont
+from fontTools.varLib import instancer
+
+WEIGHTS = (400, 900)
+FEATURES = ["ccmp", "kern", "mark", "mkmk", "palt", "halt", "tnum", "calt"]
 
 parser = argparse.ArgumentParser()
 commands = parser.add_subparsers(dest="command", required=True)
@@ -32,14 +36,14 @@ if args.command == "check":
         listed = "、".join(f"{ch}（U+{ord(ch):04X}）" for ch in missing)
         raise SystemExit(
             f"{args.font} 缺少 {len(missing)} 個字：{listed}。"
-            "用 Noto Sans TC 可變字型（google/fonts 的 ofl/notosanstc/NotoSansTC[wght].ttf）"
+            "用昭源環方可變字型（google/fonts 的 ofl/chirongoroundtc/ChironGoRoundTC[wght].ttf）"
             "執行 subset_fonts.py build 重做子集"
         )
     print(f"{args.font}: {len(chars)} 個字都有")
 else:
     options = subset.Options()
     options.flavor = "woff2"
-    options.layout_features = ["*"]
+    options.layout_features = FEATURES
     options.name_IDs = ["*"]
     options.name_languages = ["*"]
     options.notdef_outline = True
@@ -47,5 +51,6 @@ else:
     subsetter = subset.Subsetter(options)
     subsetter.populate(text="".join(sorted(chars)))
     subsetter.subset(font)
+    font = instancer.instantiateVariableFont(font, {"wght": WEIGHTS})
     subset.save_font(font, str(args.output), options)
     print(f"{len(chars)} chars -> {args.output} ({args.output.stat().st_size // 1024} KB)")

@@ -1,6 +1,5 @@
 const root = document.documentElement;
 const video = document.querySelector("[data-watch-video]");
-const frame = video.closest(".film__frame");
 const chapters = [...document.querySelectorAll("[data-chapters] [data-start]")];
 const still = matchMedia("(prefers-reduced-motion: reduce)");
 let raf = 0;
@@ -48,9 +47,9 @@ for (const link of chapters) {
     history.replaceState(null, "", link.href);
     seek(Number(link.dataset.start));
     video.play().catch(() => video.focus());
-    const r = frame.getBoundingClientRect();
+    const r = video.getBoundingClientRect();
     if (r.top < parseFloat(getComputedStyle(root).scrollPaddingTop) || r.bottom > innerHeight) {
-      frame.scrollIntoView({ block: "nearest", behavior: still.matches || root.dataset.motion === "paused" ? "instant" : "smooth" });
+      video.scrollIntoView({ block: "nearest", behavior: still.matches ? "instant" : "smooth" });
     }
   });
 }

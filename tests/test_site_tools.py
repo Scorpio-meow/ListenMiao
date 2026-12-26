@@ -14,6 +14,7 @@ EMPTY_LIST = re.compile(r"(<ol\b[^>]*\bdata-changelog\b[^>]*>)(</ol>)")
 HOME = "index.html"
 WATCH = "film/index.html"
 CHAPTER_TITLE = re.compile(r'<span class="chap__title">([^<]+)</span>')
+FILM_SOURCE = re.compile(r'(<video src=")[^"]+("[^>]*\bdata-film-video\b)')
 FILM_LD = re.compile(r'<script type="application/ld\+json">(.*?)</script>', re.S)
 
 
@@ -102,25 +103,27 @@ def test_the_film_page_gets_a_video_object_whose_chapters_link_back_to_the_page(
     watch_url = f"{BASE_URL}/film/"
     assert f"url={watch_url}" in result.stdout.splitlines()
     watch, home = ((site / page).read_text(encoding="utf-8") for page in (WATCH, HOME))
+    spoken = r"ListenMiao 介紹影片，(?:\d+ 分 ?)?(?:\d+ 秒)?"
     video = json.loads(FILM_LD.search(watch).group(1))
     assert video["@type"] == "VideoObject"
     assert re.fullmatch(r"PT\d+M\d+S", video["duration"])
     assert [clip["name"] for clip in video["hasPart"]] == titles
     assert all(clip["url"] == f"{watch_url}?t={clip['startOffset']}" for clip in video["hasPart"])
     assert f'<link rel="canonical" href="{watch_url}" data-absolute>' in watch
-    assert re.search(r'<span class="film__dur" data-film-length="clock">\d+:\d{2}</span>', home)
+    assert re.search(r'<span data-film-length="clock">\d+:\d{2}</span>', watch)
+    assert all(re.search(rf'<video\b[^>]*\baria-label="{spoken}"', page) for page in (watch, home))
 
 
-def test_chapters_that_differ_between_the_two_pages_stop_the_deploy(tmp_path):
+def test_two_pages_that_show_different_films_stop_the_deploy(tmp_path):
     site = _copied_site(tmp_path)
-    watch = site / WATCH
-    renamed, count = CHAPTER_TITLE.subn(
-        lambda m: f'<span class="chap__title">{m.group(1)}（改）</span>', watch.read_text(encoding="utf-8"), count=1
-    )
+    other = site / "media" / "burned.mp4"
+    assert other.is_file()
+    home = site / HOME
+    swapped, count = FILM_SOURCE.subn(rf"\g<1>media/{other.name}\g<2>", home.read_text(encoding="utf-8"))
     assert count == 1
-    watch.write_text(renamed, encoding="utf-8")
+    home.write_text(swapped, encoding="utf-8")
 
     result = _stamp_film(site)
 
     assert result.returncode != 0
-    assert "章節不一致" in result.stderr
+    assert "影片檔不同" in result.stderr

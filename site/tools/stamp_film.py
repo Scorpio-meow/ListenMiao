@@ -8,7 +8,6 @@ import subprocess
 import sys
 import textwrap
 from datetime import datetime
-from itertools import zip_longest
 from pathlib import Path
 from urllib.parse import urljoin
 
@@ -21,9 +20,7 @@ parser.add_argument("--watch", required=True)
 args = parser.parse_args()
 
 ATTR = re.compile(r'([\w-]+)="([^"]*)"')
-CHAPTER = re.compile(
-    r'<(button|a)\b([^>]*)><span class="chap__tc">([^<]*)</span><span class="chap__title">([^<]*)</span></\1>'
-)
+CHAPTER = re.compile(r'<a\b([^>]*)><span class="chap__tc">([^<]*)</span><span class="chap__title">([^<]*)</span></a>')
 LENGTH_TEXT = re.compile(r'(<(\w+)\b[^>]*\bdata-film-length="(clock|timecode)"[^>]*>)(</\2>)')
 LENGTH_LABEL = re.compile(r'<\w+\b[^>]*\bdata-film-length="label"[^>]*>')
 COUNT_TEXT = re.compile(r"(<(\w+)\b[^>]*\bdata-film-chapters(?![=\w-])[^>]*>)(</\2>)")
@@ -114,7 +111,7 @@ def chapters(page, text):
     if not found or len(found) != seeks:
         fail(f"{page} 的章節格式不對：chap__seek 有 {seeks} 個，認得的有 {len(found)} 個")
     marks = []
-    for _, tag, tc, title in found:
+    for tag, tc, title in found:
         a = attrs(tag)
         start, end = float(a["data-start"]), float(a["data-end"])
         if tc != clock(math.floor(start)):
@@ -123,10 +120,6 @@ def chapters(page, text):
             )
         marks.append({"start": start, "end": end, "title": html_lib.unescape(title), "href": a.get("href")})
     return marks
-
-
-def strip(marks):
-    return [(m["start"], m["end"], m["title"]) for m in marks]
 
 
 def fill_length(page, text, seconds):
@@ -191,18 +184,13 @@ watch_url = urljoin(base, Path(args.watch).parent.as_posix() + "/")
 video = attrs(one(r"<video\b[^>]*>", watch_text, f"{args.watch} 的 <video>"))
 mp4 = site_file(args.watch, video["src"])
 poster = site_file(args.watch, video["poster"])
-home_mp4 = one(r'\bdata-film-video\b[^>]*>\s*<source\b[^>]*\bsrc="([^"]+)"', home_text, f"{args.home} 的影片來源")
-home_poster = one(r'\bdata-film-play\b[^>]*>\s*<img\b[^>]*?\bsrc="([^"]+)"', home_text, f"{args.home} 的影片封面")
-if site_file(args.home, home_mp4) != mp4:
+home_video = attrs(one(r"<video\b[^>]*\bdata-film-video\b[^>]*>", home_text, f"{args.home} 的 data-film-video "))
+if site_file(args.home, home_video["src"]) != mp4:
     fail(f"{args.home} 與 {args.watch} 的影片檔不同")
-if site_file(args.home, home_poster) != poster:
+if site_file(args.home, home_video["poster"]) != poster:
     fail(f"{args.home} 與 {args.watch} 的影片封面不同")
 
-home_marks = chapters(args.home, home_text)
 watch_marks = chapters(args.watch, watch_text)
-if strip(home_marks) != strip(watch_marks):
-    diff = [f"{h} ≠ {w}" for h, w in zip_longest(strip(home_marks), strip(watch_marks)) if h != w]
-    fail(f"{args.home} 與 {args.watch} 的章節不一致（{len(home_marks)} 對 {len(watch_marks)} 個）：{'；'.join(diff)}")
 
 exact = film_seconds(mp4)
 length = round(exact)
@@ -266,7 +254,7 @@ watch_text = watch_text.replace(LD_SLOT, f'<script type="application/ld+json">\n
 print(f"url={watch_url}")
 print(f"lastmod={git_date(source_of(mp4), source_of(poster), args.source / args.watch)}")
 print(
-    f"{args.watch}: 片長 {exact:.3f} 秒記為 {clock(length)}，{len(starts)} 個章節兩頁一致，"
+    f"{args.watch}: 片長 {exact:.3f} 秒記為 {clock(length)}，{len(starts)} 個章節，"
     f"片長填進 {args.home} {home_slots} 處、{args.watch} {watch_slots} 處，"
     f"章節數填進 {args.home} {home_counts} 處、{args.watch} {watch_counts} 處，{absolute} 個網址以 {watch_url} 為基準",
     file=sys.stderr,

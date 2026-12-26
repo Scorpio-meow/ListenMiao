@@ -22,13 +22,15 @@ concurrency:
 
 jobs:
   build:
+    if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           fetch-depth: 0
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951
-      - run: uv run --frozen --only-group site python site/tools/subset_fonts.py check --font site/fonts/noto-sans-tc.woff2 site/index.html site/404.html site/main.js site/styles.css site/film/index.html site/film/film.js
+      - run: uv run --frozen --only-group dev pytest tests/test_site_tools.py
+      - run: uv run --frozen --only-group site python site/tools/subset_fonts.py check --font site/fonts/chiron-goround-tc.woff2 site/index.html site/404.html site/main.js site/stage.js site/strings.js site/desk.js site/kit.js site/sound.js site/data.js site/styles.css site/film/index.html site/film/film.js
       - run: rsync -a --exclude tools site/ _site/
       - id: pages
         uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d

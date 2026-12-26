@@ -15,24 +15,34 @@ info:
 
     ## 存取權杖
 
-    `.env` 的 `ASR_ACCESS_TOKEN` 設定了權杖時（`ASR_HOST` 不是本機位址就一定要設），除了 `GET /api/health`、`GET /metrics`、`POST /api/session`、`DELETE /api/session` 與網頁本身的靜態檔案，每個請求都要帶權杖，否則回 401 與 `WWW-Authenticate: Bearer`：
+    `.env` 的 `ASR_ACCESS_TOKEN` 設定了權杖時（`ASR_HOST` 不是本機位址就一定要設），除了 `GET /api/health`、`GET /metrics`、`POST /api/service-proof`、`POST /api/session`、`DELETE /api/session` 與網頁的靜態檔案，每個請求都要帶權杖，否則回 401 與 `WWW-Authenticate: Bearer`：
 
-    - 程式：`Authorization: Bearer <權杖>`。權杖是 `ASR_ACCESS_TOKEN` 的值（管理員），或管理員新增使用者時產生的個人權杖。只能帶一個 `Authorization` 標頭，帶了一個以上回 400 與 `{"detail": "請求只能帶一個 Authorization 標頭"}`。
-    - 瀏覽器：先用 `POST /api/session` 以權杖或帳號與密碼登入，之後靠登入 cookie；用 `DELETE /api/session` 登出。
+    - 程式：`Authorization: Bearer <權杖>`，管理員用 `ASR_ACCESS_TOKEN` 的值，其他使用者用自己的個人權杖。帶了一個以上的 `Authorization` 標頭回 400 與 `{"detail": "請求只能帶一個 Authorization 標頭"}`。
+    - 瀏覽器：用 `POST /api/session` 登入後靠 cookie，用 `DELETE /api/session` 登出。
 
     同時帶了有效的登入 cookie 與 `Authorization` 時，以 cookie 的帳號為準。
 
-    同一個來源位址（IPv6 以 /64 網段計算，用 127.0.0.1、::1 這類本機位址連進來的都算同一個）一分鐘內權杖或密碼錯了 10 次之後（`POST /api/session`、`Authorization: Bearer` 與 `/api/account` 底下要確認的 `current` 合計），這一分鐘內這個位址的登入、帶 `Authorization: Bearer` 的請求與需要 `current` 的操作一律回 429 與 `{"detail": "嘗試太多次，請一分鐘後再試"}`，連正確的權杖與密碼也一樣；其他位址不受影響，已經用 cookie 登入的瀏覽器做其他事也不受影響。服務在反向代理或 Docker 的連接埠轉送後面時，看到的來源位址可能都一樣，這時等於所有人一起計算；在 `.env` 設 `FORWARDED_ALLOW_IPS` 後才採用反向代理送來的位址。
+    代理專用權杖是給 AI 代理（MCP、Agent Skill）用的第二組權杖，同樣放在 `Authorization: Bearer`。管理員的是 `.env` 的 `ASR_AGENT_TOKEN`，其他使用者用 `POST /api/account/agent-token` 自己產生。它只能做這些事：
 
-    同一個帳號一小時內密碼錯了 50 次之後（不分來源位址，`current` 填錯也算），這個帳號暫時不能用密碼登入，`current` 也不能填密碼，回 429 與 `{"detail": "這個帳號的密碼錯太多次，請一小時後再試，或改用權杖"}`；用權杖登入、`current` 填權杖都不受影響。服務同時最多檢查 2 個密碼、再讓 4 個排隊；排隊滿了，或等了 10 秒還沒輪到的請求回 503 與 `{"detail": "同時登入的人太多，請稍後再試"}`。
+    - `GET /api/update`、`GET /api/account`、`GET /api/users` 以外的所有 `GET`
+    - `POST /api/jobs`、`POST /api/hotwords/count`、`PATCH /api/jobs/{job_id}/speakers/{speaker_id}`、`POST /api/jobs/{job_id}/renders`
 
-    代理專用權杖是給 AI 代理（MCP、Agent Skill）用的第二組權杖，同樣放在 `Authorization: Bearer`：管理員的是 `.env` 的 `ASR_AGENT_TOKEN`，其他使用者用 `POST /api/account/agent-token` 自己產生。它只能做這些事：`GET /api/update`、`GET /api/account`、`GET /api/users` 以外的所有 `GET`，以及 `POST /api/jobs`、`POST /api/hotwords/count`、`PATCH /api/jobs/{job_id}/speakers/{speaker_id}`、`POST /api/jobs/{job_id}/renders`。其他請求（檢查更新、取消工作或燒錄、分享、改詞彙表、語者庫、逐字稿內容、更新、硬體設定、登出其他瀏覽器、帳號與使用者）回 403 與 `{"detail": "代理專用權杖不能做這件事，請在網頁操作"}`，也不能用來登入網頁。
+    其他請求（包括取消工作或燒錄、分享、改逐字稿內容、詞彙表與語者庫）回 403 與 `{"detail": "代理專用權杖不能做這件事，請在網頁操作"}`，也不能用來登入網頁。
 
-    `ASR_ACCESS_TOKEN` 是 `off` 時不檢查，兩種都不用帶（`ASR_AGENT_TOKEN` 也必須是 `off`）。這時沒有帳號，每個請求都是管理員，登入、帳號與使用者的端點回 404 與 `{"detail": "這個服務沒有設定存取權杖"}`；已經有使用者時，服務不會以 `off` 啟動。
+    `ASR_ACCESS_TOKEN` 是 `off` 時，兩種都不用帶（`ASR_AGENT_TOKEN` 也必須是 `off`）。這時沒有帳號，每個請求都是管理員；登入、帳號與使用者的端點回 404 與 `{"detail": "這個服務沒有設定存取權杖"}`。已經有使用者時，服務不會以 `off` 啟動。
+
+    權杖或密碼錯太多次時回 429：
+
+    - 同一個來源位址一分鐘內錯了 10 次：`POST /api/session`、`Authorization: Bearer`、`POST /api/service-proof` 與 `/api/account` 底下的 `current` 合計。這一分鐘內，這個位址的這四種請求一律回 `{"detail": "嘗試太多次，請一分鐘後再試"}`，連正確的權杖與密碼也一樣。其他位址不受影響，已經用 cookie 登入的瀏覽器做其他事也不受影響。
+    - 同一個帳號一小時內密碼錯了 50 次（不分來源位址，`current` 填錯也算）：這個帳號暫時不能用密碼登入，`current` 也不能填密碼，回 `{"detail": "這個帳號的密碼錯太多次，請一小時後再試，或改用權杖"}`。用權杖登入、`current` 填權杖不受影響。
+
+    來源位址的 IPv6 以 /64 網段計算；用 127.0.0.1、::1 這類本機位址連進來的都算同一個。服務在反向代理或 Docker 的連接埠轉送後面時，看到的來源位址可能都一樣，等於所有人一起計算；在 `.env` 設 `FORWARDED_ALLOW_IPS` 後才採用反向代理送來的位址。
+
+    服務同時最多檢查 2 個密碼、再讓 4 個排隊。排隊滿了，或等了 10 秒還沒輪到，回 503 與 `{"detail": "同時登入的人太多，請稍後再試"}`。
 
     ## 帳號與權限
 
-    持有 `ASR_ACCESS_TOKEN` 的人是唯一的管理員（`id` 是 `admin`，名稱是「管理員」），他的權杖只在 `.env` 裡設定，沒有密碼。其他使用者由管理員用 `POST /api/users` 新增。
+    持有 `ASR_ACCESS_TOKEN` 的人是唯一的管理員（`id` 是 `admin`，名稱是「管理員」），權杖只在 `.env` 裡設定，沒有密碼。其他使用者由管理員用 `POST /api/users` 新增。
 
     誰能對一個工作做什麼：
 
@@ -43,15 +53,14 @@ info:
     | 工作公開或分享給他的人 | 可以 | 403 | 403 |
     | 其他人 | 404 | 404 | 404 |
 
-    - 看不到的工作和不存在的工作一樣回 404；看得到但不能改時回 403 與 `{"detail": "只有送出這個工作的人能修改它"}`。
-    - 代理專用權杖只看得到所屬帳號送出的工作，以及公開或分享給這個帳號的工作；`ASR_AGENT_TOKEN` 也一樣，不能像管理員那樣看到所有工作。
-    - 燒錄工作只有送出燒錄的人與管理員能查詢、下載與取消，其他人回 404，就算字幕來源的工作有分享給他也一樣。
-    - 詞彙表每個帳號各有一份；語者庫由所有使用者共用，只有第一個記住那個聲音的人與管理員能刪除。
-    - 檢查更新與更新、重新調校、改用其他硬體設定、新增、重設與刪除使用者只有管理員能做；`GET /api/performance` 只有管理員與 `ASR_AGENT_TOKEN` 能讀。其他人回 403 與 `{"detail": "只有管理員能做這件事"}`。
+    - 看不到的工作和不存在的一樣回 404；看得到但不能改時回 403 與 `{"detail": "只有送出這個工作的人能修改它"}`。
+    - 代理專用權杖只看得到所屬帳號送出的、公開的與分享給這個帳號的工作；`ASR_AGENT_TOKEN` 也不能看到所有工作。
+    - 詞彙表每個帳號各有一份。語者庫由所有使用者共用，只有第一個記住那個聲音的人與管理員能刪除。
+    - 寫明只有管理員能用的端點，其他人回 403 與 `{"detail": "只有管理員能做這件事"}`。
 
     ## 確認是同一個帳號
 
-    靠 cookie 登入的請求可以帶標頭 `X-ListenMiao-User`，值是畫面上這個帳號的 `id`（`GET /api/config` 的 `user.id`）。這個瀏覽器後來改用別的帳號登入時，服務回 401 與 `{"detail": "這個瀏覽器已經改用別的帳號登入，請重新登入"}`，還開著的舊分頁就不會用新的帳號做事。沒有帶這個標頭、用 `Authorization: Bearer` 或 `ASR_ACCESS_TOKEN` 是 `off` 時不檢查。
+    靠 cookie 登入的請求可以帶標頭 `X-ListenMiao-User`，值是畫面上這個帳號的 `id`（`GET /api/config` 的 `user.id`），避免還開著的舊分頁用新的帳號做事。這個瀏覽器改用別的帳號登入後，服務回 401 與 `{"detail": "這個瀏覽器已經改用別的帳號登入，請重新登入"}`。沒有帶這個標頭、用 `Authorization: Bearer` 或 `ASR_ACCESS_TOKEN` 是 `off` 時不檢查。
 
     ## 一次完整的辨識
 
@@ -63,41 +72,51 @@ info:
 
     | 情況 | 狀態碼 | 內容 |
     | --- | --- | --- |
-    | 服務判斷的錯誤 | 4xx、503 | `{"detail": "原因"}`，原因是中文句子 |
+    | 服務判斷的錯誤 | 4xx、502、503，以及密碼或權杖存不進磁碟時的 500 | `{"detail": "原因"}` |
     | 欄位缺少或型別錯誤 | 422 | `{"detail": [{"loc": [...], "msg": "...", "type": "..."}]}`，`detail` 是陣列 |
-    | 路徑不存在 | 404 | `{"detail": "Not Found"}` |
-    | 方法不對 | 405 | `{"detail": "Method Not Allowed"}` |
+    | 沒有對應端點的 `GET`、`HEAD`（路徑不存在，或那個路徑只接受其他方法） | 404 | `{"detail": "Not Found"}` |
+    | 沒有對應端點的其他方法（路徑不存在也一樣） | 405 | `{"detail": "Method Not Allowed"}` |
     | 未預期的錯誤 | 500 | `{"detail": "服務發生未預期的錯誤，原因記在服務日誌"}`，細節寫在 `listenmiao.log` |
 
-    同一個 422 可能是兩種格式其中之一：欄位本身不合格式時 `detail` 是陣列，欄位格式正確但內容不被接受（例如熱詞太長）時 `detail` 是字串。
+    422 有兩種格式：欄位本身不合格式時 `detail` 是陣列，格式正確但內容不被接受（例如熱詞太長）時是字串。
 
     ## 拒絕來自其他網站的寫入
 
-    瀏覽器從其他網站送來的 `POST`、`PUT`、`PATCH`、`DELETE` 一律回 403：有請求標頭 `Sec-Fetch-Site` 時它是 `cross-site` 或 `same-site`；沒有這個標頭（以 http 從其他電腦開啟）時，`Origin` 的主機名稱與埠號和 `Host` 不同、是 `null` 或格式不對。curl、Python 等不帶 `Origin` 的程式不受影響。
+    瀏覽器從其他網站送來的 `POST`、`PUT`、`PATCH`、`DELETE` 一律回 403：
+
+    - 有 `Sec-Fetch-Site` 標頭時，它是 `cross-site` 或 `same-site`。
+    - 沒有這個標頭（以 http 從其他電腦開啟）時，`Origin` 的主機名稱與埠號和 `Host` 不同、是 `null` 或格式不對。
+
+    curl、Python 等不帶 `Origin` 的程式不受影響。
 
     ## 只接受允許的主機名稱
 
-    請求標頭 `Host` 的主機名稱不在服務 `.env` 的 `ASR_ALLOWED_HOSTS` 裡時，任何路徑、任何方法都回 400，`detail` 說明要把哪個名稱加進清單。比對時不看埠號、不分大小寫。
+    請求標頭 `Host` 的主機名稱不在 `.env` 的 `ASR_ALLOWED_HOSTS` 裡時，任何路徑、任何方法都回 400，`detail` 說明要把哪個名稱加進清單。比對時不看埠號、不分大小寫。
 
     ## 上傳上限
 
-    - `POST /api/jobs` 與 `POST /api/jobs/{job_id}/renders` 必須帶 `Content-Length`，沒有就回 411。
-    - 不需要權杖的 `POST /api/session` 也必須帶 `Content-Length`，超過 4 KB 時還沒讀內容就回 413。
-    - `Content-Length` 超過 `ASR_MAX_UPLOAD_MB` 再加 64 KiB（multipart 的欄位與分隔線）時，還沒讀檔就回 413；檔案本身超過 `ASR_MAX_UPLOAD_MB` 也回 413。
-    - 音訊長度超過 `ASR_MAX_AUDIO_SECONDS` 回 422；排隊中的工作達到 `ASR_MAX_QUEUE` 回 503。
-    - 其他 `POST`、`PUT`、`PATCH`、`DELETE` 的內容有固定上限，依欄位的字數上限換算：`PUT /api/jobs/{job_id}/transcript` 約 20 MB（20000 段，平均每段 1 KB），其餘約 1.3 MB（詞彙表 500 條取代規則與 1000 字熱詞）。`Content-Length` 超過時還沒讀內容就回 413；用了分段傳送（`Transfer-Encoding`）時一律回 411，就算同時帶了 `Content-Length` 也一樣。
+    - 必須帶 `Content-Length`，沒有就回 411：`POST /api/jobs`、`POST /api/jobs/{job_id}/renders`、`POST /api/session`、`POST /api/service-proof`。
+    - `POST`、`PUT`、`PATCH`、`DELETE` 用了分段傳送（`Transfer-Encoding`）一律回 411，就算同時帶了 `Content-Length` 也一樣。
+    - `Content-Length` 超過上限時，還沒讀內容就回 413：
+      - 上傳檔案：`ASR_MAX_UPLOAD_MB` 再加 64 KiB（multipart 的欄位與分隔線）；檔案本身超過 `ASR_MAX_UPLOAD_MB` 也回 413
+      - `POST /api/session`、`POST /api/service-proof`：4 KB
+      - `PUT /api/jobs/{job_id}/transcript`：約 20 MB（20000 段，平均每段 1 KB）
+      - 其他：約 1.3 MB（詞彙表 500 條取代規則與 1000 字熱詞）
+    - 上傳檔案的表單超過 4 個文字欄位、1 個檔案或單一文字欄位 64 KB 時回 400。
+    - 音訊長度超過 `ASR_MAX_AUDIO_SECONDS` 回 422；排隊中與上傳中的工作達到 `ASR_MAX_QUEUE` 回 503。
     - 解碼音訊超過 `ASR_MAX_AUDIO_SECONDS` 再加 60 秒還沒完成，或讀取檔案資訊超過 60 秒時，當成無法解析的檔案回 422。
-    - 請求內容傳到一半，超過 60 秒沒有收到任何資料，或 60 秒後平均每秒仍不到 1 KB，或超過總時限（一般請求 10 分鐘，上傳檔案依大小 10 分鐘到 6 小時）時，停止接收、關閉連線並回 408，佔用的排隊名額也會還回來。
-    - 同一個帳號同時最多處理 4 個上傳（`ASR_MAX_QUEUE` 不到 8 時是它的一半，至少 1 個）、1 個 `PUT /api/jobs/{job_id}/transcript`，以及 4 個會讀寫整份逐字稿或語者庫清單的其他請求；三類各自最多再讓 8 個排隊，更多的回 503 與 `{"detail": "這個帳號同時送出的請求太多，請等前面的處理完再試"}`。
+    - 請求內容傳得太慢時停止接收、關閉連線並回 408：超過 60 秒沒有收到任何資料，60 秒後平均每秒仍不到 1 KB，或超過總時限（一般請求 10 分鐘，上傳檔案依大小 10 分鐘到 6 小時）。
+    - 同一個帳號同時最多處理 4 個上傳（`ASR_MAX_QUEUE` 不到 8 時是它的一半，至少 1 個）、1 個 `PUT /api/jobs/{job_id}/transcript`，以及 4 個會讀寫整份逐字稿或語者庫清單的其他請求。三類各自最多再讓 8 個排隊，更多的回 503 與 `{"detail": "這個帳號同時送出的請求太多，請等前面的處理完再試"}`。
     - 路徑裡有控制字元（例如 `%0A`）時回 400。
 
     目前的上限值可從 `GET /api/config` 的 `max_upload_mb`、`max_audio_seconds` 取得。
 
     ## 保留期限
 
-    - 辨識成功的結果寫在 `ASR_DATA_DIR/results`，服務重新啟動後仍在；從結束或最後一次修改字幕起算超過 `ASR_JOB_TTL_SECONDS` 秒的工作會被清掉，之後查詢回 404；替說話者改名、記住或忘記聲音不會延長。
+    - 辨識成功的結果寫在 `ASR_DATA_DIR/results`，服務重新啟動後仍在。從結束或最後一次修改字幕起算，超過 `ASR_JOB_TTL_SECONDS` 秒就清掉，之後查詢回 404；替說話者改名、記住或忘記聲音不會延長。
+    - 每個帳號最多保留 1000 筆、合計 512 MB 的結果，超過時提前刪除：沒改過的先刪，同一類從最舊的開始。
     - 排隊中或處理中的工作、失敗與取消的工作只在記憶體裡，服務重新啟動就沒有了。
-    - 燒好字幕的影片保留同樣的秒數，但服務重新啟動時會清掉。
+    - 燒好字幕的影片保留同樣的秒數，服務重新啟動時會清掉。所有使用者合計最多保留 `ASR_MAX_QUEUE` 支，超過時刪除影片最多的那位使用者最舊的一支。
 
     ## 每個回應都有的標頭
 
@@ -142,11 +161,11 @@ tags:
   - name: accounts
     summary: 帳號與使用者
     description: |
-      `/api/account` 是送出請求的人自己的帳號，`/api/users` 由管理員用來新增、重設與刪除使用者。`ASR_ACCESS_TOKEN` 是 `off` 時沒有帳號，這一組端點都回 404；代理專用權杖一律回 403。
+      `/api/account` 是送出請求的人自己的帳號，`/api/users` 給管理員新增、重設與刪除使用者。`ASR_ACCESS_TOKEN` 是 `off` 時都回 404；代理專用權杖一律回 403。
     kind: nav
   - name: hardware
     summary: 硬體與調校
-    description: 自動調校實測推論裝置與權重格式，並可改用其他實測過的設定；也能讀取目前的記憶體與最近的辨識效能。
+    description: 實測推論裝置與權重格式、改用其他實測過的設定，以及讀取目前的記憶體與最近的辨識效能。
     kind: nav
   - name: glossary
     summary: 詞彙表與熱詞
@@ -154,13 +173,13 @@ tags:
     kind: nav
   - name: jobs
     summary: 辨識工作
-    description: 建立、查詢、取消與分享辨識工作。所有使用者的工作排在同一個佇列，依序處理，一次一個。
+    description: 建立、查詢、取消與分享辨識工作。所有使用者的工作排在同一個佇列，一次處理一個。
     kind: nav
   - name: transcript
     summary: 編輯字幕
     parent: jobs
     description: |
-      修改已完成的辨識結果。每次修改都會讓 `result.revision` 加一並寫回磁碟；整份取代時要帶上目前的 `revision`，避免覆蓋別的分頁做的修改。只有送出工作的人能修改。
+      修改已完成的辨識結果，只有送出工作的人能用。每次修改都會讓 `result.revision` 加一並寫回磁碟。
     kind: nav
   - name: exports
     summary: 匯出
@@ -204,9 +223,9 @@ paths:
       tags: [service]
       summary: 監控指標
       description: |
-        Prometheus 文字格式的監控指標，給 Prometheus、VictoriaMetrics 這類監控系統定期抓取。不需要權杖：內容只有數量、秒數、版本與模型狀態，沒有檔名、逐字稿或錄音內容，但服務開放其他電腦連線時，連得到的人都看得到使用量。抓取時用的主機名稱也要列在 `ASR_ALLOWED_HOSTS`，沒列入會回 400。
+        給 Prometheus、VictoriaMetrics 這類監控系統定期抓取，不需要權杖。內容只有數量、秒數、版本與模型狀態，沒有檔名、逐字稿或錄音內容；但服務開放其他電腦連線時，連得到的人都看得到使用量。抓取時用的主機名稱也要列在 `ASR_ALLOWED_HOSTS`，否則回 400。
 
-        `_total` 結尾的是計數，從服務啟動時的 0 開始累加，重新啟動後歸零。每個模型的計數一開始就列出（值是 0）。
+        `_total` 結尾的是計數，從服務啟動時的 0 開始累加，重新啟動後歸零。每個模型的計數一開始就列出。
 
         | 指標 | 類型 | 標籤 | 意義 |
         | --- | --- | --- | --- |
@@ -215,8 +234,8 @@ paths:
         | `listenmiao_job_queue_limit` | gauge | | 排隊上限（`ASR_MAX_QUEUE`） |
         | `listenmiao_jobs_finished_total` | counter | `model`、`status`：`succeeded`、`failed`、`cancelled` | 結束的辨識工作數 |
         | `listenmiao_audio_seconds_total` | counter | `model` | 成功的工作的音訊秒數 |
-        | `listenmiao_processing_seconds_total` | counter | `model` | 成功的工作的辨識秒數，同 `GET /api/performance` 的 `processing_seconds`：只算辨識，不含分辨說話者與自動標點；除以音訊秒數就是每秒音訊要辨識幾秒 |
-        | `listenmiao_model_state` | gauge | `model`、`state` | 模型目前的狀態，放在 `state` 標籤，值固定是 1；狀態同 `GET /api/config` 的 `models[].state` |
+        | `listenmiao_processing_seconds_total` | counter | `model` | 成功的工作的辨識秒數，不含分辨說話者與自動標點；除以音訊秒數就是每秒音訊要辨識幾秒 |
+        | `listenmiao_model_state` | gauge | `model`、`state` | 模型目前的狀態，值固定是 1；`state` 同 `GET /api/config` 的 `models[].state` |
         | `listenmiao_inference_running` | gauge | | 推論行程在執行是 1；還沒啟動或閒置後結束是 0 |
         | `listenmiao_inference_memory_bytes` | gauge | | 推論行程使用的系統記憶體，不含顯示卡記憶體；推論行程沒有在執行時不列出 |
         | `listenmiao_renders` | gauge | `status`：`queued`、`running` | 排隊中與處理中的燒錄字幕工作數 |
@@ -258,13 +277,21 @@ paths:
       tags: [service]
       summary: 用權杖或帳號與密碼登入網頁
       description: |
-        只在 `.env` 設定了 `ASR_ACCESS_TOKEN` 時使用。請求內容有兩種，只能擇一：`token`（管理員是 `ASR_ACCESS_TOKEN` 的值，其他人是自己的權杖），或 `name` 與 `password`（用 `PUT /api/account/password` 設定過密碼的使用者；管理員沒有密碼）。正確就設定登入 cookie，之後同一個瀏覽器的請求不必再帶權杖。每次登入都發一個新的隨機值，不是權杖本身，也不是由權杖導出；同一個瀏覽器原本的登入同時失效。服務只在 `ASR_DATA_DIR/sessions.json` 存它的雜湊、使用者編號與到期時間，重新啟動後仍然有效。
+        請求內容有兩種，只能擇一：
 
-        cookie 是 `HttpOnly`、`SameSite=Strict`、保留 30 天，到期後要重新登入。網頁以 HTTP 開啟時 cookie 叫 `breeze_asr_session`；以 HTTPS 開啟時叫 `__Host-breeze_asr_session` 並加上 `Secure`，同時清掉 HTTP 用的那一個；服務看得出是 HTTPS 的請求（`Origin` 是 `https://`，或 `FORWARDED_ALLOW_IPS` 列出的代理說是 HTTPS）只認有前綴的 cookie。同名的 cookie 帶了兩個不同的值時，兩個都不採用。改掉 `ASR_ACCESS_TOKEN` 後所有瀏覽器都要重新登入。
+        - `token`：管理員是 `ASR_ACCESS_TOKEN` 的值，其他人是自己的個人權杖。前後的空白與換行會先去掉。
+        - `name` 與 `password`：用 `PUT /api/account/password` 設定過密碼的使用者；管理員沒有密碼。帳號不分大小寫，連續空白視為一個；密碼分大小寫，前後的空白也算，全形與半形英數視為相同。
 
-        權杖前後的空白與換行會先去掉；密碼分大小寫，前後的空白也算，全形與半形英數視為相同；帳號不分大小寫，連續空白視為一個。同一個來源位址一分鐘內權杖或密碼錯了 10 次之後（和 `Authorization: Bearer` 的錯誤合計），這一分鐘內這個位址的登入一律回 429，連正確的也一樣；同一個帳號一小時內密碼錯了 50 次之後，暫時只能用權杖登入。代理專用權杖回 403。
+        正確就設定登入 cookie：
 
-        這個端點不需要權杖，所以請求必須帶 `Content-Length`（缺少回 411），超過 4 KB 時還沒讀內容就回 413，不會把整個請求讀進記憶體。
+        - 屬性是 `HttpOnly`、`SameSite=Strict`，保留 30 天。
+        - 網頁以 HTTP 開啟時叫 `breeze_asr_session`；以 HTTPS 開啟時叫 `__Host-breeze_asr_session` 並加上 `Secure`，同時清掉 HTTP 用的那一個。
+        - 服務看得出是 HTTPS 的請求（`Origin` 是 `https://`，或 `FORWARDED_ALLOW_IPS` 列出的代理說是 HTTPS）只認有前綴的 cookie。
+        - 同名的 cookie 帶了兩個不同的值時，兩個都不採用。
+        - 每次登入都是新的隨機值，和權杖無關；同一個瀏覽器原本的登入同時失效。
+        - 服務只在 `ASR_DATA_DIR/sessions.json` 存它的雜湊、使用者編號與到期時間。重新啟動後仍然有效，改掉 `ASR_ACCESS_TOKEN` 後全部失效。
+
+        代理專用權杖回 403。
       security: []
       requestBody:
         required: true
@@ -357,9 +384,7 @@ paths:
       tags: [service]
       summary: 登出網頁
       description: |
-        讓這個瀏覽器的登入 cookie 在服務端失效，並清掉 cookie。同一個 cookie 被複製到別處也一起失效。沒有登入時一樣回 204。
-
-        要登出其他瀏覽器，用 `DELETE /api/sessions`。
+        讓這個瀏覽器的登入 cookie 在服務端失效並清掉 cookie；同一個 cookie 被複製到別處也一起失效。沒有登入時一樣回 204。要登出其他瀏覽器，用 `DELETE /api/sessions`。
       security: []
       responses:
         "204":
@@ -375,7 +400,7 @@ paths:
       tags: [service]
       summary: 確認這個服務認得某組權杖
       description: |
-        讓程式在送出權杖之前，先確認這個埠上的程式真的是自己的 ListenMiao，而不是同一台電腦的其他帳號占用了埠。不需要權杖，也不用把權杖送出來。
+        送出權杖之前，先確認這個埠上的程式是自己的 ListenMiao，不是同一台電腦的其他帳號占用了埠。這個請求不需要權杖，也不會把權杖送出去。
 
         1. 算出 `secret`：權杖去掉前後空白後的 SHA-256，寫成小寫十六進位字串。
         2. 送出 `key`（以 `secret` 為金鑰，對文字 `listenmiao-proof-key` 算 HMAC-SHA256）與每次都重新產生的隨機 `nonce`。
@@ -383,7 +408,7 @@ paths:
 
         網頁把 `GET /api/config` 的 `service`（還沒登入時在 401 的回應裡）的 `key` 與 `nonce` 原樣送出，回應的 `proof` 相同就是同一個服務；下一次改用回應裡的 `next`。
 
-        不認得的 `key` 也算輸錯一次權杖，和登入合計；網頁用的 `key`（`page:` 開頭）不計入，也不受限制。
+        不認得的 `key` 也算輸錯一次權杖；網頁用的 `key`（`page:` 開頭）不計入，也不受限制。
       security: []
       requestBody:
         required: true
@@ -462,7 +487,7 @@ paths:
       operationId: countSessions
       tags: [service]
       summary: 自己的帳號目前有幾個瀏覽器登入中
-      description: 只算送出請求的帳號，包含送出這個請求的瀏覽器。只回數量，服務不記錄是哪些裝置。
+      description: 包含送出這個請求的瀏覽器；服務不記錄是哪些裝置。
       responses:
         "200":
           summary: 登入中的瀏覽器數
@@ -483,7 +508,10 @@ paths:
       tags: [service]
       summary: 登出其他瀏覽器
       description: |
-        讓自己的帳號在其他瀏覽器的登入全部在服務端失效，回傳剩下幾個；別人的登入不受影響。用 `Authorization: Bearer` 呼叫而沒有帶登入 cookie 時，自己的所有瀏覽器都會登出。代理專用權杖不能用。
+        讓自己的帳號在其他瀏覽器的登入全部在服務端失效，別人的登入不受影響。代理專用權杖不能用。
+
+        - 送出請求的瀏覽器會換發新的登入 cookie，原本的 cookie 被複製到別處也一起失效。
+        - 用 `Authorization: Bearer` 呼叫而沒有帶登入 cookie 時，自己的所有瀏覽器都會登出。
       responses:
         "200":
           summary: 剩下幾個瀏覽器登入中
@@ -548,9 +576,12 @@ paths:
       tags: [accounts]
       summary: 設定或更改自己的密碼
       description: |
-        設定後可以用帳號與密碼登入網頁。密碼 12 到 128 個字元，不能包含自己的帳號（帳號不到 3 個字時不檢查），也不能很容易被猜到（字元種類太少、含有常見密碼或鍵盤上連續的字、同一小段重複或同一個字元連續出現）。
+        設定後可以用帳號與密碼登入網頁。密碼 12 到 128 個字元，不能包含自己的帳號（帳號不到 3 個字時不檢查），也不能很容易被猜到（字元種類太少、含有產品名稱、常見密碼或鍵盤上連續的字、同一小段重複或同一個字元連續出現）。服務只存密碼的 scrypt 雜湊。
 
-        成功後，這個帳號在其他瀏覽器的登入全部失效，送出請求的瀏覽器換發新的登入 cookie。第一次設定密碼時，權杖都不變。更改原有的密碼時，代理專用權杖失效；`current` 填的是舊密碼時，個人權杖也換成新的，放在回應的 `token`，填的是權杖時個人權杖不變。服務只存密碼的 scrypt 雜湊。
+        成功後，這個帳號在其他瀏覽器的登入全部失效，送出請求的瀏覽器換發新的登入 cookie。
+
+        - 第一次設定密碼：個人權杖與代理專用權杖都不變。
+        - 更改原有的密碼：代理專用權杖失效。`current` 填舊密碼時，個人權杖也換成新的，放在回應的 `token`；填權杖時，個人權杖不變。
       requestBody:
         required: true
         content:
@@ -623,7 +654,9 @@ paths:
       tags: [accounts]
       summary: 換新自己的權杖
       description: |
-        產生新的個人權杖，只在這個回應裡出現一次，服務只存它的 SHA-256 雜湊。原本的權杖與代理專用權杖立即失效，這個帳號在其他瀏覽器的登入也全部失效，送出請求的瀏覽器換發新的登入 cookie。`current` 填的是權杖時，原本的密碼也會移除（`password_removed` 是 `true`），要用密碼登入請重新設定；填的是密碼時密碼不變。
+        產生新的個人權杖；服務只存它的 SHA-256 雜湊。原本的權杖與代理專用權杖立即失效，這個帳號在其他瀏覽器的登入也全部失效，送出請求的瀏覽器換發新的登入 cookie。
+
+        `current` 填權杖時，原本的密碼也會移除（`password_removed` 是 `true`），要用密碼登入請重新設定；填密碼時，密碼不變。
       requestBody:
         $ref: "#/components/requestBodies/CurrentCredential"
       responses:
@@ -664,7 +697,7 @@ paths:
       tags: [accounts]
       summary: 產生自己的代理專用權杖
       description: |
-        產生給 AI 代理用的權杖，能做的事和 `ASR_AGENT_TOKEN` 一樣受限，只看得到這個帳號看得到的工作。權杖只在這個回應裡出現一次，服務只存它的 SHA-256 雜湊。每個帳號只有一組，原本的代理專用權杖立即失效；個人權杖、密碼與瀏覽器的登入不變。
+        產生給 AI 代理用的權杖，能做的事和 `ASR_AGENT_TOKEN` 一樣受限；服務只存它的 SHA-256 雜湊。每個帳號只有一組，原本的立即失效；個人權杖、密碼與瀏覽器的登入不變。
       requestBody:
         $ref: "#/components/requestBodies/CurrentCredential"
       responses:
@@ -688,7 +721,7 @@ paths:
       operationId: revokeAgentToken
       tags: [accounts]
       summary: 停用自己的代理專用權杖
-      description: 代理專用權杖立即失效。不用再確認密碼或權杖；沒有代理專用權杖時一樣回 204。
+      description: 立即失效，不用填 `current`；沒有代理專用權杖時一樣回 204。
       responses:
         "204":
           summary: 已停用
@@ -739,9 +772,9 @@ paths:
       tags: [accounts]
       summary: 新增使用者
       description: |
-        只有管理員能用。`name` 是登入用的帳號：全形英數會轉成半形，連續空白合併成一個空格，最多 32 個字；不能和別人相同（不分大小寫），也不能是 `admin` 或「管理員」。最多 200 位使用者。
+        只有管理員能用，最多 200 位使用者。`name` 是登入用的帳號，最多 32 個字：全形英數會轉成半形，連續空白合併成一個空格；不能和別人相同（不分大小寫），也不能是 `admin` 或「管理員」。
 
-        回應的 `token` 是這位使用者的個人權杖，只出現這一次，請交給對方；之後忘記時用 `POST /api/users/{user_id}/reset` 產生新的。
+        請把回應的 `token` 交給對方；之後忘記時用 `POST /api/users/{user_id}/reset` 產生新的。
       requestBody:
         required: true
         content:
@@ -807,7 +840,7 @@ paths:
       operationId: resetUser
       tags: [accounts]
       summary: 重設使用者的登入
-      description: 只有管理員能用。產生新的個人權杖；原本的權杖、密碼與代理專用權杖都失效，這位使用者的所有瀏覽器都要重新登入。工作、詞彙表與分享設定不變，`shared_jobs` 是還公開或分享給別人的工作數，帳號被別人用過時請本人檢查。
+      description: 只有管理員能用。產生新的個人權杖；原本的權杖、密碼與代理專用權杖都失效，這位使用者的所有瀏覽器都要重新登入。工作、詞彙表與分享設定不變。
       responses:
         "200":
           summary: 新的權杖
@@ -841,7 +874,17 @@ paths:
       operationId: deleteUser
       tags: [accounts]
       summary: 刪除使用者
-      description: 只有管理員能用，無法復原。這位使用者的權杖與登入立即失效，工作（處理中的會先取消）、逐字稿、燒好的影片與詞彙表一起刪除；登入紀錄、排隊中工作的錄音、逐字稿或詞彙表刪不掉時回 500，使用者還留在清單裡，可以再刪一次；燒好的影片刪不掉時（例如正在下載）仍回 200，服務會在背景重試到刪除為止；處理中工作的錄音刪不掉時也回 200，只記在日誌，下次啟動服務時刪除；他記住的聲音留在共用的語者庫，之後只有管理員能刪除。
+      description: |
+        只有管理員能用，無法復原。
+
+        - 立即失效：這位使用者的權杖與登入。
+        - 一起刪除：工作（處理中的會先取消）、逐字稿、燒好的影片與詞彙表。
+        - 留下：他記住的聲音留在共用的語者庫，之後只有管理員能刪除。
+
+        有兩種檔案刪不掉時仍回 200：
+
+        - 燒好的影片（例如正在下載）：服務在背景重試到刪除為止。
+        - 處理中工作的錄音：只記在日誌，下次啟動服務時刪除。
       responses:
         "200":
           summary: 刪除後的使用者清單
@@ -858,6 +901,16 @@ paths:
           $ref: "#/components/responses/AdminOnly"
         "404":
           $ref: "#/components/responses/UserNotFound"
+        "500":
+          summary: 登入紀錄、排隊中工作的錄音、逐字稿或詞彙表刪不掉；使用者還留在清單裡，可以再刪一次
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+              examples:
+                notDeleted:
+                  dataValue:
+                    detail: 服務發生未預期的錯誤，原因記在服務日誌
 
   /api/client-errors:
     parameters:
@@ -867,9 +920,9 @@ paths:
       tags: [service]
       summary: 網頁回報錯誤到日誌
       description: |
-        網頁遇到未處理的 JavaScript 錯誤或上傳時連線中斷，會用這個端點寫進 `listenmiao.log`。每個欄位的換行與控制字元會併成一行空白，只記前 1000 個字。
+        網頁遇到未處理的 JavaScript 錯誤或上傳時連線中斷，用這個端點寫進 `listenmiao.log`。每個欄位的換行與控制字元會併成空白，只記前 1000 個字。
 
-        整個服務每分鐘最多記 30 則，超過的回 429 且不記錄；之後第一則被記錄時，會另外記一行說明有幾則被略過。
+        整個服務每分鐘最多記 30 則，超過的回 429 且不記錄；下一則被記錄時，會另外記一行說明略過了幾則。
       requestBody:
         required: true
         content:
@@ -948,7 +1001,7 @@ paths:
       tags: [service]
       summary: 檢查有沒有新版
       description: |
-        服務這時才連到 GitHub 查詢最新的正式版；平常不會連線。`how` 不是 `null` 時，不能從網頁更新，照它說的做法更新。只有管理員能用。
+        呼叫時才連到 GitHub 查詢最新的正式版，平常不會連線。查到的結果沿用 10 分鐘，失敗的沿用 60 秒。`how` 不是 `null` 時，不能從網頁更新，照它說的做法更新。只有管理員能用。
       responses:
         "200":
           summary: 目前與最新的版本
@@ -981,17 +1034,23 @@ paths:
                   dataValue:
                     detail: 代理專用權杖不能做這件事，請在網頁操作
         "502":
-          summary: 連不上 GitHub，或 GitHub 回應錯誤
+          summary: 連不上 GitHub、GitHub 回應錯誤，或另一個檢查還在進行
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
+              examples:
+                checking:
+                  dataValue:
+                    detail: 正在檢查更新，請稍後再試
     post:
       operationId: startUpdate
       tags: [service]
       summary: 關閉服務並更新到最新版
       description: |
-        記下更新要求後關閉服務；啟動腳本接著下載最新版的 zip、核對 SHA-256、換上新版的檔案並重裝套件，再重新啟動服務。`.env`、資料目錄與改過的檔案都會保留。只有用桌面捷徑或 `scripts/start` 啟動、以 Releases 的 zip 安裝時可以使用。只有管理員能用。
+        記下更新要求後關閉服務，由啟動腳本下載最新版的 zip、核對 SHA-256、換上新版的檔案並重裝套件，再重新啟動。`.env`、資料目錄與改過的檔案都會保留。
+
+        只有管理員能用，而且要以 Releases 的 zip 安裝、用桌面捷徑或 `scripts/start` 啟動。
       responses:
         "202":
           summary: 服務即將關閉並更新
@@ -1027,7 +1086,7 @@ paths:
       tags: [hardware]
       summary: 目前的記憶體與最近的辨識效能
       description: |
-        每次辨識成功都會記下一筆效能紀錄，存在 `ASR_DATA_DIR/performance.json`，重新啟動服務後仍然保留；失敗或取消的工作不記錄。紀錄不含檔名與工作編號。網頁的「硬體」視窗開著時會反覆讀取這個端點。只有管理員與 `ASR_AGENT_TOKEN` 能讀。
+        每次辨識成功都會記下一筆效能紀錄，存在 `ASR_DATA_DIR/performance.json`，重新啟動服務後還在。辨識完成前失敗或取消的工作不記錄；紀錄不含檔名與工作編號。只有管理員與 `ASR_AGENT_TOKEN` 能讀。
       responses:
         "200":
           summary: 目前的記憶體與辨識紀錄
@@ -1072,7 +1131,7 @@ paths:
       tags: [hardware]
       summary: 重新調校
       description: |
-        刪除硬體設定檔並重新啟動推論子行程：重新偵測硬體，把預設模型轉成要實測的權重格式並逐一實測（Core i7-9700 上約 7–9 分鐘，Core Ultra 7 155U 上約 7 分鐘），期間無法辨識。進度從 `GET /api/config` 的 `hardware` 讀取。只有管理員能用。
+        刪除硬體設定檔並重新偵測硬體，把預設模型轉成要實測的權重格式並逐一實測（Core i7-9700 上約 7–9 分鐘，Core Ultra 7 155U 上約 7 分鐘），期間無法辨識。進度從 `GET /api/config` 的 `hardware` 讀取。只有管理員能用。
       responses:
         "202":
           summary: 已開始重新調校
@@ -1112,9 +1171,9 @@ paths:
       tags: [hardware]
       summary: 改用另一個實測過的設定
       description: |
-        改用實測紀錄裡的另一個設定。`label` 取自 `GET /api/config` 的 `hardware.tuning.candidates[].label`，只能選實測時跑得起來的項目（`status` 是 `ok` 或 `rejected`，錯誤率不合格的也可以選）。
+        改用實測紀錄裡的另一個設定，只有管理員能用。只能選實測時跑得起來的項目（`status` 是 `ok` 或 `rejected`，也就是錯誤率不合格的也可以選）。
 
-        服務會依該項目量到的記憶體重新決定可以同時常駐幾個模型，寫回硬體設定檔，再重新啟動推論子行程。該權重格式已被調校清掉時，第一次使用會重新轉換。只有管理員能用。
+        服務依該項目量到的記憶體重新決定常駐模型數，寫回硬體設定檔，再重新啟動推論子行程。該權重格式已被調校清掉時，第一次使用會重新轉換。
       requestBody:
         required: true
         content:
@@ -1177,7 +1236,7 @@ paths:
       operationId: getGlossary
       tags: [glossary]
       summary: 讀取詞彙表
-      description: 送出請求的帳號自己的詞彙表；還沒存過時熱詞是空字串、取代規則是空陣列。管理員的存在 `ASR_DATA_DIR/glossary.json`，其他使用者的存在 `ASR_DATA_DIR/glossaries/<使用者編號>.json`。
+      description: 還沒存過時，熱詞是空字串、取代規則是空陣列。管理員的存在 `ASR_DATA_DIR/glossary.json`，其他使用者的存在 `ASR_DATA_DIR/glossaries/<使用者編號>.json`。
       responses:
         "200":
           summary: 目前的詞彙表
@@ -1210,9 +1269,13 @@ paths:
       tags: [glossary]
       summary: 儲存詞彙表
       description: |
-        整份取代送出請求的帳號自己的詞彙表。熱詞與每條規則的連續空白、換行會先合併成一個空格再檢查長度；`find` 與 `replace` 相同的規則會略過。
+        整份取代自己的詞彙表。連續空白與換行會先合併成一個空格再檢查長度；`find` 與 `replace` 相同的規則會略過。
 
-        取代規則會套用到這個帳號之後完成的辨識結果（在加標點之前），每個位置只套清單裡第一條符合的規則，取代後的文字不會再被其他規則取代；某段字幕取代後變成空白就會被刪掉。已有的結果不受影響。熱詞是網頁建立工作時預先帶入的值；監看資料夾的工作屬於管理員，用管理員的詞彙表。
+        - 取代規則套用到這個帳號之後完成的辨識結果（在加標點之前），已有的結果不受影響。
+        - 每個位置只套清單裡第一條符合的規則，取代後的文字不會再被其他規則取代。
+        - 某段字幕取代後變成空白就會被刪掉。
+        - 熱詞是網頁建立工作時預先帶入的值。
+        - 監看資料夾的工作用管理員的詞彙表。
       requestBody:
         required: true
         content:
@@ -1262,9 +1325,9 @@ paths:
       tags: [glossary]
       summary: 計算熱詞的 token 數
       description: |
-        用模型的 tokenizer 計算熱詞會佔用多少 token，以及這個模型能接受的上限（`max_target_positions` 的一半減一）。第一次查詢某個模型時會從 Hugging Face 讀取它的 tokenizer。
+        計算熱詞佔用多少 token，以及這個模型能接受的上限（`max_target_positions` 的一半減一）。第一次查詢某個模型時會從 Hugging Face 讀取它的 tokenizer。
 
-        超過上限不會回錯誤，由呼叫端比較 `tokens` 與 `limit`；用超過上限的熱詞建立工作才會回 422。
+        超過上限不會回錯誤，請自己比較 `tokens` 與 `limit`；用超過上限的熱詞建立工作才會回 422。
       requestBody:
         required: true
         content:
@@ -1323,7 +1386,7 @@ paths:
       operationId: listJobs
       tags: [jobs]
       summary: 列出保留中的工作
-      description: 列出看得到的工作：自己送出的，以及公開或分享給自己的；管理員看得到所有工作。包含排隊中、處理中與還沒過期的已結束工作，最新建立的在前。只有摘要，完整結果用 `GET /api/jobs/{job_id}`。
+      description: 自己送出的、公開的與分享給自己的工作，管理員看得到所有工作。包含排隊中、處理中與還沒過期的已結束工作，最新建立的在前。只有摘要，完整結果用 `GET /api/jobs/{job_id}`。
       responses:
         "200":
           summary: 工作清單
@@ -1370,9 +1433,7 @@ paths:
       tags: [jobs]
       summary: 建立辨識工作
       description: |
-        上傳音訊或影片檔並排入佇列，工作屬於送出請求的帳號。檔案先在服務端用 ffmpeg 轉成 16 kHz 單聲道，轉不出音訊、長度超過上限或熱詞太長時立即回錯誤，不會排入佇列。
-
-        回應除了工作狀態，還多一個 `waveform`：把整段音訊等分成 4000 格、每格的峰值，網頁在瀏覽器無法自行解碼時用它畫波形。
+        上傳音訊或影片檔並排入佇列，工作屬於送出請求的帳號。服務先用 ffmpeg 轉成 16 kHz 單聲道，轉不出音訊、長度超過上限或熱詞太長時立即回錯誤，不會排入佇列。
 
         必填欄位缺少時先回 422（`detail` 是陣列）；接著依序檢查 `punctuation`、`model`、`speakers`、自動標點是否提供、熱詞長度與 token 數，再存檔與解碼。
       parameters:
@@ -1458,7 +1519,7 @@ paths:
                 job_id: $response.body#/id
               description: 取消這個工作
         "400":
-          summary: 不支援的模型，選項不合法，或這個服務沒有提供要求的功能
+          summary: 不支援的模型，選項不合法，這個服務沒有提供要求的功能，或表單超過 4 個文字欄位、1 個檔案或單一文字欄位 64 KB
           content:
             application/json:
               schema:
@@ -1479,6 +1540,9 @@ paths:
                 noPunctuation:
                   dataValue:
                     detail: 這個服務沒有提供自動標點，punctuation 只能是 off
+                tooManyFiles:
+                  dataValue:
+                    detail: Too many files. Maximum number of files is 1.
         "401":
           $ref: "#/components/responses/Unauthorized"
         "403":
@@ -1518,8 +1582,8 @@ paths:
                         loc: [body, file]
                         msg: Field required
         "503":
-          summary: 排隊的工作已達上限
-          description: 上限是 `ASR_MAX_QUEUE`，所有使用者合計。
+          summary: 排隊中與上傳中的工作已達上限，或等解碼等了 15 分鐘還沒輪到
+          description: 上限是 `ASR_MAX_QUEUE`，所有使用者合計，讀取內容之前就檢查。
           content:
             application/json:
               schema:
@@ -1527,7 +1591,10 @@ paths:
               examples:
                 full:
                   dataValue:
-                    detail: 目前排隊中的工作已達上限 20 筆，請稍後再試
+                    detail: 目前排隊中與上傳中的工作已達上限 20 筆，請稍後再試
+                decoding:
+                  dataValue:
+                    detail: 正在解碼的檔案太多，請稍後再試
 
   /api/jobs/{job_id}:
     parameters:
@@ -1549,8 +1616,6 @@ paths:
         | `status` 是 `succeeded` | `result` |
 
         辨識與分辨說話者同時進行：`stage` 是 `transcribing` 時可能已經有 `speakers_progress`。
-
-        `hotwords` 與 `sharing` 只給送出工作的人與管理員看，其他人看到的是 `null`；`mine` 是 `false` 時不能修改這個工作。
       responses:
         "200":
           summary: 工作狀態
@@ -1601,7 +1666,14 @@ paths:
       operationId: cancelJob
       tags: [jobs]
       summary: 取消工作
-      description: 排隊中的工作立即變成 `cancelled`。處理中的工作會結束推論子行程（與分辨說話者、自動標點的子行程）再重新啟動，`status` 稍後才變成 `cancelled`，回應裡仍是 `running`。送出工作的人與管理員能取消。
+      description: |
+        送出工作的人與管理員能取消。
+
+        - 排隊中：立即變成 `cancelled`。
+        - 正在辨識：結束推論子行程再重新啟動，同時進行的分辨說話者也結束。
+        - 自動標點或分辨說話者階段：只結束那個子行程。
+
+        處理中的工作稍後才變成 `cancelled`，回應裡仍是 `running`。
       responses:
         "200":
           summary: 已取消或取消中
@@ -1638,10 +1710,10 @@ paths:
       tags: [jobs]
       summary: 設定誰看得到這個工作
       description: |
-        整份取代分享設定，只有送出工作的人能用。看得到的人能查看、匯出與燒錄字幕，不能修改或取消。排隊中、處理中與已結束的工作都能設定；不會改變 `result.revision`，也不會延長保留時間。
+        整份取代分享設定，只有送出工作的人能用。排隊中、處理中與已結束的工作都能設定；不會改變 `result.revision`，也不會延長保留時間。
 
-        - `public` 是 `true` 時，這個服務的所有使用者登入後都看得到；沒有登入的人還是看不到。
-        - `users` 是分享對象的編號（`GET /api/users` 的 `id`），`public` 是 `true` 時也會照樣存起來。自己的編號會略過；管理員本來就看得到所有工作，不能放進去。
+        - `public` 是 `true` 時，這個服務的所有使用者登入後都看得到。
+        - `users` 是分享對象的編號（`GET /api/users` 的 `id`），`public` 是 `true` 時也會照樣存起來。自己的編號會略過；不能放管理員，他本來就看得到。
       requestBody:
         required: true
         content:
@@ -1701,16 +1773,15 @@ paths:
       tags: [transcript]
       summary: 用整份字幕取代結果
       description: |
-        網頁的改文字、改時間、分割、合併、刪除、改說話者、合併說話者、尋找取代與復原都是送這個請求（只有在「說話者」面板改名字用 `PATCH …/speakers/{speaker_id}`）。
+        只有送出工作的人能用。網頁的改文字、改時間、分割、合併、刪除、改說話者、合併說話者、尋找取代與復原都送這個請求；只有「說話者」面板改名字用 `PATCH …/speakers/{speaker_id}`。
 
-        - 只有送出工作的人能用，管理員也不能改別人的字幕。
         - `revision` 必須等於目前 `result.revision`，否則回 409。
         - 字幕依開始時間排序；每段的結束時間不可早於開始時間，而且在 0 到音訊長度之間（容許 0.01 秒誤差）；時間四捨五入到 0.01 秒。最多 20000 段。
         - 每段文字的連續空白與換行會合併成一個空格，不可空白，最多 500 字。
-        - `speakers` 是 `null` 時，每段的 `speaker` 也都必須是 `null`；`speakers` 是陣列時，每段的 `speaker` 都要在裡面。沒有分辨說話者的結果也可以送陣列，手動加上說話者；送 `null` 則拿掉全部說話者。
+        - `speakers` 是 `null` 時，每段的 `speaker` 也都必須是 `null`；是陣列時，每段的 `speaker` 都要在裡面。沒有分辨說話者的結果也可以送陣列，手動加上說話者；送 `null` 則拿掉全部說話者。
         - 說話者 `id` 是 S 加 1–4 位數字（例如 `S5`），可以新增；新增的人沒有聲紋，不能記住聲音。新的編號不要用 `voiceprint_speakers` 裡的編號，否則會沿用那位說話者原本的聲紋。
         - 沒有任何字幕的說話者會被移除（合併說話者就是把字幕都改給另一人），字幕全部刪光時 `speakers` 變成 `null`；每人的 `seconds` 依字幕重新計算，送來的值不會用到。
-        - `voice_id` 是語者庫裡的人或 `null`；語者庫裡已經沒有的人（例如剛刪除）存成 `null`。`voice_id` 是 `null` 時 `similarity` 一律存成 `null`。
+        - `voice_id` 是語者庫裡的人或 `null`。語者庫已經沒有這個人（例如剛刪除），或 `name` 和語者庫裡的名字不同時，存成 `null`。`voice_id` 是 `null` 時 `similarity` 一律存成 `null`。
         - 全文 `text` 會改成各段文字以換行相接。
       requestBody:
         required: true
@@ -1819,7 +1890,7 @@ paths:
       description: |
         只有送出工作的人能用。名字的連續空白與換行會合併成一個空格，不可空白，最多 40 字。
 
-        名字有變時，這位說話者與語者庫的對應（`voice_id`、`similarity`）會清成 `null`，`result.revision` 加一；名字沒變則什麼都不改。改名不會延長結果的保留時間。
+        名字有變時，`voice_id` 與 `similarity` 清成 `null`，`result.revision` 加一；名字沒變則什麼都不改。改名不會延長結果的保留時間。
       requestBody:
         required: true
         content:
@@ -1895,9 +1966,9 @@ paths:
       tags: [transcript]
       summary: 修改一段字幕的文字
       description: |
-        修改第 `index` 段（從 0 起算）的文字，只有送出工作的人能用。連續空白與換行會合併成一個空格，不可空白，最多 500 字。文字有變時 `result.revision` 加一，全文 `text` 一起更新。
+        只有送出工作的人能用。連續空白與換行會合併成一個空格，不可空白，最多 500 字。文字有變時 `result.revision` 加一，全文 `text` 一起更新。
 
-        時間不能用這個端點改；要改時間、分割或合併，用 `PUT /api/jobs/{job_id}/transcript`。
+        要改時間、分割或合併，用 `PUT /api/jobs/{job_id}/transcript`。
       requestBody:
         required: true
         content:
@@ -1962,7 +2033,7 @@ paths:
       tags: [exports]
       summary: 下載結果
       description: |
-        以附件下載目前已儲存的字幕（包含所有修改）。看得到這個工作的人都能下載。檔名沿用上傳的檔名、換成對應的副檔名。
+        以附件下載目前已儲存的字幕（包含所有修改），檔名沿用上傳的檔名、換成對應的副檔名。
 
         | `fmt` | 內容 |
         | --- | --- |
@@ -1970,7 +2041,7 @@ paths:
         | `srt`、`vtt` | 字幕；說話者以「名字：」或 VTT 的 `<v 名字>` 標示 |
         | `ass` | 字幕，字型取自 `ASR_SUBTITLE_FONT`；說話者名字放在 `Name` 欄位與文字前。畫布短邊 1080、比例跟送出辨識的影片相同（純音訊是 1920×1080），超出畫面寬度的句子事先斷成幾行 |
         | `md` | 逐字稿：檔名、長度、說話者清單，內文是 `[時:分:秒] **說話者**：…`，同一人連續的話併成一段、每段最長約 2 分鐘 |
-        | `docx` | Word 逐字稿，內容同 `md` |
+        | `docx` | Word 逐字稿，內容同 `md`，但說話者清單沒有各人的說話時間 |
         | `json` | 每段的起訖秒數、文字、說話者 |
       responses:
         "200":
@@ -2108,9 +2179,15 @@ paths:
       tags: [renders]
       summary: 把字幕燒進原始影片
       description: |
-        上傳這份字幕的原始影片，服務把目前已儲存的字幕（樣式同 ASS 匯出，畫布與斷行依這支影片的尺寸）燒進畫面，輸出 H.264／AAC 的 MP4。影片長度必須和辨識時的音訊相差 2 秒以內；只有封面圖的音訊檔不算影片。
+        上傳這份字幕的原始影片，服務把目前已儲存的字幕（樣式同 ASS 匯出，畫布與斷行依這支影片的尺寸）燒進畫面，輸出 H.264／AAC 的 MP4。影片長度必須和辨識時的音訊相差 2 秒以內。
 
-        看得到這個工作的人都能燒錄，燒錄工作屬於送出燒錄的人。所有使用者的燒錄一次燒一支，其他排隊；進度用 `GET /api/renders/{render_id}` 查詢。
+        燒錄工作屬於送出燒錄的人。所有使用者的燒錄一次燒一支，其他排隊；進度用 `GET /api/renders/{render_id}` 查詢。
+
+        下面任何一種情況會中止燒錄，狀態變成 `failed`，沒燒完的影片立刻刪除：
+
+        - 超過影片長度的 `ASR_RENDER_TIMEOUT_RATIO` 倍再加 60 秒還沒完成
+        - 輸出超過 `ASR_MAX_UPLOAD_MB` 的 4 倍
+        - 磁碟剩不到 2 GB
       parameters:
         - $ref: "#/components/parameters/ContentLength"
       requestBody:
@@ -2156,6 +2233,16 @@ paths:
               parameters:
                 render_id: $response.body#/id
               description: 完成後下載影片
+        "400":
+          summary: 表單超過 4 個文字欄位、1 個檔案或單一文字欄位 64 KB
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+              examples:
+                tooManyFiles:
+                  dataValue:
+                    detail: Too many files. Maximum number of files is 1.
         "401":
           $ref: "#/components/responses/Unauthorized"
         "403":
@@ -2171,7 +2258,8 @@ paths:
         "413":
           $ref: "#/components/responses/UploadTooLarge"
         "422":
-          summary: 欄位缺少，檔案沒有影像、讀不到長度，或長度不符
+          summary: 欄位缺少，檔案沒有影像（只有封面圖的音訊檔也算）、讀不到長度或影格、長度不符，或每秒像素數超過上限
+          description: 每秒像素數是寬 × 高 × 實際讀到的平均影格率，低於 24 時以 24 計算；上限是 `ASR_MAX_RENDER_PIXELS`。
           content:
             application/json:
               schema:
@@ -2186,8 +2274,17 @@ paths:
                 mismatch:
                   dataValue:
                     detail: 影片長度 1830.2 秒和這份字幕的 1824.5 秒不符，請選擇原始影片
+                noFrames:
+                  dataValue:
+                    detail: 無法讀取這個影片的影格，檔案可能損壞
+                tooManyPixels:
+                  dataValue:
+                    detail: 這個影片 3840×2160，以平均每秒 120 格計算是每秒 995,328,000 個像素，超過燒錄上限 600,000,000（ASR_MAX_RENDER_PIXELS）
+                frameTooLarge:
+                  dataValue:
+                    detail: 這個影片的畫面超過 25,000,000 個像素，超過燒錄上限（ASR_MAX_RENDER_PIXELS）
         "503":
-          summary: 排隊的燒錄工作已達上限，或磁碟快滿了
+          summary: 排隊中與上傳中的燒錄工作已達上限（所有使用者合計）、磁碟快滿了，或等解碼等了 15 分鐘還沒輪到
           content:
             application/json:
               schema:
@@ -2199,6 +2296,9 @@ paths:
                 diskLow:
                   dataValue:
                     detail: 磁碟剩餘空間不到 2 GB，請先清出空間再燒錄
+                decoding:
+                  dataValue:
+                    detail: 正在解碼的檔案太多，請稍後再試
 
   /api/renders/{render_id}:
     parameters:
@@ -2208,7 +2308,7 @@ paths:
       operationId: getRender
       tags: [renders]
       summary: 查詢燒錄進度
-      description: 只有送出燒錄的人與管理員能查詢。燒好的影片和辨識結果一樣保留 `ASR_JOB_TTL_SECONDS` 秒；服務重新啟動時會清掉。
+      description: 只有送出燒錄的人與管理員能查詢。燒好的影片最多保留 `ASR_JOB_TTL_SECONDS` 秒、所有使用者合計 `ASR_MAX_QUEUE` 支，服務重新啟動時會清掉。
       responses:
         "200":
           summary: 燒錄狀態
@@ -2245,7 +2345,7 @@ paths:
       operationId: cancelRender
       tags: [renders]
       summary: 取消燒錄
-      description: 排隊中的立即變成 `cancelled`；燒錄中的會先變成 `cancelling`，ffmpeg 結束後才變成 `cancelled`。只有送出燒錄的人與管理員能取消。
+      description: 只有送出燒錄的人與管理員能取消。排隊中的立即變成 `cancelled`；燒錄中的先變成 `cancelling`，ffmpeg 結束後才變成 `cancelled`。
       responses:
         "200":
           summary: 已取消或取消中
@@ -2278,7 +2378,7 @@ paths:
       operationId: downloadRender
       tags: [renders]
       summary: 下載燒好字幕的影片
-      description: 以附件下載，檔名是「原檔名-字幕.mp4」。只有送出燒錄的人與管理員能下載。支援 `Range` 請求，可以續傳或直接在播放器裡拖曳。
+      description: 只有送出燒錄的人與管理員能下載。以附件下載，檔名是「原檔名-字幕.mp4」。支援 `Range` 請求，可以續傳或直接在播放器裡拖曳。
       parameters:
         - name: Range
           in: header
@@ -2363,11 +2463,18 @@ paths:
       tags: [voices]
       summary: 記住說話者的聲音
       description: |
-        把某個結果裡的說話者，以目前的名字記進語者庫；語者庫已有同名的人時累加聲紋（每人最多保留最近的 128 個聲紋向量）。之後辨識遇到相似的聲音（相似度達 `models.json` 的 `speakers.match_threshold`）會自動帶入這個名字，所有使用者的工作都一樣。只有送出工作的人能記住裡面的聲音；第一個記住這個名字的人是這個聲音的 `owner`，別人之後累加聲紋時不會改變。
+        把某個結果裡的說話者，以目前的名字記進語者庫。之後辨識遇到相似的聲音（相似度達 `models.json` 的 `speakers.match_threshold`）會自動帶入這個名字，所有使用者的工作都一樣。
 
-        說話者必須先改掉預設名字（「說話者 1」這類），而且要有聲紋（見 `result.voiceprint_speakers`；手動新增的說話者沒有）。成功後這位說話者的 `voice_id` 會指向語者庫的這個人，`result.revision` 加一。
+        - 只有送出工作的人能記住裡面的聲音。
+        - 說話者必須先改掉預設名字（「說話者 1」這類），而且要有聲紋（見 `result.voiceprint_speakers`；手動新增的說話者沒有）。
+        - 第一個記住這個名字的人是這個聲音的 `owner`，別人之後累加聲紋時不會改變。
+        - 語者庫已有同名的人時累加聲紋。同一個聲音裡，每位使用者記下的最多保留最近 128 個聲紋向量，所有人合計 256 個。
+        - 成功後這位說話者的 `voice_id` 會指向語者庫的這個人，`result.revision` 加一。
 
-        語者庫已有同名的人、而這段聲音卻比較像語者庫裡的另一個人時，回 409 而不寫入，避免把別人的聲音混進去；確定是本人就帶 `confirm: true` 再送一次。比較時不算同一場錄音裡其他說話者記下的聲紋。同名的聲音是別人記住的、而且和這段聲音的相似度不到 `speakers.match_threshold` 時也回 409：可能是同名的另一個人。這種情況只有第一個記住這個名字的人不受限制、管理員能用 `confirm: true` 加進去，其他人帶了仍然回 409。能帶 `confirm: true` 再送一次的 409 多了 `confirmable: true`。
+        語者庫已有同名的人時，下面兩種情況會先回 409、不寫入，避免把別人的聲音混進去：
+
+        - 比較像另一個人：這段聲音更像語者庫裡的另一個人。確定是本人就帶 `confirm: true` 再送一次。比較時不算同一場錄音裡其他說話者記下的聲紋。
+        - 和別人記住的同名聲音不像：相似度不到 `speakers.match_threshold`，可能是同名的另一個人，請換一個名字。第一個記住這個名字的人不受限制；管理員能用 `confirm: true` 加進去，其他人帶了仍然回 409。
       requestBody:
         required: true
         content:
@@ -2403,7 +2510,7 @@ paths:
         "403":
           $ref: "#/components/responses/OwnerOnly"
         "404":
-          summary: 沒有提供分辨說話者、找不到工作或說話者，或這位說話者沒有聲紋
+          summary: 沒有提供分辨說話者、找不到工作或說話者，或這位說話者沒有能用的聲紋
           content:
             application/json:
               schema:
@@ -2424,8 +2531,11 @@ paths:
                 noVoiceprint:
                   dataValue:
                     detail: 這位說話者沒有聲紋（手動新增的說話者，或改版前產生的結果），無法記住聲音
+                otherModel:
+                  dataValue:
+                    detail: 這份結果的聲紋是別的聲紋模型產生的，無法記住聲音；請重新辨識這段錄音
         "409":
-          summary: 這段聲音比較像語者庫裡的另一個人，或和別人記住的同名聲音不像，或語者庫滿了，或聲紋是別的模型產生的；沒有寫入
+          summary: 這段聲音比較像語者庫裡的另一個人、和別人記住的同名聲音不像，或語者庫滿了；沒有寫入
           content:
             application/json:
               schema:
@@ -2436,7 +2546,7 @@ paths:
                       confirmable:
                         type: boolean
                         const: true
-                        description: 只在帶 `confirm` 再送一次就會記住時出現
+                        description: 可以帶 `confirm` 再送一次時出現；再送仍可能因為其他原因回 409
               examples:
                 closerVoice:
                   dataValue:
@@ -2451,9 +2561,9 @@ paths:
                 samples:
                   dataValue:
                     detail: 你記住的聲音樣本已達上限 8192 個，請先刪除不需要的人
-                otherModel:
+                voiceFull:
                   dataValue:
-                    detail: 這段聲紋是別的聲紋模型產生的，不能記進目前的語者庫；請重新辨識這段錄音再記住聲音
+                    detail: 「王小明」的聲紋已經存滿，而且都是別人記住的，沒辦法再加入
         "422":
           summary: 欄位缺少，或說話者還是預設名字
           content:
@@ -2473,7 +2583,7 @@ paths:
       operationId: forgetVoice
       tags: [voices]
       summary: 從語者庫刪除
-      description: 刪除這個人與他的聲紋，只有第一個記住這個聲音的人（`owner`）與管理員能用。所有使用者保留中的結果裡對應到他的說話者，`voice_id` 與 `similarity` 會清成 `null`，名字不變；那些結果的 `revision` 不變，開著的人可以繼續編輯。
+      description: 只有第一個記住這個聲音的人（`owner`）與管理員能用。所有使用者保留中的結果裡對應到他的說話者，`voice_id` 與 `similarity` 會清成 `null`；名字與結果的 `revision` 不變，開著的人可以繼續編輯。
       responses:
         "200":
           summary: 刪除後的清單
@@ -2547,7 +2657,7 @@ components:
       name: X-ListenMiao-User
       in: header
       required: false
-      description: 畫面上這個帳號的 `id`（`GET /api/config` 的 `user.id`）。靠 cookie 登入的請求帶了這個標頭、而這個瀏覽器已經改用別的帳號登入時回 401；用 `Authorization` 或服務沒有設定存取權杖時不檢查。
+      description: 畫面上這個帳號的 `id`（`GET /api/config` 的 `user.id`）。這個瀏覽器已經改用別的帳號登入時回 401；用 `Authorization` 或服務沒有設定存取權杖時不檢查。
       schema:
         type: string
       example: 4c8e1f7a2b9d0e63
@@ -2647,6 +2757,10 @@ components:
               summary: "`X-ListenMiao-User` 和登入 cookie 的帳號不同"
               dataValue:
                 detail: 這個瀏覽器已經改用別的帳號登入，請重新登入
+            ended:
+              summary: 請求內容傳完之前登出、換了權杖、被重設或帳號被刪除
+              dataValue:
+                detail: 登入或權杖已經失效，請重新登入
             removed:
               summary: 請求處理到一半，帳號被管理員刪除
               dataValue:
@@ -2828,7 +2942,7 @@ components:
                 detail: 找不到這個工作，可能已過期
     ResultNotFound:
       summary: 找不到工作，或還沒有辨識結果
-      description: 工作不存在、看不到、已過期，或還沒成功完成（排隊中、處理中、失敗、取消）都回 404。
+      description: 工作看不到或已過期，或還沒成功完成（排隊中、處理中、失敗、取消）。
       content:
         application/json:
           schema:
@@ -2853,7 +2967,7 @@ components:
                 detail: 這個工作還沒有辨識結果
     RenderNotFound:
       summary: 找不到燒錄工作，或已過期
-      description: 別人送出的燒錄工作也一樣（管理員除外）。
+      description: 別人送出的燒錄工作也一樣（管理員除外），即使看得到字幕來源的工作。
       content:
         application/json:
           schema:
@@ -3241,7 +3355,7 @@ components:
       properties:
         detail:
           type: string
-          description: 錯誤原因（中文）
+          description: 錯誤原因；除了表單超過上限的 400，都是中文
     ValidationError:
       type: object
       description: 欄位缺少或型別錯誤（由 FastAPI 檢查）。
@@ -3456,7 +3570,7 @@ components:
       properties:
         token:
           type: [string, "null"]
-          description: 用舊密碼確認而換新的個人權杖，只出現這一次；權杖沒有變時是 `null`
+          description: 換新的個人權杖，只出現這一次；沒有換時是 `null`
         shared_jobs:
           $ref: "#/components/schemas/SharedJobs"
     RenewedToken:
@@ -3559,7 +3673,7 @@ components:
             $ref: "#/components/schemas/ExportFormat"
         login:
           type: boolean
-          description: 服務是否要求存取權杖（`ASR_ACCESS_TOKEN` 不是 `off`）；網頁依此決定要不要顯示帳號
+          description: 服務是否要求存取權杖（`ASR_ACCESS_TOKEN` 不是 `off`）
         service:
           description: 網頁送出登入 cookie 之前用來確認服務的資料，見 `POST /api/service-proof`；不要求存取權杖，或請求用的是代理專用權杖時是 `null`
           anyOf:
@@ -3581,7 +3695,7 @@ components:
               description: 能不能做管理員的事；用 `ASR_AGENT_TOKEN` 時 `id` 是 `admin`，但這裡是 `false`
         sharing:
           type: boolean
-          description: 除了自己與管理員，還有沒有其他使用者；網頁依此決定要不要顯示「分享」
+          description: 除了自己與管理員，還有沒有其他使用者
         max_upload_mb:
           type: integer
           description: 上傳檔案的上限（MB），`ASR_MAX_UPLOAD_MB`
@@ -3638,7 +3752,7 @@ components:
           description: 準備或載入失敗的原因
         seconds_per_audio_second:
           type: [number, "null"]
-          description: 每秒音訊要處理幾秒，是累計處理秒數除以累計音訊秒數：自動調校實測的模型從實測值起算，之後每完成一個工作就加進去；推論子行程重新啟動後重新累計，還沒有任何紀錄時是 `null`
+          description: 每秒音訊要處理幾秒，是累計處理秒數除以累計音訊秒數。自動調校實測的模型從實測值起算，每完成一個工作就加進去，推論子行程重新啟動後重新累計；還沒有任何紀錄時是 `null`
     ModelState:
       type: string
       enum: [waiting, downloading, converting, prepared, loading, ready, failed]
@@ -3671,7 +3785,7 @@ components:
           not_needed: "#/components/schemas/HardwareNotNeeded"
     HardwareStarting:
       type: object
-      description: 推論子行程啟動中（服務剛啟動、取消處理中的工作，或改用其他設定之後）
+      description: 推論子行程啟動中（服務剛啟動、取消正在辨識的工作，或改用其他設定之後）
       required: [state]
       properties:
         state:
@@ -4255,7 +4369,7 @@ components:
           $ref: "#/components/schemas/UserRef"
         mine:
           type: boolean
-          description: 是否是送出請求的帳號自己的工作
+          description: 是否是送出請求的帳號自己的工作；`false` 時不能修改
         sharing:
           description: 分享設定；只有送出工作的人與管理員看得到，其他人看到的是 `null`
           anyOf:
@@ -4314,7 +4428,7 @@ components:
       properties:
         waveform:
           type: array
-          description: 把整段音訊等分成 4000 格，每格的峰值，固定 4000 個數字；最大的一格是 1，整段無聲時全是 0
+          description: 整段音訊等分成 4000 格，每格的峰值，供網頁在瀏覽器無法解碼時畫波形；最大的一格是 1，整段無聲時全是 0
           items:
             type: number
             minimum: 0
@@ -4631,7 +4745,7 @@ components:
         confirm:
           type: boolean
           default: false
-          description: 這段聲音比較像語者庫裡的另一個人時，仍然記住。和別人記住的同名聲音不像時，只有管理員帶了有用。
+          description: 這段聲音比較像語者庫裡的另一個人時，仍然記住。和別人記住的同名聲音不像時，只有管理員帶了有用
     RememberVoiceResult:
       type: object
       required: [voice, job]

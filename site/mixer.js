@@ -47,8 +47,8 @@ export function createMix(ctx) {
   strings.connect(new ConvolverNode(ctx, { buffer: impulse(ctx) })).connect(wet).connect(compressor);
   return { strings, music, effects };
 }
-export function effectVoice(ctx, bus, buffer, offset, at, gain) {
-  const node = new AudioBufferSourceNode(ctx, { buffer });
+export function effectVoice(ctx, bus, buffer, offset, at, gain, rate = 1) {
+  const node = new AudioBufferSourceNode(ctx, { buffer, playbackRate: rate });
   const level = new GainNode(ctx, { gain });
   node.connect(level).connect(bus);
   node.start(at, offset);

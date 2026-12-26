@@ -8,33 +8,78 @@
   <meta name="color-scheme" content="light dark">
   <meta name="robots" content="noindex">
   <title>找不到這一頁：ListenMiao</title>
-  <meta name="theme-color" content="#f3f3f0" media="(prefers-color-scheme: light)">
-  <meta name="theme-color" content="#101010" media="(prefers-color-scheme: dark)">
+  <meta name="theme-color" content="#cbe4da" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#17453f" media="(prefers-color-scheme: dark)">
+  <script src="scheme.js"></script>
   <link rel="icon" href="favicon.ico" sizes="32x32">
   <link rel="icon" href="images/icon.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" href="images/apple-touch-icon.png">
-  <link rel="preload" href="fonts/noto-sans-tc.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="fonts/chiron-goround-tc.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="styles.css">
 </head>
 
 <body>
+  <svg class="defs" aria-hidden="true" width="0" height="0">
+    <defs>
+      <linearGradient id="sting" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#ff5a52"/><stop offset=".55" stop-color="#e0282e"/><stop offset="1" stop-color="#a5182f"/></linearGradient>
+      <radialGradient id="glow"><stop offset="0" stop-color="#ff4a43"/><stop offset=".45" stop-color="#e0282e" stop-opacity=".55"/><stop offset="1" stop-color="#e0282e" stop-opacity="0"/></radialGradient>
+      <g id="cat-tail" stroke-linejoin="round" stroke-linecap="round">
+        <g class="line">
+          <path d="M508 262C522 248 562 248 574 268C582 300 570 338 546 354C520 340 502 316 502 290C502 278 504 268 508 262Z"/>
+          <path d="M541 170C562 184 577 222 572 260C548 266 520 256 510 238C498 214 496 194 503 182C516 180 530 176 541 170Z"/>
+          <path d="M466 104C502 110 532 134 540 164C528 182 508 188 490 183C468 176 452 160 452 142C460 132 464 118 466 104Z"/>
+          <path d="M368 134C388 108 430 98 463 105C464 130 454 150 436 160C420 168 406 168 396 160C390 148 380 140 368 134Z"/>
+          <path class="sting" d="M366 150C393 150 407 170 407 196C407 238 376 271 332 273C321 273 319 262 328 258C345 252 353 243 354 232C336 223 325 208 325 188C325 165 343 150 366 150Z"/>
+        </g>
+        <path class="shine" d="M514 292C515 282 518 274 524 270M550 188C560 202 565 224 564 244M478 118C500 124 516 136 525 150M388 130C404 118 428 112 448 114"/>
+        <path class="gloss" d="M340 188C341 174 350 164 362 163"/>
+      </g>
+      <g id="cat-back" stroke-linejoin="round" stroke-linecap="round">
+        <g class="line">
+          <path d="M276 400V346C326 340 358 322 402 322C434 322 458 334 476 352L492 400Z"/>
+          <path d="M456 400C456 348 478 316 512 316C544 316 558 348 560 400Z"/>
+        </g>
+        <path class="shine" d="M300 356C336 350 364 334 402 334C426 334 446 342 460 354M472 358C476 342 490 330 508 329"/>
+      </g>
+      <g id="cat-ears" stroke-linejoin="round">
+        <g class="line">
+          <path d="M55 262C50 234 45 182 59 147C64 131 77 130 85 139C108 162 130 186 142 214L120 262Z"/>
+          <path d="M289 262C294 234 299 182 285 147C280 131 267 130 259 139C236 162 214 186 202 214L224 262Z"/>
+        </g>
+        <path class="cup" d="M70 226C63 200 64 176 72 160C92 174 108 190 116 208C102 214 84 220 70 226ZM274 226C281 200 280 176 272 160C252 174 236 190 228 208C242 214 260 220 274 226Z"/>
+      </g>
+      <g id="cat-head" stroke-linejoin="round" stroke-linecap="round">
+        <path class="fur" d="M66 400C46 356 44 322 53 298C58 284 57 274 55 262L61 262C60 232 76 211 104 205C126 202 148 201 172 201C196 201 218 202 240 205C268 211 284 232 283 262L289 262C287 274 286 284 291 298C300 322 298 356 278 400Z"/>
+        <path class="edge" d="M66 400C46 356 44 322 53 298C58 284 57 274 55 262M278 400C298 356 300 322 291 298C286 284 287 274 289 262M142 205C152 203 162 203 172 203C182 203 192 203 202 205"/>
+        <path class="shine" d="M152 216C166 214 178 214 192 216"/>
+        <g class="line">
+          <path d="M104 214C105 190 115 168 131 156C138 152 142 158 140 166C135 186 139 196 145 208C152 228 142 244 124 244C108 244 103 230 104 214Z"/>
+          <path d="M240 214C239 190 229 168 213 156C206 152 202 158 204 166C209 186 205 196 199 208C192 228 202 244 220 244C236 244 241 230 240 214Z"/>
+        </g>
+        <path class="shine" d="M115 214C116 202 119 192 124 184M211 214C212 204 214 196 216 190"/>
+        <path class="nose" d="M154 325C162 320 182 320 190 325C192 334 182 343 172 345C162 343 152 334 154 325Z"/>
+        <path class="edge edge--thin" d="M172 343V351M130 350C138 366 160 366 172 351C184 366 206 366 214 350"/>
+      </g>
+      <g id="cat-eyes" stroke-linecap="round">
+        <g class="eye"><ellipse class="pupil" cx="121" cy="300" rx="15.5" ry="19"/><circle class="glint" cx="126" cy="292" r="4.6"/></g>
+        <g class="eye eye--open"><ellipse class="pupil" cx="223" cy="300" rx="15.5" ry="19"/><circle class="glint" cx="228" cy="292" r="4.6"/></g>
+        <path class="edge edge--mid eye--wink" d="M202 306C212 294 224 287 240 285M216 303C225 301 232 303 238 308"/>
+        <path class="edge edge--mid eye--shut" d="M104 300C110 311 132 311 138 300M206 300C212 311 234 311 240 300"/>
+      </g>
+    </defs>
+  </svg>
   <main class="lost" id="main">
-    <div class="wrap lost__in">
-      <picture class="lost__mark">
-        <source srcset="images/mark-dark.svg" media="(prefers-color-scheme: dark)">
-        <img src="images/mark.svg" alt="" width="160" height="160">
-      </picture>
-      <div class="lost__cue" aria-hidden="true">
-        <p class="lost__no">404</p>
-        <p>--:--:--,--- --&gt; --:--:--,---</p>
-      </div>
-      <h1 class="lost__title">這段沒有字幕</h1>
-      <p class="lost__text">你要找的頁面不在這裡：網址可能打錯了，或頁面已經搬走。</p>
+    <div class="lost__wall">
+      <svg class="cat" viewBox="30 84 570 296" aria-hidden="true"><use href="#cat-tail"/><use href="#cat-back"/><use href="#cat-ears"/><use href="#cat-head"/><use href="#cat-eyes"/></svg>
+    </div>
+    <div class="lost__box">
+      <h1>這段沒有字幕</h1>
+      <p>找不到這一頁（404）。網址可能打錯了，或頁面已經搬走。</p>
       <div class="lost__actions">
-        <a class="btn btn--primary btn--lg" href="./">回到首頁</a>
-        <a class="btn btn--ghost btn--lg" href="https://github.com/Scorpio-meow/ListenMiao/issues">回報問題</a>
+        <a class="btn btn--teal" href="./">回到首頁</a>
+        <a class="btn btn--plain" href="https://github.com/Scorpio-meow/ListenMiao/issues">回報問題</a>
       </div>
-      <p class="lost__ver">ListenMiao <span data-release="version"></span>，<span data-release="date"></span> 發布</p>
+      <p>ListenMiao <span data-release="version"></span>，<span data-release="date"></span> 發布</p>
     </div>
   </main>
 </body>

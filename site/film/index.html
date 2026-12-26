@@ -8,8 +8,9 @@
   <title>ListenMiao 介紹影片：一分鐘看完本機語音辨識與字幕編輯器</title>
   <meta name="description" content="一分鐘看 ListenMiao 怎麼在自己的電腦上把錄音轉成字幕與逐字稿：自動加標點、分辨說話者，先給熱詞，在波形時間軸上校對，錄音不必上傳，七種格式匯出，也能用命令列與 MCP server 操作。">
   <link rel="canonical" href="./" data-absolute>
-  <meta name="theme-color" content="#f3f3f0" media="(prefers-color-scheme: light)">
-  <meta name="theme-color" content="#101010" media="(prefers-color-scheme: dark)">
+  <meta name="theme-color" content="#cbe4da" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#17453f" media="(prefers-color-scheme: dark)">
+  <script src="../scheme.js"></script>
   <meta property="og:type" content="video.other">
   <meta property="og:site_name" content="ListenMiao">
   <meta property="og:title" content="ListenMiao 介紹影片：一分鐘看完本機語音辨識與字幕編輯器">
@@ -24,58 +25,45 @@
   <link rel="icon" href="../favicon.ico" sizes="32x32">
   <link rel="icon" href="../images/icon.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" href="../images/apple-touch-icon.png">
-  <link rel="preload" href="../fonts/noto-sans-tc.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="../fonts/chiron-goround-tc.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="../styles.css">
-  <script>
-    try { if (localStorage.getItem("breeze-site:motion") === "paused") document.documentElement.dataset.motion = "paused"; } catch {}
-  </script>
   <script type="module" src="film.js"></script>
 </head>
 
 <body>
   <a class="skip" href="#main">跳到主要內容</a>
   <header class="nav">
-    <div class="wrap nav__in">
-      <a class="brand" href="../" aria-label="ListenMiao 首頁">
-        <picture>
-          <source srcset="../images/logo-dark.svg" media="(prefers-color-scheme: dark)">
-          <img src="../images/logo.svg" alt="" width="138" height="42">
-        </picture>
-      </a>
-      <div class="nav__end">
-        <a class="btn btn--ghost btn--sm watch__home" href="../">回到首頁</a>
-        <a class="btn btn--primary btn--sm" href="../#install">安裝</a>
-      </div>
-    </div>
+    <a class="brand" href="../" aria-label="ListenMiao 首頁"><picture><source srcset="../images/mark-dark.svg" media="(prefers-color-scheme: dark)"><img src="../images/mark.svg" alt="" width="48" height="48"></picture><span>ListenMiao</span></a>
+    <button class="scheme" type="button" role="switch" aria-checked="false" aria-label="深色模式" data-scheme-toggle><svg viewBox="0 0 24 24" aria-hidden="true"><path class="scheme__moon" d="M20.6 14.6A9 9 0 1 1 9.4 3.4a7.2 7.2 0 0 0 11.2 11.2Z"/><path class="scheme__sun" d="M12 7.6a4.4 4.4 0 1 1 0 8.8 4.4 4.4 0 0 1 0-8.8ZM12 2.2v1.6M12 20.2v1.6M2.2 12h1.6M20.2 12h1.6M5.1 5.1l1.1 1.1M17.8 17.8l1.1 1.1M5.1 18.9l1.1-1.1M17.8 6.2l1.1-1.1"/></svg></button>
+    <a class="btn btn--ink btn--small" href="../#install">安裝</a>
   </header>
-  <main class="film watch" id="main">
-    <div class="wrap">
-      <header class="sec-head watch__head">
-        <p class="eyebrow"><span data-film-length="timecode"></span>介紹影片</p>
-        <h1>一分鐘看完 ListenMiao</h1>
-        <p class="sec-lead">ListenMiao 是開源的本機語音辨識與字幕編輯器，用 Breeze ASR 25 / 26 辨識臺灣華語、中英夾雜與臺灣台語，錄音不必上傳。影片分成 <span data-film-chapters></span> 個章節，點章節就從那一段開始播放，網址也會記下時間，可以直接分享。</p>
-      </header>
-      <div class="film__frame">
-        <video class="film__video" src="../media/listenmiao-promo.mp4" poster="../media/listenmiao-promo-poster.webp" controls playsinline preload="metadata" width="1920" height="1080" aria-label="ListenMiao 介紹影片" data-film-length="label" data-watch-video></video>
-      </div>
-      <div class="chapters" data-chapters>
-        <p class="chapters__head" id="chapters-title">章節</p>
+  <main class="watch" id="main">
+    <h1><span>一分鐘看完</span> <span>ListenMiao</span></h1>
+    <div class="watch__in">
+      <video src="../media/listenmiao-promo.mp4" poster="../media/listenmiao-promo-poster.webp" controls playsinline preload="metadata" width="1920" height="1080" aria-label="ListenMiao 介紹影片" data-film-length="label" data-watch-video><track kind="captions" src="../media/listenmiao-promo.vtt" srclang="zh-Hant" label="中文"></video>
+      <div data-chapters>
+        <h2 id="chapters-title"><span data-film-chapters></span> 個章節，<span data-film-length="clock"></span></h2>
         <ol class="chapters__list" aria-labelledby="chapters-title">
-          <li class="chap"><a class="chap__seek" href="?t=16" data-start="16" data-end="21.333"><span class="chap__tc">0:16</span><span class="chap__title">自動加標點，分辨說話者</span></a><a class="chap__go" href="../#features">到首頁上玩<span class="sr">：分辨說話者示意動畫</span></a><span class="chap__bar" aria-hidden="true"></span></li>
-          <li class="chap"><a class="chap__seek" href="?t=22" data-start="21.333" data-end="26.667"><span class="chap__tc">0:21</span><span class="chap__title">先給熱詞，辨識時比較容易寫對</span></a><a class="chap__go" href="../#listen">到首頁上玩<span class="sr">：實測給熱詞前後</span></a><span class="chap__bar" aria-hidden="true"></span></li>
-          <li class="chap"><a class="chap__seek" href="?t=27" data-start="26.667" data-end="32"><span class="chap__tc">0:26</span><span class="chap__title">在波形時間軸上直接校對</span></a><a class="chap__go" href="../#editor">到首頁上玩<span class="sr">：首頁的編輯器</span></a><span class="chap__bar" aria-hidden="true"></span></li>
-          <li class="chap"><a class="chap__seek" href="?t=32" data-start="32" data-end="37.333"><span class="chap__tc">0:32</span><span class="chap__title">錄音不必上傳到任何雲端服務</span></a><a class="chap__go" href="../#privacy">到首頁上玩<span class="sr">：隱私</span></a><span class="chap__bar" aria-hidden="true"></span></li>
-          <li class="chap"><a class="chap__seek" href="?t=38" data-start="37.333" data-end="42.667"><span class="chap__tc">0:37</span><span class="chap__title">自動調校，為這台電腦挑出最快的設定</span></a><a class="chap__go" href="../#performance">到首頁上玩<span class="sr">：效能與調校重播</span></a><span class="chap__bar" aria-hidden="true"></span></li>
-          <li class="chap"><a class="chap__seek" href="?t=43" data-start="42.667" data-end="48"><span class="chap__tc">0:42</span><span class="chap__title">七種格式匯出，也能燒錄字幕</span></a><a class="chap__go" href="../#exports">到首頁上玩<span class="sr">：匯出格式</span></a><span class="chap__bar" aria-hidden="true"></span></li>
-          <li class="chap"><a class="chap__seek" href="?t=48" data-start="48" data-end="53.333"><span class="chap__tc">0:48</span><span class="chap__title">命令列、監看資料夾與 MCP server</span></a><a class="chap__go" href="../#cli">到首頁上玩<span class="sr">：AI 與命令列</span></a><span class="chap__bar" aria-hidden="true"></span></li>
+          <li class="chap"><a class="chap__seek" href="?t=16" data-start="16" data-end="21.333"><span class="chap__tc">0:16</span><span class="chap__title">自動加標點，分辨說話者</span></a></li>
+          <li class="chap"><a class="chap__seek" href="?t=22" data-start="21.333" data-end="26.667"><span class="chap__tc">0:21</span><span class="chap__title">先給熱詞，辨識時比較容易寫對</span></a></li>
+          <li class="chap"><a class="chap__seek" href="?t=27" data-start="26.667" data-end="32"><span class="chap__tc">0:26</span><span class="chap__title">在波形時間軸上直接校對</span></a></li>
+          <li class="chap"><a class="chap__seek" href="?t=32" data-start="32" data-end="37.333"><span class="chap__tc">0:32</span><span class="chap__title">錄音不必上傳到任何雲端服務</span></a></li>
+          <li class="chap"><a class="chap__seek" href="?t=38" data-start="37.333" data-end="42.667"><span class="chap__tc">0:37</span><span class="chap__title">自動調校，為這台電腦挑出最快的設定</span></a></li>
+          <li class="chap"><a class="chap__seek" href="?t=43" data-start="42.667" data-end="48"><span class="chap__tc">0:42</span><span class="chap__title">七種格式匯出，也能燒錄字幕</span></a></li>
+          <li class="chap"><a class="chap__seek" href="?t=48" data-start="48" data-end="53.333"><span class="chap__tc">0:48</span><span class="chap__title">命令列、監看資料夾與 MCP server</span></a></li>
         </ol>
       </div>
-      <p class="watch__more"><a href="../">回到首頁</a>試試流程、熱詞與編輯器，或<a href="../#install">安裝 ListenMiao</a>。</p>
     </div>
   </main>
-  <footer class="wrap closing__legal watch__foot">
-    <p>© 2026 Scorpio-meow，程式碼以 MIT 授權釋出，<a href="https://github.com/Scorpio-meow/ListenMiao">在 GitHub 查看原始碼</a></p>
-    <p>字型：Noto Sans TC（<a href="../fonts/OFL.txt">SIL Open Font License 1.1</a>）</p>
+  <footer class="foot">
+    <div class="foot__box">
+      <div class="foot__in">
+        <div class="foot__legal">
+          <p>© 2026 Scorpio-meow，程式碼以 MIT 授權釋出，<a href="https://github.com/Scorpio-meow/ListenMiao">在 GitHub 看原始碼</a>。</p>
+          <p>字型：昭源環方 Chiron GoRound TC（<a href="../fonts/OFL.txt">SIL Open Font License 1.1</a>）。</p>
+        </div>
+      </div>
+    </div>
   </footer>
 </body>
 
