@@ -1,6 +1,6 @@
 # HTTP API
 
-Use the API only for what `<asr>` does not cover: editing segment text or timing, counting hotword tokens, and (when the user asks) retuning, switching the hardware profile or updating. The full spec is `docs/openapi.yaml` in the install folder, which matches the running service, or <https://raw.githubusercontent.com/Scorpio-meow/ListenMiao/v0.7.32/docs/openapi.yaml> for the release this skill came with. It is long: search it for the operation you need.
+Use the API only for what `<asr>` does not cover: editing segment text or timing, counting hotword tokens, and (when the user asks) retuning, switching the hardware profile or updating. The full spec is `docs/openapi.yaml` in the install folder, which matches the running service, or <https://raw.githubusercontent.com/Scorpio-meow/ListenMiao/v0.7.33/docs/openapi.yaml> for the release this skill came with. It is long: search it for the operation you need.
 
 All paths except `/metrics` are under `/api` on the service URL. Errors come back as `{"detail": "<reason>"}` (422 validation errors: `detail` is a list).
 

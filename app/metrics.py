@@ -3,7 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from .jobs import FINISHED_STATUSES as FINISHED_JOBS
-from .jobs import JobStats
+from .jobs import JOB_STAGES, JobStats, RunningJob
 from .renders import FINISHED_STATUSES as FINISHED_RENDERS
 from .renders import RenderStats
 
@@ -44,6 +44,44 @@ def exposition(families: list[Family]) -> str:
     return "\n".join(lines) + "\n"
 
 
+def _running_job_families(job: RunningJob | None) -> list[Family]:
+    if job is None:
+        return []
+    progress = {"transcription": job.progress, "speakers": job.speakers_progress}
+    return [
+        Family(
+            "listenmiao_running_job_stage",
+            "gauge",
+            "Stage of the job being processed, as the stage label of a series that is always 1.",
+            [({"stage": job.stage}, 1)],
+        ),
+        Family(
+            "listenmiao_running_job_seconds",
+            "gauge",
+            "Seconds since the job being processed left the queue.",
+            [({}, job.seconds)],
+        ),
+        Family(
+            "listenmiao_running_job_stage_seconds",
+            "gauge",
+            "Seconds the job being processed has spent in its current stage.",
+            [({}, job.stage_seconds)],
+        ),
+        Family(
+            "listenmiao_running_job_audio_seconds",
+            "gauge",
+            "Length of the audio being processed.",
+            [({}, job.audio_seconds)],
+        ),
+        Family(
+            "listenmiao_running_job_progress_ratio",
+            "gauge",
+            "Progress of the job being processed from 0 to 1, absent for parts that do not report it.",
+            [({"part": part}, ratio) for part, ratio in progress.items() if ratio is not None],
+        ),
+    ]
+
+
 def service_families(
     version: str, models: list[dict], inference_memory: int | None, jobs: JobStats, renders: RenderStats
 ) -> list[Family]:
@@ -63,6 +101,19 @@ def service_families(
             [({}, jobs.queue_limit)],
         ),
         Family(
+            "listenmiao_jobs_started_total",
+            "counter",
+            "Transcription jobs that left the queue and started processing.",
+            [({}, jobs.started)],
+        ),
+        Family(
+            "listenmiao_job_wait_seconds_total",
+            "counter",
+            "Seconds that started jobs had waited in the queue.",
+            [({}, jobs.wait_seconds)],
+        ),
+        *_running_job_families(jobs.current),
+        Family(
             "listenmiao_jobs_finished_total",
             "counter",
             "Transcription jobs finished since the service started, by final status.",
@@ -79,6 +130,24 @@ def service_families(
             "counter",
             "Seconds the model spent recognising speech in succeeded transcription jobs.",
             [({"model": m}, jobs.processing_seconds.get(m, 0)) for m in ids],
+        ),
+        Family(
+            "listenmiao_job_seconds_total",
+            "counter",
+            "Seconds from leaving the queue to finishing in succeeded transcription jobs.",
+            [({"model": m}, jobs.total_seconds.get(m, 0)) for m in ids],
+        ),
+        Family(
+            "listenmiao_job_stages_total",
+            "counter",
+            "Succeeded transcription jobs that went through each stage.",
+            [({"stage": s}, jobs.stage_counts.get(s, 0)) for s in JOB_STAGES],
+        ),
+        Family(
+            "listenmiao_job_stage_seconds_total",
+            "counter",
+            "Seconds spent in each stage by succeeded transcription jobs.",
+            [({"stage": s}, jobs.stage_seconds.get(s, 0)) for s in JOB_STAGES],
         ),
         Family(
             "listenmiao_model_state",

@@ -3,7 +3,7 @@ $self: https://raw.githubusercontent.com/Scorpio-meow/ListenMiao/main/docs/opena
 info:
   title: ListenMiao
   summary: 本機語音辨識服務的 HTTP API：上傳錄音、取得逐字稿、編輯字幕、匯出檔案與燒錄字幕。
-  version: 0.7.32
+  version: 0.7.33
   license:
     name: MIT
     identifier: MIT
@@ -223,7 +223,7 @@ paths:
       tags: [service]
       summary: 監控指標
       description: |
-        給 Prometheus、VictoriaMetrics 這類監控系統定期抓取，不需要權杖。內容只有數量、秒數、版本與模型狀態，沒有檔名、逐字稿或錄音內容；但服務開放其他電腦連線時，連得到的人都看得到使用量。抓取時用的主機名稱也要列在 `ASR_ALLOWED_HOSTS`，否則回 400。
+        給 Prometheus、VictoriaMetrics 這類監控系統定期抓取，不需要權杖。內容只有數量、秒數、版本、模型狀態，以及處理中的工作的階段、進度與音訊長度，沒有檔名、使用者、逐字稿或錄音內容；但服務開放其他電腦連線時，連得到的人都看得到使用量。抓取時用的主機名稱也要列在 `ASR_ALLOWED_HOSTS`，否則回 400。
 
         `_total` 結尾的是計數，從服務啟動時的 0 開始累加，重新啟動後歸零。每個模型的計數一開始就列出。
 
@@ -232,9 +232,19 @@ paths:
         | `listenmiao_info` | gauge | `version` | 版本，值固定是 1 |
         | `listenmiao_jobs` | gauge | `status`：`queued`、`running` | 排隊中與處理中的辨識工作數 |
         | `listenmiao_job_queue_limit` | gauge | | 排隊上限（`ASR_MAX_QUEUE`） |
+        | `listenmiao_jobs_started_total` | counter | | 離開佇列、開始處理的辨識工作數 |
+        | `listenmiao_job_wait_seconds_total` | counter | | 開始處理的工作排隊等了幾秒；除以 `listenmiao_jobs_started_total` 就是平均等待 |
+        | `listenmiao_running_job_stage` | gauge | `stage` | 處理中的工作在哪個階段，值固定是 1；沒有工作在處理時，`listenmiao_running_job_` 開頭的都不列出 |
+        | `listenmiao_running_job_seconds` | gauge | | 處理中的工作從離開佇列到現在的秒數 |
+        | `listenmiao_running_job_stage_seconds` | gauge | | 處理中的工作在目前階段的秒數 |
+        | `listenmiao_running_job_audio_seconds` | gauge | | 處理中的工作的音訊秒數 |
+        | `listenmiao_running_job_progress_ratio` | gauge | `part`：`transcription`、`speakers` | 辨識與分辨說話者的進度，0 到 1；沒有回報進度的部分不列出，用 OpenVINO 辨識時沒有 `transcription` |
         | `listenmiao_jobs_finished_total` | counter | `model`、`status`：`succeeded`、`failed`、`cancelled` | 結束的辨識工作數 |
         | `listenmiao_audio_seconds_total` | counter | `model` | 成功的工作的音訊秒數 |
         | `listenmiao_processing_seconds_total` | counter | `model` | 成功的工作的辨識秒數，不含分辨說話者與自動標點；除以音訊秒數就是每秒音訊要辨識幾秒 |
+        | `listenmiao_job_seconds_total` | counter | `model` | 成功的工作從離開佇列到完成的秒數，含載入模型、自動標點與等待分辨說話者 |
+        | `listenmiao_job_stages_total` | counter | `stage`：`starting`、`preparing`、`loading`、`transcribing`、`punctuating`、`diarizing` | 成功的工作經過各階段的次數；`loading` 是有工作等模型載入的次數 |
+        | `listenmiao_job_stage_seconds_total` | counter | `stage` | 成功的工作在各階段的秒數，加起來等於 `listenmiao_job_seconds_total`。`starting` 是開始處理到第一個階段之前，含重新啟動閒置後結束的推論行程；分辨說話者和辨識同時開始，`diarizing` 只算其他階段做完後還要等的時間 |
         | `listenmiao_model_state` | gauge | `model`、`state` | 模型目前的狀態，值固定是 1；`state` 同 `GET /api/config` 的 `models[].state` |
         | `listenmiao_inference_running` | gauge | | 推論行程在執行是 1；還沒啟動或閒置後結束是 0 |
         | `listenmiao_inference_memory_bytes` | gauge | | 推論行程使用的系統記憶體，不含顯示卡記憶體；推論行程沒有在執行時不列出 |
@@ -253,7 +263,7 @@ paths:
                   serializedValue: |
                     # HELP listenmiao_info Version of the running service.
                     # TYPE listenmiao_info gauge
-                    listenmiao_info{version="0.7.32"} 1
+                    listenmiao_info{version="0.7.33"} 1
                     # HELP listenmiao_jobs Transcription jobs waiting in the queue or being processed.
                     # TYPE listenmiao_jobs gauge
                     listenmiao_jobs{status="queued"} 0

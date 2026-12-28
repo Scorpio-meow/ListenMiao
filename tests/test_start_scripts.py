@@ -36,8 +36,10 @@ def wait_for(ready, seconds=40):
 
 
 def has(name, text):
-    path = HERE / name
-    return path.exists() and text in path.read_text(encoding="utf-8-sig")
+    try:
+        return text in (HERE / name).read_text(encoding="utf-8-sig")
+    except (FileNotFoundError, PermissionError):
+        return False
 
 
 if "service_state" in command:

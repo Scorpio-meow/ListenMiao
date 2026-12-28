@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+## [0.7.33] - 2026-12-28
+
+### Added
+
+- `GET /metrics` 多了排隊等待的時間、從開始到完成的總時間、各階段的次數與耗時（含等模型載入），以及處理中的工作的階段、進度、已處理多久與音訊長度。
+- **注意**：`/metrics` 仍然不需要存取權杖。開放其他電腦連線時，連得到服務的人也看得到上面這些新指標，包括處理中的工作的音訊長度與進度，但看不到檔名、使用者、逐字稿或錄音內容。
+
 ### Changed
 
 - 只改官網的推送不再跑 CI，網站測試改在部署官網前執行，沒通過就不部署。
@@ -881,7 +888,8 @@
 - 在不能錄音的網址按「錄音」，狀態列說明原因與瀏覽器的設定方式。
 - 所有回應加上 `Cache-Control: no-cache`，更新版本後瀏覽器不會繼續使用舊的前端程式。
 
-[Unreleased]: https://github.com/Scorpio-meow/ListenMiao/compare/v0.7.32...HEAD
+[Unreleased]: https://github.com/Scorpio-meow/ListenMiao/compare/v0.7.33...HEAD
+[0.7.33]: https://github.com/Scorpio-meow/ListenMiao/compare/v0.7.32...v0.7.33
 [0.7.32]: https://github.com/Scorpio-meow/ListenMiao/compare/v0.7.31...v0.7.32
 [0.7.31]: https://github.com/Scorpio-meow/ListenMiao/compare/v0.7.30...v0.7.31
 [0.7.30]: https://github.com/Scorpio-meow/ListenMiao/compare/v0.7.29...v0.7.30

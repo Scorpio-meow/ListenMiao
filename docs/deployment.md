@@ -327,7 +327,7 @@ NVIDIA 顯示卡改用 `uv sync --frozen --no-default-groups --group cu130`（AM
 4. 重新啟動服務，Docker 版執行 `docker compose up -d`。
 5. 其他電腦開啟 `http://<這台電腦的 IP>:7860` 並登入；同一個瀏覽器 30 天內不必再登入。
 
-健康檢查 `/api/health` 與 [`/metrics`](api.md#get-metrics) 不需要權杖：連得到服務的人都看得到使用量（工作數、音訊秒數、模型狀態），看不到檔名與內容。
+健康檢查 `/api/health` 與 [`/metrics`](api.md#get-metrics) 不需要權杖：連得到服務的人都看得到使用量（工作數、音訊秒數、模型狀態），以及處理中的工作的階段、進度、已處理多久與音訊長度，看不到檔名、使用者與內容。
 
 以 http 連線時，權杖、密碼、錄音與逐字稿都以明文傳送，只適合信任的區網；瀏覽器也只允許 HTTPS 或 `localhost` 的網頁使用麥克風。其他情況請改用 [HTTPS](#從手機或平板使用)。
 

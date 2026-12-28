@@ -159,7 +159,7 @@ curl -o meeting.srt http://127.0.0.1:7860/api/jobs/<id>/export/srt
 
 ### GET /metrics
 
-給 Prometheus、VictoriaMetrics 這類監控系統定期抓取，不需要權杖。內容只有數量、秒數、版本與模型狀態，沒有檔名、逐字稿或錄音內容；但服務[開放其他電腦連線](deployment.md#讓其他電腦連線)時，連得到的人都看得到使用量。
+給 Prometheus、VictoriaMetrics 這類監控系統定期抓取，不需要權杖。內容只有數量、秒數、版本、模型狀態，以及處理中的工作的階段、進度與音訊長度，沒有檔名、使用者、逐字稿或錄音內容；但服務[開放其他電腦連線](deployment.md#讓其他電腦連線)時，連得到的人都看得到使用量。
 
 監控系統抓取時用的主機名稱也要列在 `ASR_ALLOWED_HOSTS`，否則回 400（見[設定](configuration.md#接受的主機名稱)）。例如 Prometheus 和 ListenMiao 在同一個 Docker 網路、用 `listenmiao:7860` 抓時，要把 `listenmiao` 加進去。
 
@@ -170,9 +170,19 @@ curl -o meeting.srt http://127.0.0.1:7860/api/jobs/<id>/export/srt
 | `listenmiao_info` | `version` | 版本，值固定是 1 |
 | `listenmiao_jobs` | `status`：`queued`、`running` | 排隊中與處理中的辨識工作數 |
 | `listenmiao_job_queue_limit` | | 排隊上限（`ASR_MAX_QUEUE`） |
+| `listenmiao_jobs_started_total` | | 離開佇列、開始處理的辨識工作數 |
+| `listenmiao_job_wait_seconds_total` | | 開始處理的工作排隊等了幾秒；除以 `listenmiao_jobs_started_total` 就是平均等待 |
+| `listenmiao_running_job_stage` | `stage` | 處理中的工作在哪個階段，值固定是 1；沒有工作在處理時，`listenmiao_running_job_` 開頭的都不列出 |
+| `listenmiao_running_job_seconds` | | 處理中的工作從離開佇列到現在的秒數 |
+| `listenmiao_running_job_stage_seconds` | | 處理中的工作在目前階段的秒數 |
+| `listenmiao_running_job_audio_seconds` | | 處理中的工作的音訊秒數 |
+| `listenmiao_running_job_progress_ratio` | `part`：`transcription`、`speakers` | 辨識與分辨說話者的進度，0 到 1；沒有回報進度的部分不列出，用 OpenVINO 辨識時沒有 `transcription` |
 | `listenmiao_jobs_finished_total` | `model`、`status`：`succeeded`、`failed`、`cancelled` | 結束的辨識工作數 |
 | `listenmiao_audio_seconds_total` | `model` | 成功的工作的音訊秒數 |
 | `listenmiao_processing_seconds_total` | `model` | 成功的工作的辨識秒數，不含分辨說話者與自動標點；除以音訊秒數就是每秒音訊要辨識幾秒 |
+| `listenmiao_job_seconds_total` | `model` | 成功的工作從離開佇列到完成的秒數，含載入模型、自動標點與等待分辨說話者 |
+| `listenmiao_job_stages_total` | `stage`：`starting`、`preparing`、`loading`、`transcribing`、`punctuating`、`diarizing` | 成功的工作經過各階段的次數；`loading` 是有工作等模型載入的次數 |
+| `listenmiao_job_stage_seconds_total` | `stage` | 成功的工作在各階段的秒數，加起來等於 `listenmiao_job_seconds_total`。`starting` 是開始處理到第一個階段之前，含重新啟動閒置後結束的推論行程；分辨說話者和辨識同時開始，`diarizing` 只算其他階段做完後還要等的時間 |
 | `listenmiao_model_state` | `model`、`state` | 模型目前的狀態，值固定是 1；`state` 同 [`GET /api/config`](#get-apiconfig) 的 `models[].state` |
 | `listenmiao_inference_running` | | 推論行程在執行是 1；還沒啟動或[閒置後結束](configuration.md#env)是 0 |
 | `listenmiao_inference_memory_bytes` | | 推論行程使用的系統記憶體，沒有在執行時不列出；不含顯示卡記憶體，要另外用顯示卡的監控工具抓 |

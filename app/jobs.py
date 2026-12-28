@@ -62,6 +62,8 @@ class TranscriptInvalid(ValueError):
 
 SPEAKERS_OFF = "off"
 SPEAKERS_AUTO = "auto"
+STAGE_STARTING = "starting"
+JOB_STAGES = (STAGE_STARTING, "preparing", "loading", "transcribing", "punctuating", "diarizing")
 _SPEAKER_ID = re.compile(r"S[1-9][0-9]{0,3}")
 _TIME_SLACK_SECONDS = 0.01
 _PROGRESS_LOG_STEPS = 10
@@ -94,6 +96,7 @@ class Job:
     stage: str | None = None
     started_at: float | None = None
     stage_started_at: float | None = None
+    stage_seconds: Counter[str] = field(default_factory=Counter)
     progress: float | None = None
     progress_step: int = 0
     speakers_progress: float | None = None
@@ -138,13 +141,29 @@ class Job:
 
 
 @dataclass(frozen=True)
+class RunningJob:
+    stage: str
+    seconds: float
+    stage_seconds: float
+    audio_seconds: float
+    progress: float | None
+    speakers_progress: float | None
+
+
+@dataclass(frozen=True)
 class JobStats:
     queued: int
     running: int
     queue_limit: int
+    started: int
+    wait_seconds: float
     finished: dict[tuple[str, str], int]
     audio_seconds: dict[str, float]
     processing_seconds: dict[str, float]
+    total_seconds: dict[str, float]
+    stage_counts: dict[str, int]
+    stage_seconds: dict[str, float]
+    current: RunningJob | None
 
 
 class JobQueue:
@@ -173,9 +192,14 @@ class JobQueue:
         self._active_run: DiarizationRun | None = None
         self._stopping = False
         self._cond = threading.Condition()
+        self._started_count = 0
+        self._wait_seconds = 0.0
         self._finished_counts: Counter[tuple[str, str]] = Counter()
         self._audio_seconds: Counter[str] = Counter()
         self._processing_seconds: Counter[str] = Counter()
+        self._total_seconds: Counter[str] = Counter()
+        self._stage_counts: Counter[str] = Counter()
+        self._stage_seconds: Counter[str] = Counter()
 
     def start(self) -> None:
         leftover = sum(1 for _ in self._work_dir.iterdir()) if self._work_dir.is_dir() else 0
@@ -489,13 +513,20 @@ class JobQueue:
 
     def stats(self) -> JobStats:
         with self._cond:
+            running = [j for j in self._jobs.values() if j.status is JobStatus.RUNNING]
             return JobStats(
                 queued=len(self._pending),
-                running=sum(1 for j in self._jobs.values() if j.status is JobStatus.RUNNING),
+                running=len(running),
                 queue_limit=self._max_queue,
+                started=self._started_count,
+                wait_seconds=self._wait_seconds,
                 finished=dict(self._finished_counts),
                 audio_seconds=dict(self._audio_seconds),
                 processing_seconds=dict(self._processing_seconds),
+                total_seconds=dict(self._total_seconds),
+                stage_counts=dict(self._stage_counts),
+                stage_seconds=dict(self._stage_seconds),
+                current=_running_job(running[0]) if running else None,
             )
 
     def _record_finished(self, job: Job) -> None:
@@ -503,6 +534,9 @@ class JobQueue:
         if job.status is JobStatus.SUCCEEDED:
             self._audio_seconds[job.model_id] += job.transcript.audio_seconds
             self._processing_seconds[job.model_id] += job.transcript.processing_seconds
+            self._total_seconds[job.model_id] += _elapsed(job.started_at, job.finished_at)
+            self._stage_counts.update(job.stage_seconds.keys())
+            self._stage_seconds.update(job.stage_seconds)
 
     def cancel(self, job_id: str) -> bool:
         with self._cond:
@@ -779,8 +813,10 @@ class JobQueue:
         with self._cond:
             if job.stage != stage:
                 log.info("工作 %s 進入 %s 階段", job.id, stage)
+            now = time.time()
+            _close_stage(job, now)
             job.stage = stage
-            job.stage_started_at = time.time()
+            job.stage_started_at = now
             job.progress = None
             job.progress_step = 0
 
@@ -937,6 +973,8 @@ class JobQueue:
                 job = self._jobs[self._pending.popleft()]
                 job.status = JobStatus.RUNNING
                 job.started_at = time.time()
+                self._started_count += 1
+                self._wait_seconds += _elapsed(job.created_at, job.started_at)
             stop = threading.Event()
             threading.Thread(target=self._heartbeat, args=(job, stop), name="job-heartbeat", daemon=True).start()
             try:
@@ -997,6 +1035,7 @@ class JobQueue:
                 else:
                     job.transcript = transcript
                     job.finished_at = time.time()
+                    _close_stage(job, job.finished_at)
                     job.status = JobStatus.SUCCEEDED
             if job.status is JobStatus.SUCCEEDED:
                 log.info(
@@ -1041,6 +1080,26 @@ class JobQueue:
                         self._save(job)
             except Exception:
                 log.exception("工作 %s 的結果無法寫入磁碟，服務重新啟動後會遺失", job.id)
+
+
+def _elapsed(start: float, end: float) -> float:
+    return max(0.0, end - start)
+
+
+def _close_stage(job: Job, now: float) -> None:
+    job.stage_seconds[job.stage or STAGE_STARTING] += _elapsed(job.stage_started_at or job.started_at, now)
+
+
+def _running_job(job: Job) -> RunningJob:
+    now = time.time()
+    return RunningJob(
+        stage=job.stage or STAGE_STARTING,
+        seconds=_elapsed(job.started_at, now),
+        stage_seconds=_elapsed(job.stage_started_at or job.started_at, now),
+        audio_seconds=job.audio_seconds,
+        progress=job.progress,
+        speakers_progress=job.speakers_progress,
+    )
 
 
 def _speakers_of(job: Job, voice_id: str) -> int:
