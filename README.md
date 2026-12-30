@@ -18,6 +18,13 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-green)](LICENSE)
 [![M8ven Score](https://m8ven.ai/badge/mcp/scorpio-meow/listenmiao)](https://m8ven.ai/mcp/scorpio-meow/listenmiao?s=readme)
 
+<a href="https://twapps.tw/product/listenmiao/">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://twapps.tw/assets/badges/twapps-dark.svg">
+    <img src="https://twapps.tw/assets/badges/twapps-light.svg" alt="TW Apps 收錄" width="180" height="48">
+  </picture>
+</a>
+
 [官網](https://scorpio-meow.github.io/ListenMiao/) · [快速開始](#快速開始) · [功能](#功能) · [系統需求](#系統需求) · [常用設定](#常用設定) · [文件](#文件) · [更新紀錄](CHANGELOG.md)
 
 </div>
@@ -203,10 +210,6 @@ bunx skills@1.8.0 add Scorpio-meow/ListenMiao@v0.7.33 --skill listenmiao -g
 ## 參與開發
 
 歡迎回報問題、提出建議與送 Pull Request。開發環境、提交前檢查與 issue 範本見 [CONTRIBUTING.md](CONTRIBUTING.md)，行為準則見 [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md)。
-
-## 致謝
-
-感謝 [TW Apps 台灣 App 圖鑑](https://twapps.tw/product/listenmiao/)收錄 ListenMiao。
 
 ## 授權
 
