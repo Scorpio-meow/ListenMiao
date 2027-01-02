@@ -4,6 +4,12 @@
 
 ## [Unreleased]
 
+## [0.7.34] - 2027-01-02
+
+### Added
+
+- 2027 年 1 月 1 日到 2 月 20 日，網頁換上新年裝扮，功能與匯出檔不變。按畫面上的「收起新年裝扮」可以關掉，按右下角的版本號可以再打開。勾選旁邊的「新年音效」可以開啟聲音，預設關閉，播放或錄音時不出聲。
+
 ## [0.7.33] - 2026-12-28
 
 ### Added
@@ -888,7 +894,8 @@
 - 在不能錄音的網址按「錄音」，狀態列說明原因與瀏覽器的設定方式。
 - 所有回應加上 `Cache-Control: no-cache`，更新版本後瀏覽器不會繼續使用舊的前端程式。
 
-[Unreleased]: https://github.com/Scorpio-meow/ListenMiao/compare/v0.7.33...HEAD
+[Unreleased]: https://github.com/Scorpio-meow/ListenMiao/compare/v0.7.34...HEAD
+[0.7.34]: https://github.com/Scorpio-meow/ListenMiao/compare/v0.7.33...v0.7.34
 [0.7.33]: https://github.com/Scorpio-meow/ListenMiao/compare/v0.7.32...v0.7.33
 [0.7.32]: https://github.com/Scorpio-meow/ListenMiao/compare/v0.7.31...v0.7.32
 [0.7.31]: https://github.com/Scorpio-meow/ListenMiao/compare/v0.7.30...v0.7.31

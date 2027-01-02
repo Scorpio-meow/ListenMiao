@@ -105,7 +105,7 @@ NVIDIA、AMD 顯示卡與 GitHub 發布的映像檔，見[部署](docs/deploymen
 服務啟動後，安裝 [Agent Skill](docs/cli.md#agent-skill)，Claude Code、Codex 等 AI 工具就能幫你轉逐字稿、替說話者改名、整理會議紀錄與燒錄字幕。
 
 ```bash
-bunx skills@1.8.0 add Scorpio-meow/ListenMiao@v0.7.33 --skill listenmiao -g
+bunx skills@1.8.0 add Scorpio-meow/ListenMiao@v0.7.34 --skill listenmiao -g
 ```
 
 沒有 [Bun](https://bun.sh) 時把 `bunx` 換成 `npx`；手動安裝與更新見[安裝 Skill](docs/cli.md#安裝-skill)。服務設了存取權杖時，可以另設一組[代理專用權杖](docs/configuration.md#代理專用權杖)給 AI，它就不能改詞彙表、語者庫或服務設定。

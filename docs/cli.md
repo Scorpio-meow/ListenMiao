@@ -247,7 +247,7 @@ server 回報的名稱是 `listenmiao`，標題 `ListenMiao`，版本與網址�
 用 [`skills`](https://github.com/vercel-labs/skills) 指令一行安裝，它會偵測你電腦上的 AI 工具並放到對應的資料夾：
 
 ```bash
-bunx skills@1.8.0 add Scorpio-meow/ListenMiao@v0.7.33 --skill listenmiao -g
+bunx skills@1.8.0 add Scorpio-meow/ListenMiao@v0.7.34 --skill listenmiao -g
 ```
 
 - `@v版本` 固定裝那個發布版的 Skill，不會裝到 `main` 上還沒發布的修改（見 [`skills` 的說明](https://github.com/vercel-labs/skills/blob/main/docs/commands.md)）。
@@ -314,7 +314,7 @@ Copy-Item -Recurse -Force skills\listenmiao "$TARGET\"
 沒有專案資料夾時，先只下載這個發布版的 Skill 資料夾（`--branch` 後面是發布版的標籤），再到 `listenmiao-skill` 資料夾執行上面的指令：
 
 ```bash
-git clone --depth 1 --branch v0.7.33 --filter=blob:none --sparse https://github.com/Scorpio-meow/ListenMiao.git listenmiao-skill
+git clone --depth 1 --branch v0.7.34 --filter=blob:none --sparse https://github.com/Scorpio-meow/ListenMiao.git listenmiao-skill
 git -C listenmiao-skill sparse-checkout set skills/listenmiao
 ```
 
@@ -327,13 +327,13 @@ git -C listenmiao-skill sparse-checkout set skills/listenmiao
 - **GitHub CLI**（2.90 以上，`gh skill` 目前是 public preview）：`--agent` 的值和上表的 `-a` 相同；`--pin` 固定裝這個發布版（[`gh skill install`](https://cli.github.com/manual/gh_skill_install)），`gh skill update` 會略過釘住的 Skill。
 
   ```bash
-  gh skill install Scorpio-meow/ListenMiao listenmiao --pin v0.7.33 --agent claude-code --scope user
+  gh skill install Scorpio-meow/ListenMiao listenmiao --pin v0.7.34 --agent claude-code --scope user
   ```
 
 - **OpenAI Codex**：在 Codex 輸入
 
   ```text
-  $skill-installer install https://github.com/Scorpio-meow/ListenMiao/tree/v0.7.33/skills/listenmiao
+  $skill-installer install https://github.com/Scorpio-meow/ListenMiao/tree/v0.7.34/skills/listenmiao
   ```
 
   Codex 預設在沙箱裡執行指令、不開網路，連到服務時會先請你核准。要一律允許，在 `~/.codex/config.toml` 加上：
@@ -350,7 +350,7 @@ git -C listenmiao-skill sparse-checkout set skills/listenmiao
   gemini skills install skills/listenmiao
   ```
 
-- **Kiro**：Kiro 面板的 **Agent Steering & Skills** → **+** → **Import a skill** → **GitHub**，網址要指到 Skill 所在的子資料夾：`https://github.com/Scorpio-meow/ListenMiao/tree/v0.7.33/skills/listenmiao`。
+- **Kiro**：Kiro 面板的 **Agent Steering & Skills** → **+** → **Import a skill** → **GitHub**，網址要指到 Skill 所在的子資料夾：`https://github.com/Scorpio-meow/ListenMiao/tree/v0.7.34/skills/listenmiao`。
 
 Claude 應用程式（網頁版、桌面版）與 ChatGPT 的 Skill 在雲端的沙箱執行，連不到你電腦上的服務，錄音也得先上傳到雲端，所以不適用；請在自己的電腦上用 Claude Code、Codex 等工具。
 

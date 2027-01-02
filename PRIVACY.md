@@ -1,6 +1,6 @@
 # 隱私權政策
 
-最後更新：2026-12-26
+最後更新：2027-01-02
 
 ListenMiao is self-hosted, open-source software. The developer runs no servers and collects no data: audio, transcripts, the glossary and voiceprints stay in the data directory of the computer that runs the service. Data leaves that computer only when it downloads models from Hugging Face, when you let other devices connect, when you configure a remote Breeze ASR inference service, or when an AI tool you connect through the MCP server or the Agent Skill (such as Claude) receives transcripts. It contacts GitHub, and Sigstore to verify the files, only when you check for or apply an update. If you add user accounts, their names and hashed credentials are kept in the same directory; the administrator, and anyone who can read that directory, can see every transcript. OpenVINO, NNCF and Hugging Face telemetry is turned off.
 
@@ -90,7 +90,7 @@ flowchart LR
 
 ## 瀏覽器裡的資料
 
-- `localStorage` 只記介面選項：上次選的模型、檢視方式、說話者與標點選項、是否使用熱詞、用權杖還是密碼登入，以及上次開啟的工作編號。不含錄音、逐字稿、熱詞內容、帳號名稱、權杖或密碼。
+- `localStorage` 只記介面選項：上次選的模型、檢視方式、說話者與標點選項、是否使用熱詞、用權杖還是密碼登入、是否顯示新年裝扮與開啟新年音效，以及上次開啟的工作編號。不含錄音、逐字稿、熱詞內容、帳號名稱、權杖或密碼。
 - 在網頁錄的音與選的檔案，按「辨識」之前只在這個分頁的記憶體裡，不會寫進瀏覽器的儲存空間。
 - 服務設了存取權杖時，登入後會留一個 cookie，`HttpOnly`、`SameSite=Strict`，有效 30 天。
   - 以 HTTP 開啟時叫 `breeze_asr_session`；以 HTTPS 開啟時叫 `__Host-breeze_asr_session` 並加上 `Secure`。

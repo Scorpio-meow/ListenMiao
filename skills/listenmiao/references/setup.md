@@ -1,6 +1,6 @@
 # Setup and troubleshooting
 
-Install, start, update and fix a ListenMiao service. Full documentation for the release this skill came with: <https://github.com/Scorpio-meow/ListenMiao/tree/v0.7.33/docs> (`deployment.md`, `configuration.md`, `api.md`, `cli.md`; `troubleshooting.md` lists the on-screen messages verbatim, for the user). `<asr> status` shows the version the service runs, and its install folder has the matching `docs/`.
+Install, start, update and fix a ListenMiao service. Full documentation for the release this skill came with: <https://github.com/Scorpio-meow/ListenMiao/tree/v0.7.34/docs> (`deployment.md`, `configuration.md`, `api.md`, `cli.md`; `troubleshooting.md` lists the on-screen messages verbatim, for the user). `<asr> status` shows the version the service runs, and its install folder has the matching `docs/`.
 
 Contents: [Requirements](#requirements) · [Install](#install) · [Agent token](#agent-token) · [Start and stop](#start-and-stop) · [First start](#first-start) · [Update](#update) · [Errors](#errors) · [Logs](#logs) · [Other devices](#other-devices) · [Watched folder](#watched-folder)
 
